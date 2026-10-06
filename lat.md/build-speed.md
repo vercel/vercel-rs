@@ -35,6 +35,7 @@ CI (`.github/workflows/ci.yml`) splits fast checks from slow ones and caches dep
   - `msrv`: `cargo check` on `rust-version`
   - `musl`: runs `scripts/ci-musl.sh`
   - `lat`: `lat check`
+  - `zizmor`: workflow security audit ([[standards#CI Supply Chain]])
 - Caching: `Swatinem/rust-cache` caches dependencies, saved only from `main` so PRs don't evict it. The musl job caches its registry and target directory keyed on `Cargo.lock` and the toolchain pin.
 - Builds use the `ci` profile, with no incremental state and no debuginfo.
 - Planned: release-plz (release PRs from conventional commits) and `cargo-semver-checks`.

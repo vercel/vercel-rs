@@ -124,6 +124,16 @@ Indices returned by `find`/`rfind` on the same string are safe; use `str::get` t
   - bound how much of an untrusted body you buffer.
 - Never weaken TLS verification (no `danger_accept_invalid_certs`).
 
+### CI security (GitHub Actions)
+
+- Pin every action to a **full commit SHA** with the exact release as a comment: `uses: actions/checkout@<40-char sha> # v7.0.1`. Never a tag or branch: tags can be moved to point at different code.
+- Resolve SHAs from the release tag (dereference annotated tags), prefer the latest release, and read its release notes for breaking changes.
+- Every `actions/checkout` sets `persist-credentials: false`; no job needs the token in `.git/config`.
+- Workflows declare least-privilege `permissions` (default `contents: read`); never interpolate untrusted `${{ ... }}` (PR titles, branch names) into `run:`; pass values through `env:`.
+- Container images run in CI are pinned by digest (`image:tag@sha256:...`).
+- The `zizmor` CI job must pass (online audits). Run it locally before pushing workflow changes:
+  `GH_TOKEN=$(gh auth token) docker run --rm -v "$PWD:/repo:ro" -w /repo -e GH_TOKEN ghcr.io/zizmorcore/zizmor:<pinned> --no-progress .github`
+
 ### Docs
 
 - Every public item has a doc comment (`missing_docs` lint). Non-trivial public APIs get an example; examples must compile (`no_run` when they need network).

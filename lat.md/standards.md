@@ -47,6 +47,16 @@ Everything from users or the network is untrusted until validated, so malformed 
 
 Validate pathnames and options before sending. Build URLs with `url`/percent-encoding, create headers with `HeaderValue::try_from` (rejects CR/LF header injection), decode responses into typed structs, and bound how much of an untrusted body is buffered.
 
+## CI Supply Chain
+
+CI runs third-party code with access to our repository, so workflows are hardened against tampered actions and token leaks, and audited on every change.
+
+- Actions are pinned to full commit SHAs with the release as a comment. Tags are mutable: during review, `actions/checkout@v4` and `Swatinem/rust-cache@v2` resolved to different commits than a scan a short while earlier.
+- Checkouts use `persist-credentials: false`, so the job token never lands in `.git/config` where later steps or artifacts could read it.
+- Least-privilege `permissions: contents: read`, and the zizmor image is pinned by digest.
+- The `zizmor` job runs zizmor's online audits (impostor commits, known-vulnerable actions, stale pins) and fails on any finding; the workflow is clean even under the `pedantic` persona.
+- Dependency scanning: Socket and the Vercel security review run on every PR; osv-scanner over `Cargo.lock` reported no known vulnerabilities.
+
 ## Documentation
 
 Every public item is documented and non-trivial APIs carry compiling examples, so docs.rs is the primary reference for users.
