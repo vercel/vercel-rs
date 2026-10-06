@@ -44,6 +44,7 @@ Roots come from the host store (`native-roots`, default), with bundled Mozilla r
 | other | bundled roots | ignored |
 
 - Extra roots from [[crates/vercel-core/src/tls.rs#TlsConfig]] (PEM or DER) are always trusted on top.
+- Verification is never weakened: no `danger_accept_invalid_certs` or custom always-accept verifiers.
 - Empty host store (e.g. `FROM scratch` without a CA bundle): bundled roots plus a `tracing` warning. Disabling `webpki-roots` turns that into a hard error, for deployments that must trust only the host.
 - No `native-tls` feature; users needing it can inject their own `reqwest::Client`.
 
@@ -51,7 +52,7 @@ Roots come from the host store (`native-roots`, default), with bundled Mozilla r
 
 HTTP(S) proxies are honoured so enterprise egress works without code changes.
 
-reqwest always reads `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY` and `NO_PROXY`. The opt-in `system-proxy` feature also reads macOS/Windows system proxy settings. A TLS-intercepting proxy additionally needs its CA trusted, see [[portability#TLS#Trust Roots]].
+reqwest always reads `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY` and `NO_PROXY`; SDK code must never call `.no_proxy()`. The opt-in `system-proxy` feature also reads macOS/Windows system proxy settings. A TLS-intercepting proxy additionally needs its CA trusted, see [[portability#TLS#Trust Roots]].
 
 ## DNS
 

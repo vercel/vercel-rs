@@ -15,7 +15,7 @@ categories = ["api-bindings", "web-programming"]
 
 # Every dependency is declared once, here, with `default-features = false`.
 # Crates opt into exactly the features they use. Only add entries that a crate
-# actually uses; see AGENTS.md and lat.md/build-speed.md / portability.md.
+# actually uses; see lat.md/build-speed.md and lat.md/portability.md.
 [workspace.dependencies]
 # --- internal crates -------------------------------------------------------
 vercel-core = { path = "crates/vercel-core", version = "0.1.0", default-features = false }
@@ -65,7 +65,7 @@ todo = "warn"
 # Panics are bugs in a library: handle errors instead (allowed in tests via clippy.toml).
 unwrap_used = "deny"
 expect_used = "deny"
-# Byte-index slicing panics on non-char boundaries; see AGENTS.md "UTF-8".
+# Byte-index slicing panics on non-char boundaries; see lat.md/dev-process.md.
 string_slice = "deny"
 
 [workspace.lints.rustdoc]

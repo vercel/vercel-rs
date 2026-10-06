@@ -6,6 +6,8 @@ Fast compiles are a product requirement so we and SDK users can iterate and ship
 
 Dependencies are declared once in the root `[workspace.dependencies]` with `default-features = false`, and each crate opts into only what it uses.
 
+Before adding a crate, check that it is pure Rust (or at least links nothing dynamically), builds for `*-linux-musl` without system packages, isn't on the [[portability#Rust-Native Dependencies]] ban list, and has an acceptable compile-time cost.
+
 - reqwest without default features: no HTTP/2 (drops `h2`), no compression, cookies or charset handling unless explicitly enabled.
 - Avoid proc-macro-heavy crates and umbrella crates: no `async-trait` (use boxed futures), no `futures` umbrella.
 - Prefer small crates (`backon`, `secrecy`, `fastrand`-class) over large frameworks; e.g. `reqwest-retry` was rejected for pulling `anyhow`, `async-trait` and `futures`.
@@ -15,7 +17,7 @@ Dependencies are declared once in the root `[workspace.dependencies]` with `defa
 
 Services are separate crates so they compile in parallel and users only build what they enable, as async-stripe does.
 
-`default-members` keeps examples and heavyweight dev tooling out of the default `cargo build`/`cargo test`.
+Examples live in each crate's `examples/` directory and compile only on demand (`cargo run --example`), keeping the default `cargo build`/`cargo test` lean.
 
 ## Profiles
 

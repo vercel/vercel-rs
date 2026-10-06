@@ -1,7 +1,3 @@
-# vercel-rs
-
-Project rules (scope, portability/musl, tokio, build speed, API conventions) live in @AGENTS.md — read it before any work.
-
 %% lat:begin %%
 # Before starting work
 

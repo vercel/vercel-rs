@@ -16,7 +16,7 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
 
-# Supply-chain policy (see AGENTS.md "CI security"): every action is pinned to a
+# Supply-chain policy (lat.md/standards.md#CI Supply Chain): every action is pinned to a
 # full commit SHA with its release as a comment, checkouts never persist the
 # token, and the `zizmor` job audits this file on every change.
 
