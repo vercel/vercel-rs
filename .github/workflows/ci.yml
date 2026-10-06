@@ -1,0 +1,109 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  lint:
+    name: fmt / clippy / docs
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install toolchain (rust-toolchain.toml)
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Format
+        run: cargo fmt --all -- --check
+      - name: Clippy (default features)
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Clippy (feature combinations)
+        run: |
+          cargo clippy -p vercel-core --all-targets --locked --no-default-features -- -D warnings
+          cargo clippy -p vercel-core --all-targets --locked --no-default-features --features rustls-aws-lc-rs,webpki-roots -- -D warnings
+          cargo clippy -p vercel-core --all-targets --locked --no-default-features --features rustls-ring,native-roots -- -D warnings
+          cargo clippy -p vercel-core --all-targets --locked --no-default-features --features rustls-ring,webpki-roots -- -D warnings
+          cargo clippy -p vercel-core --all-targets --locked --features http2,hickory-dns,system-proxy -- -D warnings
+      - name: Docs
+        run: cargo doc --workspace --no-deps --locked
+        env:
+          RUSTDOCFLAGS: -D warnings
+
+  test:
+    name: test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install toolchain (rust-toolchain.toml)
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Test (default features)
+        run: cargo test --workspace --locked --profile ci
+      - name: Test (bundled roots only)
+        run: cargo test -p vercel-core --locked --profile ci --no-default-features --features rustls-aws-lc-rs,webpki-roots
+      - name: Test (ring provider)
+        run: cargo test -p vercel-core --locked --profile ci --no-default-features --features rustls-ring,native-roots,webpki-roots
+      - name: Test (optional features)
+        run: cargo test -p vercel-core --locked --profile ci --features http2,hickory-dns,system-proxy
+
+  msrv:
+    name: msrv
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install MSRV (rust-version in Cargo.toml)
+        run: |
+          msrv=$(sed -n 's/^rust-version = "\(.*\)"/\1/p' Cargo.toml)
+          rustup toolchain install "$msrv" --profile minimal
+          echo "MSRV=$msrv" >> "$GITHUB_ENV"
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Check
+        run: cargo "+$MSRV" check --workspace --locked
+
+  musl:
+    name: musl static + scratch
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: |
+            .cargo-musl/registry
+            target/musl
+          key: musl-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+          restore-keys: musl-
+      - name: Test on musl, check static linking, run in scratch
+        run: ./scripts/ci-musl.sh
+
+  lat:
+    name: lat.md knowledge graph
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: lat check
+        run: npx --yes lat.md@0.12.2 check

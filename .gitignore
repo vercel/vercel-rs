@@ -1,0 +1,9 @@
+/target
+.claude
+.mcp.json
+.pi
+.opencode
+.codex
+.agents
+.cargo-musl
+lat.md/.cache

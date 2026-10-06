@@ -1,0 +1,96 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/vercel/vercel-rs"
+homepage = "https://vercel.com/docs"
+authors = ["Vercel <support@vercel.com>"]
+keywords = ["vercel", "sdk", "blob", "storage"]
+categories = ["api-bindings", "web-programming"]
+
+# Every dependency is declared once, here, with `default-features = false`.
+# Crates opt into exactly the features they use. Only add entries that a crate
+# actually uses; see AGENTS.md and lat.md/build-speed.md / portability.md.
+[workspace.dependencies]
+# --- internal crates -------------------------------------------------------
+vercel-core = { path = "crates/vercel-core", version = "0.1.0", default-features = false }
+
+# --- third party (pure Rust, musl-friendly) ---------------------------------
+# Retry loop + exponential backoff with jitter (deps: fastrand, tokio timer).
+backon = { version = "1.6", default-features = false, features = ["std", "tokio-sleep"] }
+http = { version = "1.3", default-features = false, features = ["std"] }
+# No default features: HTTP/1.1 only, no native-tls; TLS chosen by vercel-core.
+reqwest = { version = "0.13", default-features = false }
+# rustls; the crypto provider (aws-lc-rs by default, ring opt-in) is chosen by
+# vercel-core features.
+rustls = { version = "0.23", default-features = false, features = ["std", "tls12"] }
+# Host trust store (`native-roots`): system CA bundle on Linux/BSD (pure Rust).
+rustls-native-certs = { version = "0.8", default-features = false }
+# Host trust store (`native-roots`): OS verifier on macOS/iOS and Windows.
+rustls-platform-verifier = { version = "0.7", default-features = false }
+# Secret storage: zeroize-on-drop + redaction (RustCrypto, pure Rust, forbid(unsafe)).
+secrecy = { version = "0.10", default-features = false }
+serde_json = { version = "1.0", default-features = false, features = ["std"] }
+thiserror = { version = "2.0", default-features = false, features = ["std"] }
+tracing = { version = "0.1", default-features = false, features = ["std"] }
+tokio = { version = "1.44", default-features = false }
+# Fallback trust anchors: bundled Mozilla roots, used only when the host store is
+# empty (e.g. `FROM scratch` images without a CA bundle).
+webpki-roots = { version = "1.0", default-features = false }
+
+# --- dev only --------------------------------------------------------------
+bytes = { version = "1", default-features = false }
+http-body = { version = "1", default-features = false }
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
+time = { version = "0.3", default-features = false, features = ["std"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws-lc-rs", "tls12"] }
+
+
+[workspace.lints.rust]
+missing_debug_implementations = "warn"
+missing_docs = "warn"
+rust_2018_idioms = { level = "warn", priority = -1 }
+unreachable_pub = "warn"
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+dbg_macro = "warn"
+todo = "warn"
+# Panics are bugs in a library: handle errors instead (allowed in tests via clippy.toml).
+unwrap_used = "deny"
+expect_used = "deny"
+# Byte-index slicing panics on non-char boundaries; see AGENTS.md "UTF-8".
+string_slice = "deny"
+
+[workspace.lints.rustdoc]
+broken_intra_doc_links = "warn"
+
+# ----------------------------------------------------------------------------
+# Profiles tuned for iteration speed. See lat.md/build-speed.md.
+# ----------------------------------------------------------------------------
+[profile.dev]
+# Full debuginfo is the largest cost in dev builds and linking; line tables
+# keep backtraces useful.
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+# Dependencies are never stepped through in a debugger.
+debug = false
+
+[profile.test]
+debug = "line-tables-only"
+
+# CI builds are cold and never reuse incremental state.
+[profile.ci]
+inherits = "dev"
+incremental = false
+debug = false
+
+[profile.release]
+lto = "thin"

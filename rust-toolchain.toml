@@ -1,0 +1,6 @@
+# Exact toolchain for development and CI so lints and formatting are identical
+# everywhere. Bump deliberately. The minimum supported Rust version for users
+# is `rust-version` in Cargo.toml (checked by the `msrv` CI job).
+[toolchain]
+channel = "1.99.0"
+components = ["clippy", "rustfmt"]
