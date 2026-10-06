@@ -14,6 +14,10 @@ Rust SDKs for Vercel, designed the Rust way. Design rationale lives in `lat.md/`
 - When another SDK's idiom has no natural Rust equivalent, choose the Rust design and **record it in the Deviation Log** in `lat.md/api-design.md`. Never "fix" a logged deviation back toward another language's shape.
 - Review existing code against `lat.md/api-design.md` whenever you touch it.
 
+## License
+
+MIT, matching vercel-py: `license = "MIT"` in `[workspace.package]`. The root `LICENSE` is copied verbatim from vercel-py; never edit or regenerate it. Every crate directory contains an identical copy (`cp LICENSE crates/<crate>/LICENSE`), because crates.io packages only include files from the crate directory.
+
 ## Non-negotiables
 
 1. **Portable, static binaries.** Every crate must build and run on `x86_64-unknown-linux-musl` and `aarch64-unknown-linux-musl` and produce fully static binaries that run in a `FROM scratch` container.

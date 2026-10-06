@@ -15,6 +15,7 @@ All crates live under `crates/`, share one version via `[workspace.package]`, an
 ```
 vercel-rs/
 ├── Cargo.toml            # workspace: deps, lints, profiles
+├── LICENSE               # MIT, verbatim from vercel-py (copied into each crate)
 ├── AGENTS.md             # agent rules (scope, portability, runtime, deps)
 ├── lat.md/               # this knowledge graph
 └── crates/
