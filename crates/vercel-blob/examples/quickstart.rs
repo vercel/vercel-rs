@@ -15,7 +15,9 @@ async fn main() -> vercel_blob::Result<()> {
     let uploaded = client
         .put("examples/quickstart/hello.txt", "Hello from Rust!")
         .content_type("text/plain")
-        .allow_overwrite(true) // so the example can be re-run
+        // A fresh pathname each run: the CDN can serve a stale miss for a
+        // pathname that was deleted and re-created.
+        .add_random_suffix(true)
         .send()
         .await?;
     println!("uploaded {}", uploaded.url);

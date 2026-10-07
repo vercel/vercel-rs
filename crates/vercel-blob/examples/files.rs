@@ -22,7 +22,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // 1. A file in one request, streamed from disk. A retry reopens the file.
     let single = client
         .put_file("examples/files/single.bin", &path)
-        .allow_overwrite(true)
+        // A fresh pathname each run: the CDN can serve a stale miss for a
+        // pathname that was deleted and re-created.
+        .add_random_suffix(true)
         .send()
         .await?;
     println!("uploaded {}", single.pathname);
@@ -31,7 +33,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let parts = client
         .put_file("examples/files/parts.bin", &path)
         .multipart(true)
-        .allow_overwrite(true)
+        .add_random_suffix(true)
         .send()
         .await?;
     println!("uploaded {} in parts", parts.pathname);
@@ -43,13 +45,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let streamed = client
         .put_stream("examples/files/streamed.bin", download.into_stream())
         .multipart(true)
-        .allow_overwrite(true)
+        .add_random_suffix(true)
         .send()
         .await?;
     println!("streamed into {}", streamed.pathname);
 
-    // 4. Save a blob to disk. It is written to `<file>.part` and renamed when
-    //    complete, so the target never holds half a download.
+    // 4. Save a blob to disk. It is written to a fresh temporary file and
+    //    renamed when complete, so the target never holds half a download.
     let target = std::env::temp_dir().join("vercel-blob-files-download.bin");
     let written = client.get(&streamed).send().await?.save_to(&target).await?;
     println!("saved {written} bytes to {}", target.display());
@@ -58,10 +60,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-/// Writes `len` bytes of sample data to a temporary file.
+/// Writes `len` bytes of sample data to a new temporary file. The name is
+/// unique to this run and `create_new` refuses existing paths (including a
+/// planted symlink), so nothing else can be overwritten.
 fn sample_file(len: usize) -> std::io::Result<PathBuf> {
-    let path = std::env::temp_dir().join("vercel-blob-files-sample.bin");
+    use std::io::Write;
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let name = format!("vercel-blob-sample-{}-{nanos}.bin", std::process::id());
+    let path = std::env::temp_dir().join(name);
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)?;
     let data: Vec<u8> = (0..len).map(|i| (i % 251) as u8).collect();
-    std::fs::write(&path, data)?;
+    file.write_all(&data)?;
     Ok(path)
 }

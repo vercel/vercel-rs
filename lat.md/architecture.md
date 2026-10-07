@@ -65,7 +65,7 @@ Modules:
 
 Examples, one per feature area so each stays short: `quickstart`, `upload_options`, `list`, `private`, `files`, `multipart`, `configure`, `blocking` (needs the `blocking` feature) and `sync`, a complete concurrent program. The crate docs index them.
 
-- Each runs against a real store with `BLOB_READ_WRITE_TOKEN`, under a fixed `examples/<name>/` prefix, is re-runnable (`allow_overwrite`) and deletes what it creates.
+- Each runs against a real store with `BLOB_READ_WRITE_TOKEN` under `examples/<name>/` and deletes what it creates. Examples that read back use a fresh pathname per run (`add_random_suffix`): the CDN can serve stale misses for a deleted and re-created pathname. Local temporary files are created exclusively (`create_new`) under per-run names.
 - They follow library lint rules (no `unwrap`), propagating errors with `?` from `main`, and use only existing dev-dependencies.
 - An axum example stays planned: axum would be built by every `cargo test` ([[build-speed#Crate Splitting]]).
 

@@ -15,7 +15,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let uploaded = client
         .put("examples/blocking/todo.txt", "1. write Rust\n2. ship it\n")
-        .allow_overwrite(true)
+        .add_random_suffix(true) // a fresh pathname each run
         .send()?;
     println!("uploaded {}", uploaded.url);
 

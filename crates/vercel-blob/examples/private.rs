@@ -18,7 +18,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let uploaded = client
         .put(pathname, r#"{"version": 1}"#)
         .access(Access::Private)
-        .allow_overwrite(true)
+        .add_random_suffix(true) // a fresh pathname each run
         .send()
         .await?;
 
@@ -36,13 +36,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Overwrite, then read again. `use_cache(false)` skips the CDN cache so
     // the new version is returned straight away. By pathname, say the access.
     client
-        .put(pathname, r#"{"version": 2}"#)
+        .put(&uploaded.pathname, r#"{"version": 2}"#)
         .access(Access::Private)
         .allow_overwrite(true)
         .send()
         .await?;
     let fresh = client
-        .get(pathname)
+        .get(&uploaded.pathname)
         .access(Access::Private)
         .use_cache(false)
         .send()
@@ -51,14 +51,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // Stream a download to a file chunk by chunk, without holding it in memory.
     let mut download = client.get(&uploaded).use_cache(false).send().await?;
-    let path = std::env::temp_dir().join("vercel-blob-notes.json");
-    let mut file = tokio::fs::File::create(&path).await?;
+    // `create_new` refuses an existing path, so a file (or symlink) someone
+    // planted under this name is never written through.
+    let path = std::env::temp_dir().join(format!("vercel-blob-notes-{}.json", std::process::id()));
+    let mut file = tokio::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)
+        .await?;
     while let Some(chunk) = download.chunk().await? {
         file.write_all(&chunk).await?;
     }
     file.flush().await?;
     println!("saved to {}", path.display());
 
+    tokio::fs::remove_file(&path).await?;
     client.delete([&uploaded]).send().await?;
     Ok(())
 }
