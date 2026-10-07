@@ -108,53 +108,52 @@ into_future!(
     CompleteMultipartUploadRequest => crate::PutBlob,
 );
 
-/// Generates the setters shared by the upload builders ([`PutRequest`],
-/// [`PutFileRequest`], [`PutStreamRequest`], [`CopyRequest`] and the
-/// multipart ones).
+/// One schema for async upload setters and their blocking forwards.
 macro_rules! put_option_setters {
-    () => {
-        /// Who can read the blob (default [`Access::Public`](crate::Access::Public)).
-        pub fn access(mut self, access: crate::Access) -> Self {
-            self.options.access = access;
-            self
-        }
-
-        /// The stored content type. By default the service infers it from the
-        /// pathname's extension.
-        pub fn content_type(mut self, content_type: impl Into<String>) -> Self {
-            self.options.content_type = Some(content_type.into());
-            self
-        }
-
-        /// Appends a random suffix to the pathname so uploads never collide
-        /// (default `false`).
-        pub fn add_random_suffix(mut self, add_random_suffix: bool) -> Self {
-            self.options.add_random_suffix = add_random_suffix;
-            self
-        }
-
-        /// Replaces an existing blob at the pathname instead of failing
-        /// (default `false`).
-        pub fn allow_overwrite(mut self, allow_overwrite: bool) -> Self {
-            self.options.allow_overwrite = allow_overwrite;
-            self
-        }
-
-        /// How long browsers and the CDN may cache the blob, in whole seconds
-        /// (the service default is one month).
-        pub fn cache_control_max_age(mut self, max_age: std::time::Duration) -> Self {
-            self.options.cache_control_max_age = Some(max_age);
-            self
-        }
-
-        /// Overrides the client's request timeout for this operation.
-        pub fn timeout(mut self, timeout: std::time::Duration) -> Self {
-            self.timeout = Some(timeout);
+    () => { crate::ops::put_option_setters!(@schema direct); };
+    (forward) => { crate::ops::put_option_setters!(@schema forward); };
+    (@schema $mode:ident) => {
+        crate::ops::put_option_setters!(@setter $mode;
+            /// Who can read the blob (default [`Access::Public`](crate::Access::Public)).
+            fn access(access: crate::Access) => options.access = access);
+        crate::ops::put_option_setters!(@setter $mode;
+            /// The stored content type. By default the service infers it from the
+            /// pathname's extension.
+            fn content_type(content_type: impl Into<String>) => options.content_type = Some(content_type.into()));
+        crate::ops::put_option_setters!(@setter $mode;
+            /// Appends a random suffix to the pathname so uploads never collide
+            /// (default `false`).
+            fn add_random_suffix(add_random_suffix: bool) => options.add_random_suffix = add_random_suffix);
+        crate::ops::put_option_setters!(@setter $mode;
+            /// Replaces an existing blob at the pathname instead of failing
+            /// (default `false`).
+            fn allow_overwrite(allow_overwrite: bool) => options.allow_overwrite = allow_overwrite);
+        crate::ops::put_option_setters!(@setter $mode;
+            /// How long browsers and the CDN may cache the blob, in whole seconds
+            /// (the service default is one month).
+            fn cache_control_max_age(max_age: std::time::Duration) => options.cache_control_max_age = Some(max_age));
+        crate::ops::put_option_setters!(@setter $mode;
+            /// Overrides the client's request timeout. For a resumed upload,
+            /// this is the default for its part and completion requests.
+            fn timeout(timeout: std::time::Duration) => timeout = Some(timeout));
+    };
+    (@setter direct; $(#[$doc:meta])* fn $setter:ident($arg:ident: $ty:ty)
+        => $($field:ident).+ = $value:expr) => {
+        $(#[$doc])*
+        pub fn $setter(mut self, $arg: $ty) -> Self {
+            self.$($field).+ = $value;
             self
         }
     };
+    (@setter forward; $(#[$doc:meta])* fn $setter:ident($arg:ident: $ty:ty)
+        => $($field:ident).+ = $value:expr) => {
+        $(#[$doc])*
+        pub fn $setter(self, $arg: $ty) -> Self {
+            Self { inner: self.inner.$setter($arg), rt: self.rt }
+        }
+    };
 }
-use put_option_setters;
+pub(crate) use put_option_setters;
 
 #[cfg(test)]
 mod tests {

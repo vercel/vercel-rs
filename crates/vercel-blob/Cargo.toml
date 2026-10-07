@@ -33,25 +33,32 @@ system-proxy = ["vercel-core/system-proxy"]
 bytes.workspace = true
 fastrand.workspace = true
 futures-core.workspace = true
+futures-util.workspace = true
 http.workspace = true
 http-body.workspace = true
+httpdate.workspace = true
 percent-encoding.workspace = true
 reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sync_wrapper.workspace = true
+tempfile.workspace = true
 thiserror.workspace = true
+time = { workspace = true, features = ["parsing"] }
 # `fs`/`io-util` for files, `sync` for the oneshot that carries upload-source
 # errors past reqwest; the blocking API adds `rt`.
 tokio = { workspace = true, features = ["fs", "io-util", "sync"] }
+tokio-util.workspace = true
 vercel-core.workspace = true
 
 [dev-dependencies]
 flate2.workspace = true
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
 # TLS for the mock blob host: private downloads only send credentials over HTTPS.
 rcgen.workspace = true
 rustls = { workspace = true, features = ["aws-lc-rs"] }
-time.workspace = true
 tokio-rustls.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "net", "io-util", "time", "fs", "sync"] }
 

@@ -1,13 +1,14 @@
 //! [`GetBlob`] and [`BodyStream`]: a downloaded blob and its body.
 
 use std::fmt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::pin::Pin;
 use std::task::{Context, Poll};
 use std::time::SystemTime;
 
 use bytes::Bytes;
 use futures_core::Stream;
+use futures_util::StreamExt;
 use http::{HeaderMap, StatusCode, header};
 use reqwest::Url;
 
@@ -161,9 +162,10 @@ impl GetBlob {
     }
 
     /// Streams the body to the file at `path`, replacing it, and returns the
-    /// bytes written. The download goes to `<path>.part` first and is renamed
-    /// when complete, so `path` never holds a partial file; on failure the
-    /// partial file is removed. The parent directory must exist.
+    /// bytes written. The download goes to a unique temporary file beside
+    /// `path` and is atomically persisted when complete, so `path` never holds
+    /// a partial file. Failure or cancellation removes the temporary file.
+    /// The parent directory must exist.
     ///
     /// ```no_run
     /// # async fn run(client: vercel_blob::BlobClient) -> vercel_blob::Result<()> {
@@ -235,72 +237,46 @@ impl fmt::Debug for BodyStream {
     }
 }
 
-/// A fresh `<name>.<random>.part` next to `path`. Each call gets its own,
-/// so concurrent saves to one target never share a temporary file.
-pub(crate) fn part_path(path: &Path) -> PathBuf {
-    let mut name = path.file_name().unwrap_or_default().to_os_string();
-    name.push(format!(".{:016x}.part", fastrand::u64(..)));
-    path.with_file_name(name)
+/// Creates an exclusively owned file beside the destination. Creation is
+/// synchronous so cancellation cannot leave a late-created, ownerless file.
+fn create_part(path: &Path) -> Result<(tempfile::TempPath, std::fs::File)> {
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let mut prefix = path.file_name().unwrap_or_default().to_os_string();
+    prefix.push(".");
+    let mut builder = tempfile::Builder::new();
+    builder.prefix(&prefix).suffix(".part").rand_bytes(16);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        // Match OpenOptions' previous creation mode, still restricted by the
+        // caller's umask; persisting a tempfile must not change saved-file access.
+        builder.permissions(std::fs::Permissions::from_mode(0o666));
+    }
+    let (file, part) = builder.tempfile_in(parent).map_err(Error::Io)?.into_parts();
+    // Declare the owner before the file, so the file closes before cleanup.
+    Ok((part, file))
 }
 
-/// How often to draw a new temporary name if one already exists.
-const CREATE_ATTEMPTS: usize = 16;
-
-/// Owns a temporary file: removes it when dropped unless [`keep`](Self::keep)
-/// was called. This makes cleanup cancellation-safe: a `save_to` future that
-/// is dropped (timeout, `select!`, abort) still removes its file.
-struct TempFile {
-    path: Option<PathBuf>,
+/// Both async downloads and blocking test doubles use the same persistence
+/// and ownership rules. On error the returned TempPath is dropped and cleaned.
+fn persist_part(part: tempfile::TempPath, path: &Path) -> Result<()> {
+    part.persist(path).map_err(|err| Error::Io(err.error))
 }
 
-impl TempFile {
-    fn path(&self) -> &Path {
-        self.path.as_deref().unwrap_or_else(|| Path::new(""))
-    }
+/// Saves a buffered blocking test double without requiring a runtime.
+#[cfg(feature = "blocking")]
+pub(crate) fn save_bytes(path: &Path, bytes: &[u8]) -> Result<u64> {
+    use std::io::Write;
 
-    /// The file was renamed into place: nothing to clean up.
-    fn keep(mut self) {
-        self.path = None;
-    }
-}
-
-impl Drop for TempFile {
-    fn drop(&mut self) {
-        // A quick synchronous unlink, as the `tempfile` crate does; there is
-        // no async drop, and spawning a task for it would be a hidden spawn.
-        if let Some(path) = self.path.take() {
-            let _ = std::fs::remove_file(path);
-        }
-    }
-}
-
-/// Creates a temporary file next to `path` that did not exist before
-/// (`create_new`), so it belongs to this call alone.
-///
-/// Created synchronously: an async open cancelled midway could still create
-/// the file after its owner is gone, leaking it.
-fn create_part(path: &Path) -> Result<(TempFile, tokio::fs::File)> {
-    let mut last = None;
-    for _ in 0..CREATE_ATTEMPTS {
-        let part = part_path(path);
-        match std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&part)
-        {
-            Ok(file) => {
-                return Ok((
-                    TempFile { path: Some(part) },
-                    tokio::fs::File::from_std(file),
-                ));
-            }
-            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => last = Some(err),
-            Err(err) => return Err(Error::Io(err)),
-        }
-    }
-    Err(Error::Io(last.unwrap_or_else(|| {
-        std::io::Error::other("no temporary file name")
-    })))
+    let (part, mut file) = create_part(path)?;
+    file.write_all(bytes).map_err(Error::Io)?;
+    file.sync_all().map_err(Error::Io)?;
+    drop(file);
+    persist_part(part, path)?;
+    Ok(bytes.len() as u64)
 }
 
 /// Writes `head` and then `body` to a temporary file of its own, then renames
@@ -312,11 +288,11 @@ pub(crate) async fn save_stream(path: &Path, head: Bytes, body: Option<BodyStrea
     // `part` is declared before `file`, so on drop the handle closes first
     // and the removal also works where open files cannot be deleted (Windows).
     let (part, file) = create_part(path)?;
-    let mut file = file;
+    let mut file = tokio::fs::File::from_std(file);
     file.write_all(&head).await.map_err(Error::Io)?;
     let mut written = head.len() as u64;
     if let Some(mut body) = body {
-        while let Some(chunk) = std::future::poll_fn(|cx| Pin::new(&mut body).poll_next(cx)).await {
+        while let Some(chunk) = body.next().await {
             let chunk = chunk?;
             file.write_all(&chunk).await.map_err(Error::Io)?;
             written += chunk.len() as u64;
@@ -325,10 +301,8 @@ pub(crate) async fn save_stream(path: &Path, head: Bytes, body: Option<BodyStrea
     file.flush().await.map_err(Error::Io)?;
     file.sync_all().await.map_err(Error::Io)?;
     drop(file);
-    // Atomic: the target is either the old file or this complete one.
-    tokio::fs::rename(part.path(), path)
-        .await
-        .map_err(Error::Io)?;
-    part.keep();
+    // Synchronous persistence cannot outlive a cancelled future, as a
+    // background rename could. TempPath handles replacement on each OS.
+    persist_part(part, path)?;
     Ok(written)
 }

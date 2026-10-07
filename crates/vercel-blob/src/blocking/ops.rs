@@ -13,6 +13,7 @@ macro_rules! blocking_request {
     (
         $(#[$doc:meta])*
         $name:ident($async:ty) -> $output:ty, wrap = $wrap:expr;
+        $(options = $options:ident;)?
         $( $(#[$setter_doc:meta])* fn $setter:ident($($arg:ident: $ty:ty),*); )*
     ) => {
         $(#[$doc])*
@@ -26,6 +27,8 @@ macro_rules! blocking_request {
             pub(crate) fn wrap(inner: $async, rt: &Rt) -> Self {
                 Self { inner, rt: rt.clone() }
             }
+
+            $(crate::ops::put_option_setters!($options);)?
 
             $(
                 $(#[$setter_doc])*
@@ -48,18 +51,7 @@ blocking_request! {
     #[derive(Clone, Debug)]
     /// Uploads a blob; see [`crate::ops::PutRequest`].
     PutRequest(crate::ops::PutRequest) -> PutBlob, wrap = |put, _| put;
-    /// Who can read the blob (default public).
-    fn access(access: Access);
-    /// The stored content type.
-    fn content_type(content_type: impl Into<String>);
-    /// Appends a random suffix to the pathname.
-    fn add_random_suffix(add_random_suffix: bool);
-    /// Replaces an existing blob at the pathname.
-    fn allow_overwrite(allow_overwrite: bool);
-    /// How long browsers and the CDN may cache the blob.
-    fn cache_control_max_age(max_age: Duration);
-    /// Overrides the client's request timeout.
-    fn timeout(timeout: Duration);
+    options = forward;
     /// Uploads in parallel parts; see [`crate::ops::PutRequest::multipart`].
     fn multipart(multipart: bool);
 }
@@ -110,18 +102,7 @@ blocking_request! {
     #[derive(Clone, Debug)]
     /// Copies a blob; see [`crate::ops::CopyRequest`].
     CopyRequest(crate::ops::CopyRequest) -> PutBlob, wrap = |put, _| put;
-    /// Who can read the copy (default public).
-    fn access(access: Access);
-    /// The stored content type.
-    fn content_type(content_type: impl Into<String>);
-    /// Appends a random suffix to the pathname.
-    fn add_random_suffix(add_random_suffix: bool);
-    /// Replaces an existing blob at the pathname.
-    fn allow_overwrite(allow_overwrite: bool);
-    /// How long browsers and the CDN may cache the blob.
-    fn cache_control_max_age(max_age: Duration);
-    /// Overrides the client's request timeout.
-    fn timeout(timeout: Duration);
+    options = forward;
 }
 
 blocking_request! {
@@ -154,18 +135,7 @@ blocking_request! {
     /// [`crate::ops::CreateMultipartUploadRequest`].
     CreateMultipartUploadRequest(crate::ops::CreateMultipartUploadRequest) -> MultipartUpload,
         wrap = |inner, rt| MultipartUpload { inner, rt: rt.clone() };
-    /// Who can read the blob (default public).
-    fn access(access: Access);
-    /// The stored content type.
-    fn content_type(content_type: impl Into<String>);
-    /// Appends a random suffix to the pathname.
-    fn add_random_suffix(add_random_suffix: bool);
-    /// Replaces an existing blob at the pathname.
-    fn allow_overwrite(allow_overwrite: bool);
-    /// How long browsers and the CDN may cache the blob.
-    fn cache_control_max_age(max_age: Duration);
-    /// Overrides the client's request timeout.
-    fn timeout(timeout: Duration);
+    options = forward;
 }
 
 blocking_request! {
@@ -187,7 +157,8 @@ blocking_request! {
 }
 
 /// Rebuilds an upload handle from persisted ids; see
-/// [`crate::ops::ResumeMultipartUploadRequest`].
+/// [`crate::ops::ResumeMultipartUploadRequest`]. Set the same options used
+/// when creating the upload; they are resent with each part and completion.
 #[derive(Clone, Debug)]
 #[must_use = "call `build` to get the upload handle"]
 pub struct ResumeMultipartUploadRequest {
@@ -203,53 +174,7 @@ impl ResumeMultipartUploadRequest {
         }
     }
 
-    /// Who can read the blob (default public); use the value from creation.
-    pub fn access(self, access: Access) -> Self {
-        Self {
-            inner: self.inner.access(access),
-            rt: self.rt,
-        }
-    }
-
-    /// The stored content type; use the value from creation.
-    pub fn content_type(self, content_type: impl Into<String>) -> Self {
-        Self {
-            inner: self.inner.content_type(content_type),
-            rt: self.rt,
-        }
-    }
-
-    /// Appends a random suffix to the pathname; use the value from creation.
-    pub fn add_random_suffix(self, add_random_suffix: bool) -> Self {
-        Self {
-            inner: self.inner.add_random_suffix(add_random_suffix),
-            rt: self.rt,
-        }
-    }
-
-    /// Replaces an existing blob; use the value from creation.
-    pub fn allow_overwrite(self, allow_overwrite: bool) -> Self {
-        Self {
-            inner: self.inner.allow_overwrite(allow_overwrite),
-            rt: self.rt,
-        }
-    }
-
-    /// How long browsers and the CDN may cache the blob.
-    pub fn cache_control_max_age(self, max_age: Duration) -> Self {
-        Self {
-            inner: self.inner.cache_control_max_age(max_age),
-            rt: self.rt,
-        }
-    }
-
-    /// Default timeout for this upload's part and complete requests.
-    pub fn timeout(self, timeout: Duration) -> Self {
-        Self {
-            inner: self.inner.timeout(timeout),
-            rt: self.rt,
-        }
-    }
+    crate::ops::put_option_setters!(forward);
 
     /// Builds the handle; no request is sent.
     pub fn build(self) -> Result<MultipartUpload> {
@@ -264,18 +189,7 @@ blocking_request! {
     #[derive(Clone, Debug)]
     /// Uploads a local file; see [`crate::ops::PutFileRequest`].
     PutFileRequest(crate::ops::PutFileRequest) -> PutBlob, wrap = |put, _| put;
-    /// Who can read the blob (default public).
-    fn access(access: Access);
-    /// The stored content type.
-    fn content_type(content_type: impl Into<String>);
-    /// Appends a random suffix to the pathname.
-    fn add_random_suffix(add_random_suffix: bool);
-    /// Replaces an existing blob at the pathname.
-    fn allow_overwrite(allow_overwrite: bool);
-    /// How long browsers and the CDN may cache the blob.
-    fn cache_control_max_age(max_age: Duration);
-    /// Overrides the client's request timeout.
-    fn timeout(timeout: Duration);
+    options = forward;
     /// Uploads in parts, each retried on its own.
     fn multipart(multipart: bool);
 }
@@ -286,18 +200,7 @@ blocking_request! {
     /// [`crate::ops::PutStreamRequest`]. One request that is not retried,
     /// unless [`multipart`](Self::multipart) is set.
     PutReaderRequest(crate::ops::PutStreamRequest) -> PutBlob, wrap = |put, _| put;
-    /// Who can read the blob (default public).
-    fn access(access: Access);
-    /// The stored content type.
-    fn content_type(content_type: impl Into<String>);
-    /// Appends a random suffix to the pathname.
-    fn add_random_suffix(add_random_suffix: bool);
-    /// Replaces an existing blob at the pathname.
-    fn allow_overwrite(allow_overwrite: bool);
-    /// How long browsers and the CDN may cache the blob.
-    fn cache_control_max_age(max_age: Duration);
-    /// Overrides the client's request timeout.
-    fn timeout(timeout: Duration);
+    options = forward;
     /// Uploads in parts so a failed part can be retried.
     fn multipart(multipart: bool);
 }

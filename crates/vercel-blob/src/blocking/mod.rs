@@ -36,13 +36,14 @@
 pub mod ops;
 
 use std::fmt;
-use std::future::{Future, poll_fn};
+use std::future::Future;
 use std::io;
 use std::pin::Pin;
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, SystemTime};
 
 use futures_core::Stream;
+use futures_util::StreamExt;
 
 use bytes::Bytes;
 use http::{HeaderMap, StatusCode};
@@ -431,7 +432,7 @@ impl GetBlob {
         if let Some((mut body, rt)) = self.body.take() {
             let rest = rt.block_on(async move {
                 let mut rest = Vec::new();
-                while let Some(chunk) = poll_fn(|cx| Pin::new(&mut body).poll_next(cx)).await {
+                while let Some(chunk) = body.next().await {
                     rest.extend_from_slice(&chunk?);
                 }
                 Ok(rest)
@@ -453,21 +454,7 @@ impl GetBlob {
                 )
             }
             // A test double: the whole body is in memory.
-            None => {
-                use std::io::Write;
-                let part = crate::download::part_path(&path);
-                let written = std::fs::OpenOptions::new()
-                    .write(true)
-                    .create_new(true)
-                    .open(&part)
-                    .and_then(|mut file| file.write_all(&head))
-                    .and_then(|()| std::fs::rename(&part, &path));
-                if let Err(err) = written {
-                    let _ = std::fs::remove_file(&part);
-                    return Err(Error::Io(err));
-                }
-                Ok(head.len() as u64)
-            }
+            None => crate::download::save_bytes(&path, &head),
         }
     }
 
@@ -480,7 +467,7 @@ impl GetBlob {
             return Ok(None);
         };
         let (body, chunk) = rt.run(async move {
-            let chunk = poll_fn(|cx| Pin::new(&mut body).poll_next(cx)).await;
+            let chunk = body.next().await;
             (body, chunk)
         })?;
         match chunk {

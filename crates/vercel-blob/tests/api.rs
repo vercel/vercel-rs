@@ -1288,7 +1288,11 @@ async fn downloads_save_to_disk_atomically() {
         vec![9u8; 300_000],
         "old file intact"
     );
-    assert!(!dir.join("a.bin.part").exists(), "partial file removed");
+    assert_eq!(
+        std::fs::read_dir(&dir).unwrap().count(),
+        1,
+        "only the complete target remains"
+    );
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -1455,4 +1459,25 @@ async fn credentials_never_travel_over_plain_http() {
     let err = client.get("a.txt").send().await.unwrap_err();
     assert!(err.to_string().contains("plain HTTP"), "{err}");
     assert_eq!(server.requests().len(), 1, "only the head lookup was sent");
+}
+
+// @lat: [[tests#vercel-blob#Mock requests use standard HTTP framing]]
+#[tokio::test]
+async fn mock_requests_use_standard_http_framing() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let server = MockServer::start([Reply::body(200, "text/plain", "ok")]).await;
+    let mut socket = tokio::net::TcpStream::connect(server.addr).await.unwrap();
+    socket.write_all(b"POST /api/blob/delete?mode=x HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\n\r\n3;part=first\r\nabc\r\n2\r\nde\r\n0\r\nChecksum: done\r\n\r\n").await.unwrap();
+    let mut response = Vec::new();
+    tokio::time::timeout(Duration::from_secs(2), socket.read_to_end(&mut response))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(response.starts_with(b"HTTP/1.1 200"));
+    let request = server.request(0);
+    assert_eq!(request.method, "POST");
+    assert_eq!(request.target, "/api/blob/delete?mode=x");
+    assert_eq!(request.body, b"abcde");
+    assert_eq!(request.header("transfer-encoding"), Some("chunked"));
 }

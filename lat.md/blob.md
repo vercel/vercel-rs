@@ -53,6 +53,7 @@ Requests go to `https://vercel.com/api/blob`, overridable with `VERCEL_BLOB_API_
 - `if_none_match` turns a match into a `304` result with an empty body; `404` is the not-found error.
 - The body is streamed (`bytes`, `chunk`, or a `Stream`), and downloads are not retried, matching the other SDKs.
 - With `compression` (default) requests advertise `gzip, deflate, br` like the other SDKs and bodies are decoded transparently; the CDN brotli-encodes compressible blobs. Decoded responses have no `Content-Length`, so `GetBlob::size` is `None`; `HeadBlob::size` is the stored size.
+- Timestamp metadata stays `SystemTime`: RFC 3339 parsing uses `time`, with the existing `T`/`t`/space separators, fractional truncation to nanoseconds, offsets and leap-second carry preserved. `Last-Modified` accepts IMF-fixdate, RFC850 and asctime via `httpdate`, with the existing RFC 3339 fallback.
 - Successful API responses must be JSON (`application/json` or `+json`) and are buffered up to 8 MiB; error bodies are read up to 64 KiB.
 
 ### Defaults
@@ -97,7 +98,7 @@ Multipart is always opt-in, as in `@vercel/blob`; vercel-py's `upload_file` swit
 - Protocol: `POST /mpu?pathname=` with the put headers on every call plus `x-mpu-action` `create` → `{uploadId, key}`; `upload` with `x-mpu-key` (URI-encoded), `x-mpu-upload-id`, `x-mpu-part-number` → `{etag}`; `complete` with a JSON list of `{partNumber, etag}` sorted by number → the put result.
 - Parts are 1..=10000, at least 5 MiB except the last; slices are zero-copy `Bytes`. Empty parts are refused locally (the service answers `Missing x-content-length header`), and `.multipart(true)` with an empty body sends an ordinary put, so the mode never changes what is accepted (`@vercel/blob` rejects empty multipart bodies instead).
 - Lifecycle: nothing exists until `complete` succeeds. The service has no abort action (only create, upload, complete), so an abandoned or cancelled upload creates no blob and its parts cannot be listed or removed. `resume_multipart_upload(pathname, upload_id, key)` rebuilds the handle from persisted ids, with the creation options, to finish later or in another process.
-- Concurrency follows [[runtime#Runtime Compatibility Rules]]: reading the source and the in-flight parts are polled together in the caller's task (no spawning), and the first failure, from a part or the source, cancels the rest and abandons the upload.
+- Concurrency follows [[runtime#Runtime Compatibility Rules]]: `futures-util::try_buffer_unordered` polls the source and in-flight parts together in the caller's task (no spawning); the first source or part failure cancels the rest and abandons the upload. The 10,000-part limit remains checked before starting an excess part.
 
 ## File And Stream Uploads
 
@@ -113,8 +114,10 @@ Multipart is always opt-in, as in `@vercel/blob`; vercel-py's `upload_file` swit
 - Chunked uploads without a length are accepted by the service (verified live, 9 MiB).
 - Streams take any `Stream<Item = Result<impl Into<Bytes>, impl Into<BoxError>>> + Send`, e.g. an axum body's `into_data_stream()`; the blocking API takes any `io::Read` (`put_reader`).
 - A failure reading the source is `Error::Body` and is not retried; for multipart it abandons the upload. In a single request reqwest would wrap the body error into a retryable transport error, so `StreamBody` hands the original error to the request through a oneshot and reqwest sees only a marker.
+- File chunks come from `tokio-util::io::ReaderStream` with a 1 MiB read capacity, avoiding a separate scratch-to-chunk copy; reader failures still map to non-retryable `Error::Body`.
 - Memory: chunks larger than a part are cut into parts without copying; only bytes topping up a partly filled part are copied. A zero-copy part keeps its source chunk's allocation alive until uploaded, so the bound is the in-flight parts plus the caller's current chunk.
-- `GetBlob::save_to(path)` streams a download to a temporary file of its own (`<name>.<random>.part`, created with `create_new`) and renames it over the target when complete. Concurrent saves to one target never share a file: the last complete one wins. A failed or cancelled download (error, timeout, `select!`, abort) removes only its own temporary file, through a drop guard that owns it, and leaves an existing target untouched. The file is created synchronously, so no cancelled open can create it after its owner is gone. File system failures are `Error::Io`.
+- `GetBlob::save_to(path)` streams to an exclusively owned `tempfile` beside the target (`<name>.<random>.part`), syncs the file and atomically persists it over the target. Concurrent saves never share a file: the last complete one wins. `TempPath` cleans only the owned file on failure or cancellation, leaving an existing target intact.
+- Creation and persistence are synchronous so neither can outlive a cancelled future; writes and syncing remain asynchronous. The file closes before its cleanup guard drops, including on Windows. Unix creation keeps the prior `0666 & !umask` mode rather than tempfile's private-file default. Blocking in-memory test doubles share these ownership, sync and persistence helpers without requiring a runtime. File system failures are `Error::Io`.
 
 ## Errors
 

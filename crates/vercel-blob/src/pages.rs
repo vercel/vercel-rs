@@ -5,6 +5,7 @@ use std::pin::Pin;
 use std::task::{Context, Poll};
 
 use futures_core::Stream;
+use futures_util::StreamExt;
 use vercel_core::token::BoxFuture;
 
 use crate::ops::ListRequest;
@@ -33,7 +34,7 @@ impl ListPages {
 
     /// The next page, or `None` once every page has been returned.
     pub async fn next_page(&mut self) -> Option<Result<ListPage>> {
-        std::future::poll_fn(|cx| Pin::new(&mut *self).poll_next(cx)).await
+        self.next().await
     }
 }
 

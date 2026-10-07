@@ -6,14 +6,15 @@
 //! task (no spawning), and a part is read only when a slot is free, so memory
 //! stays near `(CONCURRENCY + 1) * PART_SIZE` however large the source.
 
-use std::future::poll_fn;
 use std::pin::Pin;
 use std::task::{Context, Poll};
 use std::time::Duration;
 
 use bytes::{Bytes, BytesMut};
 use futures_core::Stream;
-use tokio::io::{AsyncRead, ReadBuf};
+use futures_util::{StreamExt, TryStreamExt, stream};
+use tokio::io::AsyncRead;
+use tokio_util::io::ReaderStream;
 use vercel_core::token::BoxFuture;
 
 use crate::multipart::{CONCURRENCY, MAX_PARTS, PART_SIZE};
@@ -37,7 +38,7 @@ pub(crate) async fn upload_parts(
     mut parts: Source,
 ) -> Result<PutBlob> {
     // Peek before creating the upload: the service refuses empty parts.
-    let Some(first) = next(&mut parts).await else {
+    let Some(first) = parts.next().await else {
         return put_single(client, pathname, &options, Body::empty(), timeout).await;
     };
     let first = first?;
@@ -48,10 +49,7 @@ pub(crate) async fn upload_parts(
     }
     let upload = create.send().await?;
 
-    let source = Prepend {
-        first: Some(first),
-        rest: parts,
-    };
+    let source = stream::once(std::future::ready(Ok(first))).chain(parts);
     let parts = drive_bounded(
         source,
         |number, bytes| {
@@ -72,66 +70,26 @@ pub(crate) async fn upload_parts(
     complete.send().await
 }
 
-async fn next(source: &mut Source) -> Option<Result<Bytes>> {
-    poll_fn(|cx| source.as_mut().poll_next(cx)).await
-}
-
 /// Pulls items from `source` while fewer than `limit` futures are in flight,
 /// numbering them from 1, and collects every output. Returns the first error
 /// (from the source or a future), dropping and so cancelling the rest.
 pub(crate) async fn drive_bounded<T, R>(
-    mut source: impl Stream<Item = Result<T>> + Unpin,
+    source: impl Stream<Item = Result<T>> + Unpin,
     mut start: impl FnMut(u32, T) -> BoxFuture<'static, Result<R>>,
     limit: usize,
 ) -> Result<Vec<R>> {
-    let limit = limit.max(1);
-    let mut in_flight: Vec<BoxFuture<'static, Result<R>>> = Vec::with_capacity(limit);
-    let mut outputs = Vec::new();
-    let mut number: u32 = 1;
-    let mut source_done = false;
-    poll_fn(|cx| {
-        loop {
-            let mut progressed = false;
-            while !source_done && in_flight.len() < limit {
-                match Pin::new(&mut source).poll_next(cx) {
-                    Poll::Ready(Some(Ok(item))) => {
-                        if number > MAX_PARTS {
-                            return Poll::Ready(Err(Error::invalid_input(
-                                "body needs more than 10,000 parts",
-                            )));
-                        }
-                        in_flight.push(start(number, item));
-                        number += 1;
-                        progressed = true;
-                    }
-                    Poll::Ready(Some(Err(err))) => return Poll::Ready(Err(err)),
-                    Poll::Ready(None) => source_done = true,
-                    Poll::Pending => break,
-                }
+    source
+        .enumerate()
+        .map(|(index, item)| {
+            let item = item?;
+            if index >= MAX_PARTS as usize {
+                return Err(Error::invalid_input("body needs more than 10,000 parts"));
             }
-            let mut i = 0;
-            while let Some(future) = in_flight.get_mut(i) {
-                match future.as_mut().poll(cx) {
-                    Poll::Ready(Ok(output)) => {
-                        outputs.push(output);
-                        drop(in_flight.swap_remove(i));
-                        progressed = true;
-                    }
-                    Poll::Ready(Err(err)) => return Poll::Ready(Err(err)),
-                    Poll::Pending => i += 1,
-                }
-            }
-            if source_done && in_flight.is_empty() {
-                return Poll::Ready(Ok(()));
-            }
-            // Otherwise the source or an in-flight future will wake us.
-            if !progressed {
-                return Poll::Pending;
-            }
-        }
-    })
-    .await?;
-    Ok(outputs)
+            Ok(start(index as u32 + 1, item))
+        })
+        .try_buffer_unordered(limit.max(1))
+        .try_collect()
+        .await
 }
 
 /// A streaming request body. reqwest requires `Sync`; `SyncWrapper` provides
@@ -218,37 +176,16 @@ impl http_body::Body for StreamBody {
     }
 }
 
-/// `first`, then everything from `rest`.
-struct Prepend {
-    first: Option<Bytes>,
-    rest: Source,
-}
-
-impl Stream for Prepend {
-    type Item = Result<Bytes>;
-
-    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-        match self.first.take() {
-            Some(first) => Poll::Ready(Some(Ok(first))),
-            None => self.rest.as_mut().poll_next(cx),
-        }
-    }
-}
-
 /// Zero-copy [`PART_SIZE`] slices of an in-memory body.
 pub(crate) fn slices(bytes: Bytes) -> Source {
-    struct Slices(Bytes);
-    impl Stream for Slices {
-        type Item = Result<Bytes>;
-        fn poll_next(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-            if self.0.is_empty() {
-                return Poll::Ready(None);
-            }
-            let len = self.0.len().min(PART_SIZE);
-            Poll::Ready(Some(Ok(self.0.split_to(len))))
+    Box::pin(stream::unfold(bytes, |mut bytes| async move {
+        if bytes.is_empty() {
+            None
+        } else {
+            let len = bytes.len().min(PART_SIZE);
+            Some((Ok(bytes.split_to(len)), bytes))
         }
-    }
-    Box::pin(Slices(bytes))
+    }))
 }
 
 /// Regroups arbitrary chunks into parts of exactly [`PART_SIZE`] bytes (the
@@ -310,38 +247,7 @@ pub(crate) fn parts(chunks: Source) -> Source {
 
 /// Chunks read from an async reader (e.g. a file).
 pub(crate) fn read_chunks(reader: impl AsyncRead + Send + Unpin + 'static) -> Source {
-    struct ReadChunks<R> {
-        reader: R,
-        scratch: Vec<u8>,
-        done: bool,
-    }
-    impl<R: AsyncRead + Unpin> Stream for ReadChunks<R> {
-        type Item = Result<Bytes>;
-        fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-            let this = &mut *self;
-            if this.done {
-                return Poll::Ready(None);
-            }
-            let mut buf = ReadBuf::new(&mut this.scratch);
-            match Pin::new(&mut this.reader).poll_read(cx, &mut buf) {
-                Poll::Ready(Ok(())) if buf.filled().is_empty() => {
-                    this.done = true;
-                    Poll::Ready(None)
-                }
-                Poll::Ready(Ok(())) => Poll::Ready(Some(Ok(Bytes::copy_from_slice(buf.filled())))),
-                Poll::Ready(Err(err)) => {
-                    this.done = true;
-                    Poll::Ready(Some(Err(Error::Body(Box::new(err)))))
-                }
-                Poll::Pending => Poll::Pending,
-            }
-        }
-    }
-    Box::pin(ReadChunks {
-        reader,
-        scratch: vec![0; READ_CHUNK],
-        done: false,
-    })
+    from_stream(ReaderStream::with_capacity(reader, READ_CHUNK))
 }
 
 /// Adapts a caller's stream (any chunk and error types) into a [`Source`].
@@ -351,24 +257,7 @@ where
     B: Into<Bytes>,
     E: Into<Box<dyn std::error::Error + Send + Sync>>,
 {
-    struct Mapped<S>(Pin<Box<S>>);
-    impl<S, B, E> Stream for Mapped<S>
-    where
-        S: Stream<Item = std::result::Result<B, E>>,
-        B: Into<Bytes>,
-        E: Into<Box<dyn std::error::Error + Send + Sync>>,
-    {
-        type Item = Result<Bytes>;
-        fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-            match self.0.as_mut().poll_next(cx) {
-                Poll::Ready(Some(Ok(chunk))) => Poll::Ready(Some(Ok(chunk.into()))),
-                Poll::Ready(Some(Err(err))) => Poll::Ready(Some(Err(Error::Body(err.into())))),
-                Poll::Ready(None) => Poll::Ready(None),
-                Poll::Pending => Poll::Pending,
-            }
-        }
-    }
-    Box::pin(Mapped(Box::pin(stream)))
+    Box::pin(stream.map(|chunk| chunk.map(Into::into).map_err(|err| Error::Body(err.into()))))
 }
 
 #[cfg(test)]
@@ -382,22 +271,12 @@ mod tests {
     fn items<T: Send + Unpin + 'static>(
         items: Vec<Result<T>>,
     ) -> impl Stream<Item = Result<T>> + Unpin {
-        struct Items<T>(std::vec::IntoIter<Result<T>>);
-        impl<T: Unpin> Stream for Items<T> {
-            type Item = Result<T>;
-            fn poll_next(
-                mut self: Pin<&mut Self>,
-                _: &mut Context<'_>,
-            ) -> Poll<Option<Self::Item>> {
-                Poll::Ready(self.0.next())
-            }
-        }
-        Items(items.into_iter())
+        stream::iter(items)
     }
 
     async fn collect(mut source: Source) -> Vec<Bytes> {
         let mut out = Vec::new();
-        while let Some(item) = next(&mut source).await {
+        while let Some(item) = source.next().await {
             out.push(item.unwrap());
         }
         out
@@ -457,6 +336,41 @@ mod tests {
         let result =
             drive_bounded(source, |_, item: i32| Box::pin(async move { Ok(item) }), 2).await;
         assert!(matches!(result, Err(Error::InvalidInput(_))));
+    }
+
+    #[tokio::test]
+    async fn part_failure_is_observed_while_source_is_pending() {
+        let source = stream::iter([Ok(1)]).chain(stream::pending());
+        let result = tokio::time::timeout(
+            Duration::from_millis(200),
+            drive_bounded(
+                source,
+                |_, _: i32| Box::pin(async { Err::<(), _>(Error::invalid_input("part failed")) }),
+                8,
+            ),
+        )
+        .await
+        .unwrap();
+        assert!(matches!(result, Err(Error::InvalidInput(_))));
+    }
+
+    #[tokio::test]
+    async fn driver_preserves_part_limit_and_zero_concurrency_behavior() {
+        let source = stream::iter((0..MAX_PARTS).map(Ok));
+        let outputs = drive_bounded(
+            source,
+            |number, _: u32| Box::pin(async move { Ok(number) }),
+            0,
+        )
+        .await
+        .unwrap();
+        assert_eq!(outputs.len(), MAX_PARTS as usize);
+        assert_eq!(outputs.last(), Some(&MAX_PARTS));
+        let too_many = stream::iter((0..=MAX_PARTS).map(Ok));
+        assert!(matches!(
+            drive_bounded(too_many, |_, _: u32| Box::pin(async { Ok(()) }), 8).await,
+            Err(Error::InvalidInput(_))
+        ));
     }
 
     #[tokio::test]

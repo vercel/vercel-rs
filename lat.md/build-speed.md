@@ -11,8 +11,11 @@ Before adding a crate, check that it is pure Rust (or at least links nothing dyn
 - reqwest without default features: no HTTP/2 (drops `h2`), cookies or charset handling unless explicitly enabled.
 - Response compression (gzip, deflate, brotli) is a default `compression` feature: it costs about 0.3 s of cold build but halves or better compressible downloads, which the Blob CDN brotli-encodes. No `zstd`: its only backend is C.
 - Avoid proc-macro-heavy crates and umbrella crates: no `async-trait` (use boxed futures), no `futures` umbrella.
-- `serde` derive is allowed in service crates for typed responses (vercel-core stays derive-free). Streams use `futures-core` and hand-written `Stream` impls, not `futures-util`.
-- vercel-blob adds no crate to the graph (`sync_wrapper` included): everything it uses (`serde`, `fastrand`, `futures-core`, `http-body`) was already built for vercel-core, and timestamps are parsed in-crate rather than via a date crate.
+- `serde` derive is allowed in service crates for typed responses (vercel-core stays derive-free). Public streams use `futures-core`; implementation combinators use `futures-util` with only `alloc`, already enabled by reqwest. No executor or proc-macro features.
+- File sources use `tokio-util::io::ReaderStream`, already built by default response compression. Minimal builds also enable `io` so file uploads never depend on the compression feature.
+- vercel-blob uses `time` with `parsing` for RFC 3339 and the dependency-free `httpdate` for HTTP dates. Date crates stay out of public signatures; calendar parsing is maintained upstream rather than in the SDK.
+- Temporary downloads use `tempfile` without its optional `getrandom` feature (its fastrand naming matches the existing strategy). Its Rust-only OS wrappers preserve static musl builds; shared file ownership and persistence avoid platform-specific cleanup logic in the SDK.
+- Mock HTTP parsing and normal replies use `hyper`/`hyper-util`/`http-body-util`, already in reqwest's graph, with `hyper/server` enabled only for tests. Raw socket replies remain for transport fault injection.
 - Prefer small crates (`backon`, `secrecy`, `fastrand`-class) over large frameworks; e.g. `reqwest-retry` was rejected for pulling `anyhow`, `async-trait` and `futures`.
 - TLS: aws-lc-rs was chosen over the faster-building `ring` for security and zero-setup, a deliberate trade of about 6 s per cold build; see [[portability#TLS#Crypto Provider]].
 

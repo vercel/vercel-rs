@@ -160,7 +160,7 @@ Code outside the crate can build `PutBlob`, `HeadBlob` and `Part` from `Default`
 
 ### Multipart concurrency is bounded without spawning
 
-The source-driven part driver keeps at most the configured number of parts in flight, numbers them from 1, polls source and parts in the caller's task, and stops at the first error from either.
+The driver bounds parts in flight, numbers from 1, polls source and parts together, and stops at either error even while the source is pending. Zero concurrency means one; part 10,001 is refused before starting.
 
 ### Blocking client mirrors the async API
 
@@ -181,6 +181,22 @@ The blocking client runs put, head, get (as `io::Read`), paginated list, multipa
 ### Downloads save to disk atomically
 
 `save_to` writes the whole download to the target; a download that fails midway leaves an existing file intact and no temporary file behind.
+
+### Buffered blocking saves share atomic persistence
+
+A blocking test double replaces a complete target with standard creation permissions; failed persistence preserves directories and neighboring files with no temporary file leaked. No runtime is needed.
+
+### RFC3339 parsing preserves accepted forms
+
+Replacing the date parser retains lowercase and space separators, offsets including negative zero hours, pre-epoch fractions, nanosecond truncation and leap-second carry, without exposing a date crate publicly.
+
+### HTTP metadata accepts all date formats
+
+Last-Modified timestamps accept IMF-fixdate, RFC850 and asctime plus the existing RFC 3339 fallback, so valid HTTP metadata is not silently lost.
+
+### Mock requests use standard HTTP framing
+
+The hyper-backed mock decodes chunk extensions and trailers into the exact request body and retains the request method, target and headers used by wire-level assertions.
 
 ### Concurrent saves never corrupt the target
 

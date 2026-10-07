@@ -208,3 +208,44 @@ fn blocking_file_and_reader_uploads() {
     std::fs::remove_file(&path).unwrap();
     std::fs::remove_file(&target).unwrap();
 }
+
+// @lat: [[tests#vercel-blob#Buffered blocking saves share atomic persistence]]
+#[test]
+fn buffered_blocking_saves_share_atomic_persistence() {
+    let dir = tempfile::tempdir().unwrap();
+    let target = dir.path().join("saved.bin");
+    std::fs::write(&target, b"old").unwrap();
+    #[cfg(unix)]
+    let default_mode = {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(&target).unwrap().permissions().mode()
+    };
+    let download = || {
+        blocking::GetBlob::from_response(
+            "https://store123.public.blob.vercel-storage.com/a.bin",
+            http::Response::new(bytes::Bytes::from_static(b"new")),
+        )
+        .unwrap()
+    };
+    assert_eq!(download().save_to(&target).unwrap(), 3);
+    assert_eq!(std::fs::read(&target).unwrap(), b"new");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            std::fs::metadata(&target).unwrap().permissions().mode(),
+            default_mode
+        );
+    }
+
+    // Persistence over a directory must fail without deleting the target or
+    // any pre-existing neighboring file, and without leaking its own temp file.
+    let directory = dir.path().join("directory");
+    std::fs::create_dir(&directory).unwrap();
+    let sentinel = dir.path().join("directory.existing.part");
+    std::fs::write(&sentinel, b"keep").unwrap();
+    assert!(download().save_to(&directory).is_err());
+    assert!(directory.is_dir());
+    assert_eq!(std::fs::read(&sentinel).unwrap(), b"keep");
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 3);
+}

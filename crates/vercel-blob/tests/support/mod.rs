@@ -3,9 +3,16 @@
 #![allow(dead_code, unreachable_pub)] // shared by several test binaries
 
 use std::collections::VecDeque;
+use std::future::poll_fn;
+use std::io;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+
+use bytes::Bytes;
+use http_body_util::{BodyExt, Full};
+use hyper::{Request, Response, body::Incoming, server::conn::http1, service::service_fn};
+use hyper_util::rt::TokioIo;
 
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -317,156 +324,127 @@ impl MockServer {
             .unwrap_or_else(|| panic!("no request #{index}; got {requests:#?}"))
     }
 
-    async fn serve(&self, mut socket: impl AsyncRead + AsyncWrite + Unpin) {
-        let Some(recorded) = read_request(&mut socket).await else {
-            return;
-        };
-        let reply = self.replies.lock().unwrap().pop_front();
-        let reply = match reply {
-            Some(Reply::With(handler)) => Some(handler(&recorded)),
-            other => other,
-        };
-        self.requests.lock().unwrap().push(recorded);
-        let (status, headers, body) = match reply {
-            Some(Reply::Respond {
-                status,
-                headers,
-                body,
-            }) => (status, headers, body),
-            Some(Reply::Drop) => return,
-            Some(Reply::Stall) => {
-                let mut sink = [0u8; 1024];
-                while socket.read(&mut sink).await.is_ok_and(|n| n > 0) {}
-                return;
-            }
-            Some(Reply::Delayed { first, pause, rest }) => {
-                let head = format!(
-                    "HTTP/1.1 200 X\r\ncontent-type: application/octet-stream\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
-                    first.len() + rest.len()
-                );
-                let _ = socket.write_all(head.as_bytes()).await;
-                let _ = socket.write_all(&first).await;
-                let _ = socket.flush().await;
-                tokio::time::sleep(pause).await;
-                let _ = socket.write_all(&rest).await;
-                let _ = socket.shutdown().await;
-                return;
-            }
-            Some(Reply::Partial {
-                status,
-                total,
-                body,
-            }) => {
-                let head = format!(
-                    "HTTP/1.1 {status} X\r\ncontent-type: application/octet-stream\r\ncontent-length: {total}\r\n\r\n"
-                );
-                let _ = socket.write_all(head.as_bytes()).await;
-                let _ = socket.write_all(&body).await;
-                let _ = socket.flush().await;
-                let mut sink = [0u8; 1024];
-                while socket.read(&mut sink).await.is_ok_and(|n| n > 0) {}
-                return;
-            }
-            Some(Reply::With(_)) => (500, Vec::new(), b"nested handler".to_vec()),
-            None => (599, Vec::new(), b"no reply queued".to_vec()),
-        };
-        let mut head = format!("HTTP/1.1 {status} X\r\nconnection: close\r\n");
-        let has_length = headers
-            .iter()
-            .any(|(k, _)| k.eq_ignore_ascii_case("content-length"));
-        for (name, value) in &headers {
-            head.push_str(&format!("{name}: {value}\r\n"));
+    async fn serve(&self, socket: impl AsyncRead + AsyncWrite + Unpin) {
+        let raw_reply = Arc::new(Mutex::new(None));
+        let handle = self.clone();
+        let raw = raw_reply.clone();
+        let service = service_fn(move |request| {
+            let (handle, raw) = (handle.clone(), raw.clone());
+            // Boxing makes the service future Unpin, so the socket can be
+            // recovered through poll_without_shutdown for fault injection.
+            Box::pin(async move {
+                let recorded = read_request(request).await?;
+                let reply = handle.replies.lock().unwrap().pop_front();
+                let reply = match reply {
+                    Some(Reply::With(handler)) => Some(handler(&recorded)),
+                    other => other,
+                };
+                handle.requests.lock().unwrap().push(recorded);
+                match reply {
+                    Some(Reply::Respond {
+                        status,
+                        headers,
+                        body,
+                    }) => Ok(response(status, headers, body)),
+                    Some(Reply::With(_)) => {
+                        Ok(response(500, Vec::new(), b"nested handler".to_vec()))
+                    }
+                    None => Ok(response(599, Vec::new(), b"no reply queued".to_vec())),
+                    Some(fault) => {
+                        *raw.lock().unwrap() = Some(fault);
+                        // Stop HTTP processing without shutting down the IO;
+                        // the scripted raw response is written below.
+                        Err(io::Error::other("scripted raw response"))
+                    }
+                }
+            })
+        });
+        let mut connection = http1::Builder::new()
+            .keep_alive(false)
+            .serve_connection(TokioIo::new(socket), service);
+        let _ = poll_fn(|cx| connection.poll_without_shutdown(cx)).await;
+        let fault = raw_reply.lock().unwrap().take();
+        if let Some(fault) = fault {
+            let mut socket = connection.into_parts().io.into_inner();
+            write_fault(&mut socket, fault).await;
         }
-        if !has_length {
-            head.push_str(&format!("content-length: {}\r\n", body.len()));
-        }
-        head.push_str("\r\n");
-        let _ = socket.write_all(head.as_bytes()).await;
-        let _ = socket.write_all(&body).await;
-        let _ = socket.shutdown().await;
     }
 }
 
-async fn read_request(socket: &mut (impl AsyncRead + Unpin)) -> Option<Recorded> {
-    let mut buf = Vec::new();
-    let mut chunk = [0u8; 8192];
-    let head_end = loop {
-        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-            break pos;
-        }
-        let n = socket.read(&mut chunk).await.ok()?;
-        if n == 0 {
-            return None;
-        }
-        buf.extend_from_slice(&chunk[..n]);
-    };
-    let head = String::from_utf8(buf[..head_end].to_vec()).ok()?;
-    let mut lines = head.split("\r\n");
-    let mut request_line = lines.next()?.split(' ');
-    let method = request_line.next()?.to_owned();
-    let target = request_line.next()?.to_owned();
-    let headers: Vec<(String, String)> = lines
-        .filter_map(|line| line.split_once(':'))
-        .map(|(k, v)| (k.trim().to_ascii_lowercase(), v.trim().to_owned()))
+/// Hyper owns request-line, header and chunked-body parsing.
+async fn read_request(request: Request<Incoming>) -> io::Result<Recorded> {
+    let (parts, body) = request.into_parts();
+    let headers = parts
+        .headers
+        .iter()
+        .map(|(name, value)| (name.as_str().to_owned(), value.to_str().unwrap().to_owned()))
         .collect();
-    let header = |name: &str| {
-        headers
-            .iter()
-            .find(|(k, _)| k == name)
-            .map(|(_, v)| v.as_str())
-    };
-    let chunked = header("transfer-encoding").is_some_and(|v| v.eq_ignore_ascii_case("chunked"));
-    let length: usize = header("content-length")
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(0);
-    let mut raw = buf[head_end + 4..].to_vec();
-    let body = if chunked {
-        // `<hex size>\r\n<data>\r\n` ... `0\r\n\r\n`
-        let mut body = Vec::new();
-        let mut pos = 0;
-        loop {
-            let line_end = loop {
-                if let Some(i) = raw[pos..].windows(2).position(|w| w == b"\r\n") {
-                    break pos + i;
-                }
-                let n = socket.read(&mut chunk).await.ok()?;
-                if n == 0 {
-                    return None;
-                }
-                raw.extend_from_slice(&chunk[..n]);
-            };
-            let size_text = std::str::from_utf8(&raw[pos..line_end]).ok()?;
-            let size = usize::from_str_radix(size_text.split(';').next()?.trim(), 16).ok()?;
-            let data_start = line_end + 2;
-            while raw.len() < data_start + size + 2 {
-                let n = socket.read(&mut chunk).await.ok()?;
-                if n == 0 {
-                    return None;
-                }
-                raw.extend_from_slice(&chunk[..n]);
-            }
-            if size == 0 {
-                break body;
-            }
-            body.extend_from_slice(&raw[data_start..data_start + size]);
-            pos = data_start + size + 2;
-        }
-    } else {
-        while raw.len() < length {
-            let n = socket.read(&mut chunk).await.ok()?;
-            if n == 0 {
-                break;
-            }
-            raw.extend_from_slice(&chunk[..n]);
-        }
-        raw
-    };
-    Some(Recorded {
-        method,
-        target,
+    let body = body
+        .collect()
+        .await
+        .map_err(io::Error::other)?
+        .to_bytes()
+        .to_vec();
+    Ok(Recorded {
+        method: parts.method.to_string(),
+        target: parts.uri.to_string(),
         headers,
         body,
     })
+}
+
+fn response(status: u16, headers: Vec<(String, String)>, body: Vec<u8>) -> Response<Full<Bytes>> {
+    let mut response = Response::builder()
+        .status(status)
+        .header("connection", "close");
+    if !headers
+        .iter()
+        .any(|(name, _)| name.eq_ignore_ascii_case("content-length"))
+    {
+        response = response.header("content-length", body.len());
+    }
+    for (name, value) in headers {
+        response = response.header(name, value);
+    }
+    response.body(Full::new(Bytes::from(body))).unwrap()
+}
+
+/// Raw responses are limited to deliberate transport faults and timing tests.
+async fn write_fault(socket: &mut (impl AsyncRead + AsyncWrite + Unpin), reply: Reply) {
+    match reply {
+        Reply::Drop => {}
+        Reply::Stall => {
+            let mut sink = [0u8; 1024];
+            while socket.read(&mut sink).await.is_ok_and(|n| n > 0) {}
+        }
+        Reply::Delayed { first, pause, rest } => {
+            let head = format!(
+                "HTTP/1.1 200 X\r\ncontent-type: application/octet-stream\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+                first.len() + rest.len()
+            );
+            let _ = socket.write_all(head.as_bytes()).await;
+            let _ = socket.write_all(&first).await;
+            let _ = socket.flush().await;
+            tokio::time::sleep(pause).await;
+            let _ = socket.write_all(&rest).await;
+            let _ = socket.shutdown().await;
+        }
+        Reply::Partial {
+            status,
+            total,
+            body,
+        } => {
+            let head = format!(
+                "HTTP/1.1 {status} X\r\ncontent-type: application/octet-stream\r\ncontent-length: {total}\r\n\r\n"
+            );
+            let _ = socket.write_all(head.as_bytes()).await;
+            let _ = socket.write_all(&body).await;
+            let _ = socket.flush().await;
+            let mut sink = [0u8; 1024];
+            while socket.read(&mut sink).await.is_ok_and(|n| n > 0) {}
+        }
+        Reply::Respond { .. } | Reply::With(_) => unreachable!("normal replies go through hyper"),
+    }
 }
 
 /// A successful put/copy response body.
