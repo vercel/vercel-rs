@@ -249,3 +249,49 @@ fn buffered_blocking_saves_share_atomic_persistence() {
     assert_eq!(std::fs::read(&sentinel).unwrap(), b"keep");
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 3);
 }
+
+// @lat: [[tests#vercel-blob#Blocking saves preserve destination permissions]]
+#[cfg(unix)]
+#[test]
+fn blocking_saves_preserve_destination_permissions() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let modes = [None, Some(0o600), Some(0o640), Some(0o644)];
+    let (_rt, server) = server(
+        modes
+            .iter()
+            .map(|_| Reply::body(200, "application/octet-stream", "new")),
+    );
+    let client = server.blocking_client();
+    let dir = tempfile::tempdir().unwrap();
+    for buffered in [false, true] {
+        for mode in modes {
+            let target = dir
+                .path()
+                .join(format!("saved-{buffered}-{:o}.bin", mode.unwrap_or(0)));
+            if let Some(mode) = mode {
+                std::fs::write(&target, b"old").unwrap();
+                std::fs::set_permissions(&target, std::fs::Permissions::from_mode(mode)).unwrap();
+            }
+            let download = if buffered {
+                blocking::GetBlob::from_response(
+                    "https://store123.public.blob.vercel-storage.com/a.bin",
+                    http::Response::new(bytes::Bytes::from_static(b"new")),
+                )
+                .unwrap()
+            } else {
+                client
+                    .get(server.blob_url("public", "a.bin"))
+                    .send()
+                    .unwrap()
+            };
+            assert_eq!(download.save_to(&target).unwrap(), 3);
+            assert_eq!(std::fs::read(&target).unwrap(), b"new");
+            assert_eq!(
+                std::fs::metadata(&target).unwrap().permissions().mode() & 0o777,
+                mode.unwrap_or(0o600),
+                "buffered={buffered}, original permissions={mode:?}"
+            );
+        }
+    }
+}

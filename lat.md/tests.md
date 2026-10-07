@@ -184,7 +184,19 @@ The blocking client runs put, head, get (as `io::Read`), paginated list, multipa
 
 ### Buffered blocking saves share atomic persistence
 
-A blocking test double replaces a complete target with standard creation permissions; failed persistence preserves directories and neighboring files with no temporary file leaked. No runtime is needed.
+A blocking test double replaces a complete target with its existing permissions; failed persistence preserves directories and neighboring files with no temporary file leaked. No runtime is needed.
+
+### Saved downloads preserve destination permissions
+
+On Unix, new downloads are owner-only and replacement keeps an existing regular file's permission bits, including restrictive or shared modes. Replacing a symlink leaves its referent intact and uses owner-only permissions.
+
+### Partial downloads stay owner-only
+
+On Unix, bytes written during a stalled download remain owner-only even when replacing a shared destination. Cancelling removes the partial file and preserves the original contents and permissions.
+
+### Blocking saves preserve destination permissions
+
+On Unix, both streamed blocking downloads and buffered test doubles create owner-only new files and preserve existing restrictive or shared destination permissions.
 
 ### RFC3339 parsing preserves accepted forms
 

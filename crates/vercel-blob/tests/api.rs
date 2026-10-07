@@ -1296,6 +1296,107 @@ async fn downloads_save_to_disk_atomically() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+// @lat: [[tests#vercel-blob#Saved downloads preserve destination permissions]]
+#[cfg(unix)]
+#[tokio::test]
+async fn saved_downloads_preserve_destination_permissions() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    let dir = tempfile::tempdir().unwrap();
+    let download = || {
+        vercel_blob::GetBlob::from_response(
+            "https://store123.public.blob.vercel-storage.com/a.bin",
+            http::Response::new(bytes::Bytes::from_static(b"new")),
+        )
+        .unwrap()
+    };
+    let target = dir.path().join("saved.bin");
+    assert_eq!(download().save_to(&target).await.unwrap(), 3);
+    assert_eq!(
+        std::fs::metadata(&target).unwrap().permissions().mode() & 0o777,
+        0o600,
+        "new destinations are owner-only"
+    );
+    for mode in [0o600, 0o640, 0o644, 0o400] {
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(mode)).unwrap();
+        assert_eq!(download().save_to(&target).await.unwrap(), 3);
+        assert_eq!(std::fs::read(&target).unwrap(), b"new");
+        assert_eq!(
+            std::fs::metadata(&target).unwrap().permissions().mode() & 0o777,
+            mode,
+            "existing permissions are retained"
+        );
+    }
+
+    // Replacing a symlink does not touch its referent or copy its permissions.
+    let referent = dir.path().join("referent.bin");
+    std::fs::write(&referent, b"keep").unwrap();
+    std::fs::set_permissions(&referent, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let link = dir.path().join("link.bin");
+    symlink(&referent, &link).unwrap();
+    download().save_to(&link).await.unwrap();
+    assert_eq!(std::fs::read(&referent).unwrap(), b"keep");
+    assert!(std::fs::symlink_metadata(&link).unwrap().is_file());
+    assert_eq!(
+        std::fs::metadata(&link).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+}
+
+// @lat: [[tests#vercel-blob#Partial downloads stay owner-only]]
+#[cfg(unix)]
+#[tokio::test]
+async fn partial_downloads_stay_owner_only() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let prefix = b"private partial contents";
+    let server = MockServer::start([Reply::Partial {
+        status: 200,
+        total: 1000,
+        body: prefix.to_vec(),
+    }])
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let target = dir.path().join("saved.bin");
+    std::fs::write(&target, b"old").unwrap();
+    std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let got = server
+        .client()
+        .get(server.blob_url("public", "saved.bin"))
+        .send()
+        .await
+        .unwrap();
+    let mut saving = Box::pin(got.save_to(&target));
+    let partial = tokio::select! {
+        result = &mut saving => panic!("stalled download completed: {result:?}"),
+        partial = tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                for entry in std::fs::read_dir(dir.path()).unwrap() {
+                    let entry = entry.unwrap();
+                    if entry.path() != target && entry.metadata().unwrap().len() == prefix.len() as u64 {
+                        return entry.path();
+                    }
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        }) => partial.expect("partial download was written"),
+    };
+    assert_eq!(std::fs::read(&partial).unwrap(), prefix);
+    assert_eq!(
+        std::fs::metadata(&partial).unwrap().permissions().mode() & 0o777,
+        0o600,
+        "partial bytes are private even when the destination is shared"
+    );
+    drop(saving);
+    assert_eq!(std::fs::read(&target).unwrap(), b"old");
+    assert_eq!(
+        std::fs::metadata(&target).unwrap().permissions().mode() & 0o777,
+        0o644,
+        "cancellation leaves destination permissions untouched"
+    );
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+}
+
 // @lat: [[tests#vercel-blob#Concurrent saves never corrupt the target]]
 #[tokio::test]
 async fn concurrent_saves_never_corrupt_the_target() {

@@ -167,6 +167,11 @@ impl GetBlob {
     /// a partial file. Failure or cancellation removes the temporary file.
     /// The parent directory must exist.
     ///
+    /// On Unix, temporary files stay owner-only while writing. New files use
+    /// `0600` (restricted by umask); replacing an existing regular file keeps
+    /// its read/write/execute permission bits. Symlinks are replaced without
+    /// following them.
+    ///
     /// ```no_run
     /// # async fn run(client: vercel_blob::BlobClient) -> vercel_blob::Result<()> {
     /// let written = client.get("videos/talk.mp4").send().await?.save_to("talk.mp4").await?;
@@ -248,16 +253,27 @@ fn create_part(path: &Path) -> Result<(tempfile::TempPath, std::fs::File)> {
     prefix.push(".");
     let mut builder = tempfile::Builder::new();
     builder.prefix(&prefix).suffix(".part").rand_bytes(16);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        // Match OpenOptions' previous creation mode, still restricted by the
-        // caller's umask; persisting a tempfile must not change saved-file access.
-        builder.permissions(std::fs::Permissions::from_mode(0o666));
-    }
+    // tempfile's default Unix mode is owner-only, including while downloading.
     let (file, part) = builder.tempfile_in(parent).map_err(Error::Io)?.into_parts();
     // Declare the owner before the file, so the file closes before cleanup.
     Ok((part, file))
+}
+
+/// Read permissions at completion, so changes made during the download are
+/// respected. Only copy ordinary permission bits from regular files: symlinks
+/// are replaced rather than followed, and special bits do not suit new content.
+#[cfg(unix)]
+fn replacement_permissions(path: &Path) -> Result<Option<std::fs::Permissions>> {
+    use std::os::unix::fs::PermissionsExt;
+
+    match std::fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.is_file() => Ok(Some(std::fs::Permissions::from_mode(
+            metadata.permissions().mode() & 0o777,
+        ))),
+        Ok(_) => Ok(None),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(Error::Io(err)),
+    }
 }
 
 /// Both async downloads and blocking test doubles use the same persistence
@@ -273,6 +289,10 @@ pub(crate) fn save_bytes(path: &Path, bytes: &[u8]) -> Result<u64> {
 
     let (part, mut file) = create_part(path)?;
     file.write_all(bytes).map_err(Error::Io)?;
+    #[cfg(unix)]
+    if let Some(permissions) = replacement_permissions(path)? {
+        file.set_permissions(permissions).map_err(Error::Io)?;
+    }
     file.sync_all().map_err(Error::Io)?;
     drop(file);
     persist_part(part, path)?;
@@ -299,6 +319,12 @@ pub(crate) async fn save_stream(path: &Path, head: Bytes, body: Option<BodyStrea
         }
     }
     file.flush().await.map_err(Error::Io)?;
+    #[cfg(unix)]
+    if let Some(permissions) = replacement_permissions(path)? {
+        // Apply permissions through the owned handle only after all bytes
+        // have been written, never by reopening the temporary pathname.
+        file.set_permissions(permissions).await.map_err(Error::Io)?;
+    }
     file.sync_all().await.map_err(Error::Io)?;
     drop(file);
     // Synchronous persistence cannot outlive a cancelled future, as a
