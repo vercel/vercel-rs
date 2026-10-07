@@ -1,0 +1,164 @@
+//! Mirror a local directory into a Blob prefix: a complete small program that
+//! shares one client across concurrent tasks.
+//!
+//! Uploads new and changed files, optionally deletes remote blobs with no
+//! local file (`--prune`), and checks every file byte for byte. A file whose
+//! size matches its blob is downloaded and compared, because equal sizes do
+//! not mean equal content (`hello` vs `jello`); a production tool would
+//! compare a stored content hash instead.
+//!
+//! ```sh
+//! BLOB_READ_WRITE_TOKEN=vercel_blob_rw_... \
+//!   cargo run -p vercel-blob --example sync -- ./site backups/site [--private] [--prune]
+//! ```
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use tokio::sync::Semaphore;
+use tokio::task::JoinSet;
+use vercel_blob::{Access, BlobClient, ListBlob};
+
+type Error = Box<dyn std::error::Error + Send + Sync>;
+
+/// Files processed at once.
+const CONCURRENCY: usize = 8;
+
+#[tokio::main]
+async fn main() -> Result<(), Error> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let [dir, prefix, flags @ ..] = args.as_slice() else {
+        return Err("usage: sync <dir> <prefix> [--private] [--prune]".into());
+    };
+    let prefix = format!("{}/", prefix.trim_end_matches('/'));
+    let access = if flags.iter().any(|f| f == "--private") {
+        Access::Private
+    } else {
+        Access::Public
+    };
+
+    // The client is cheap to clone, so every task gets its own handle.
+    let client = BlobClient::from_env()?;
+
+    // 1. What is local, what is remote?
+    let local = local_files(Path::new(dir))?;
+    let remote = remote_blobs(&client, &prefix).await?;
+    println!("{} local files, {} remote blobs", local.len(), remote.len());
+
+    // 2. Bring each file up to date: skip it if the stored bytes already
+    //    match, otherwise upload it and read it back.
+    let limit = Arc::new(Semaphore::new(CONCURRENCY));
+    let mut tasks: JoinSet<Result<bool, Error>> = JoinSet::new();
+    for (name, path) in &local {
+        let (client, path) = (client.clone(), path.clone());
+        let pathname = format!("{prefix}{name}");
+        let remote_size = remote.get(name).map(|blob| blob.size);
+        let permit = limit.clone().acquire_owned().await?;
+        tasks.spawn(async move {
+            let _permit = permit; // released when this file is done
+            let bytes = tokio::fs::read(&path).await?;
+            if remote_size == Some(bytes.len() as u64)
+                && read_stored(&client, &pathname, access).await? == bytes
+            {
+                return Ok(false); // unchanged
+            }
+            client
+                .put(&pathname, bytes.clone())
+                .access(access)
+                .allow_overwrite(true)
+                .send()
+                .await?;
+            if read_stored(&client, &pathname, access).await? != bytes {
+                return Err(format!("{pathname}: content differs after upload").into());
+            }
+            println!("  put {pathname}");
+            Ok(true)
+        });
+    }
+    let mut uploaded = 0;
+    while let Some(result) = tasks.join_next().await {
+        if result?? {
+            uploaded += 1;
+        }
+    }
+
+    // 3. Delete remote blobs that no longer exist locally, in one request.
+    let stale: Vec<&ListBlob> = remote
+        .iter()
+        .filter(|(name, _)| !local.contains_key(*name))
+        .map(|(_, blob)| blob)
+        .collect();
+    if flags.iter().any(|f| f == "--prune") && !stale.is_empty() {
+        client.delete(stale.iter().copied()).send().await?;
+        println!("  deleted {} stale blobs", stale.len());
+    }
+
+    println!(
+        "synced: {uploaded} uploaded, {} unchanged",
+        local.len() - uploaded
+    );
+    Ok(())
+}
+
+/// The stored bytes. `use_cache(false)` skips copies cached by earlier runs
+/// (private stores only; ignored for public ones).
+async fn read_stored(
+    client: &BlobClient,
+    pathname: &str,
+    access: Access,
+) -> Result<Vec<u8>, Error> {
+    let download = client
+        .get(pathname)
+        .access(access)
+        .use_cache(false)
+        .send()
+        .await?;
+    Ok(download.bytes().await?.to_vec())
+}
+
+/// Remote blobs under `prefix`, keyed by their path relative to it.
+async fn remote_blobs(
+    client: &BlobClient,
+    prefix: &str,
+) -> Result<BTreeMap<String, ListBlob>, Error> {
+    let mut blobs = BTreeMap::new();
+    let mut pages = client.list().prefix(prefix).pages();
+    while let Some(page) = pages.next_page().await {
+        for blob in page?.blobs {
+            let name = blob
+                .pathname
+                .strip_prefix(prefix)
+                .unwrap_or(&blob.pathname)
+                .to_owned();
+            blobs.insert(name, blob);
+        }
+    }
+    Ok(blobs)
+}
+
+/// Files under `root`, keyed by their `/`-separated relative path. Symlinks
+/// are skipped: following a link to an ancestor would walk forever.
+fn local_files(root: &Path) -> Result<BTreeMap<String, PathBuf>, Error> {
+    let mut files = BTreeMap::new();
+    let mut dirs = vec![root.to_path_buf()];
+    while let Some(dir) = dirs.pop() {
+        for entry in std::fs::read_dir(&dir)? {
+            let entry = entry?;
+            let file_type = entry.file_type()?; // does not follow symlinks
+            if file_type.is_dir() {
+                dirs.push(entry.path());
+            } else if file_type.is_file() {
+                let path = entry.path();
+                // Join components with `/` (not the OS separator) for pathnames.
+                let relative: Vec<_> = path
+                    .strip_prefix(root)?
+                    .components()
+                    .map(|c| c.as_os_str().to_string_lossy())
+                    .collect();
+                files.insert(relative.join("/"), path);
+            }
+        }
+    }
+    Ok(files)
+}

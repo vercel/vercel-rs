@@ -1,0 +1,138 @@
+//! The Vercel Blob SDK: object storage for files and media.
+//!
+//! Async on tokio, with an optional synchronous API (`vercel_blob::blocking`,
+//! feature `blocking`). Behaviour (endpoints,
+//! headers, retries, defaults and error codes) matches Vercel's other Blob
+//! SDKs; the interface is idiomatic Rust: one cloneable [`BlobClient`],
+//! request builders finished with `.send().await` (or just `.await`), typed
+//! results and one [`enum@Error`] enum.
+//!
+//! ```no_run
+//! # async fn run() -> vercel_blob::Result<()> {
+//! use vercel_blob::{Access, BlobClient};
+//!
+//! // Reads BLOB_READ_WRITE_TOKEN.
+//! let client = BlobClient::from_env()?;
+//!
+//! let put = client
+//!     .put("avatars/ada.png", std::fs::read("ada.png").unwrap_or_default())
+//!     .access(Access::Private)
+//!     .allow_overwrite(true)
+//!     .send()
+//!     .await?;
+//!
+//! // Results convert into `BlobRef`; private access is read from the URL.
+//! let avatar = client.get(&put).await?;
+//! let bytes = avatar.bytes().await?;
+//!
+//! let mut pages = client.list().prefix("avatars/").pages();
+//! while let Some(page) = pages.next_page().await {
+//!     for item in page?.blobs {
+//!         println!("{} ({} bytes)", item.pathname, item.size);
+//!     }
+//! }
+//!
+//! client.delete([&put]).await?;
+//! # drop(bytes);
+//! # Ok(()) }
+//! ```
+//!
+//! # Examples
+//!
+//! Runnable programs in `crates/vercel-blob/examples/`, each small and
+//! focused (`cargo run -p vercel-blob --example <name>` with
+//! `BLOB_READ_WRITE_TOKEN` set); they clean up what they create.
+//!
+//! | Example | Shows |
+//! |---|---|
+//! | `quickstart` | put, head, get, list, delete, matching errors |
+//! | `upload_options` | content type, caching, overwrite, random suffix, copy, folders |
+//! | `list` | pagination with `pages()`, folder-style listing |
+//! | `private` | private blobs, fresh reads, conditional (`ETag`) reads, streaming to a file |
+//! | `files` | uploading files and streams, saving downloads to disk |
+//! | `multipart` | multipart for in-memory bodies, manual parts, resuming |
+//! | `configure` | explicit tokens, timeouts, retries, a shared pool, token providers |
+//! | `blocking` | the synchronous API (`--features blocking`) |
+//! | `sync` | a complete program: mirror a directory with concurrent tasks |
+//!
+//! # Layout
+//!
+//! - The crate root holds everything you name: the client and its builder,
+//!   inputs ([`BlobRef`], [`Body`], [`Access`], [`ListMode`]), results
+//!   ([`PutBlob`], [`HeadBlob`], [`GetBlob`], [`ListPage`], ...), streams and
+//!   the error type.
+//! - [`ops`] holds the request builders that client methods return; you rarely
+//!   name them.
+//! - `blocking` (feature `blocking`) mirrors the client with the same names and
+//!   a synchronous `.send()`.
+//!
+//! # Large uploads
+//!
+//! [`BlobClient::put_file`] and [`BlobClient::put_stream`] upload without
+//! holding the body in memory, as one streamed request by default. A file is
+//! retried by reopening it; a stream cannot be replayed, so it is not retried.
+//! `.multipart(true)` (on these and on `put`) sends 8 MiB parts, 8 at a time,
+//! each retried on its own; drive parts yourself with
+//! [`BlobClient::create_multipart_upload`]. [`GetBlob::save_to`] streams a
+//! download to disk.
+//!
+//! # Configuration
+//!
+//! [`BlobClient::builder`] sets the token, timeout, retry policy, TLS roots,
+//! API URL or an existing `reqwest::Client` to share a connection pool. Unset
+//! options come from the environment like the other SDKs:
+//! `BLOB_READ_WRITE_TOKEN` / `VERCEL_BLOB_READ_WRITE_TOKEN`,
+//! `VERCEL_BLOB_API_URL`, `VERCEL_BLOB_RETRIES`,
+//! `VERCEL_BLOB_API_VERSION_OVERRIDE`,
+//! `VERCEL_BLOB_PROXY_THROUGH_ALTERNATIVE_API` and
+//! `VERCEL_BLOB_USE_X_CONTENT_LENGTH`.
+//!
+//! # Retries
+//!
+//! API calls (including each multipart part) are retried up to 10 times with
+//! capped exponential backoff on transport failures and the `unknown_error`,
+//! `service_unavailable` and `internal_server_error` codes. Downloads
+//! ([`BlobClient::get`]) are not retried.
+//!
+//! # Features
+//!
+//! | Feature | Default | Effect |
+//! |---|---|---|
+//! | `rustls-aws-lc-rs`, `native-roots`, `webpki-roots` | yes | TLS (see `vercel-core`) |
+//! | `compression` | yes | decode gzip, deflate and brotli responses; the CDN brotli-encodes compressible blobs |
+//! | `blocking` | | the synchronous `vercel_blob::blocking` API |
+//! | `rustls-ring`, `http2`, `hickory-dns`, `system-proxy` | | forwarded to `vercel-core` |
+//!
+//! No feature links a system library, so applications can ship static musl
+//! binaries.
+
+mod blob_ref;
+#[cfg(feature = "blocking")]
+pub mod blocking;
+mod body;
+mod client;
+mod download;
+mod error;
+mod multipart;
+pub mod ops;
+mod pages;
+mod pathname;
+mod request;
+mod timefmt;
+mod types;
+mod upload;
+
+pub use blob_ref::BlobRef;
+pub use body::Body;
+pub use client::{BlobClient, BlobClientBuilder};
+pub use download::{BodyStream, GetBlob};
+pub use error::{Error, Result};
+pub use multipart::MultipartUpload;
+pub use pages::ListPages;
+pub use types::{Access, Folder, HeadBlob, ListBlob, ListMode, ListPage, Part, PutBlob};
+
+/// URLs accepted by [`BlobRef`] (re-exported from `url` via reqwest).
+pub use reqwest::Url;
+/// Re-exported for building tokens, token providers, TLS settings and retry
+/// policies passed to [`BlobClientBuilder`].
+pub use vercel_core::{self, ApiError, RetryPolicy, TlsConfig, Token, TokenProvider};

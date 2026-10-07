@@ -1,0 +1,210 @@
+//! The blocking API against the scripted local server.
+#![cfg(feature = "blocking")]
+#![allow(clippy::unwrap_used)] // test helpers: panicking is the point
+
+mod support;
+
+use std::io::Read;
+
+use serde_json::json;
+use support::{MockServer, Reply, TOKEN, head_response, put_response};
+use vercel_blob::blocking;
+
+/// Runs the mock server on its own runtime; the test thread stays sync.
+fn server(replies: impl IntoIterator<Item = Reply>) -> (tokio::runtime::Runtime, MockServer) {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let server = rt.block_on(MockServer::start(replies));
+    (rt, server)
+}
+
+fn item(name: &str) -> serde_json::Value {
+    json!({
+        "url": format!("https://store123.public.blob.vercel-storage.com/{name}"),
+        "downloadUrl": "d", "pathname": name, "size": 1,
+        "uploadedAt": "2024-01-15T10:30:00.000Z",
+    })
+}
+
+// @lat: [[tests#vercel-blob#Blocking client mirrors the async API]]
+#[test]
+fn blocking_client_mirrors_the_async_api() {
+    let url = "https://store123.public.blob.vercel-storage.com/a.txt";
+    let (_rt, server) = server([
+        Reply::json(200, put_response("a.txt")),
+        Reply::json(200, head_response(url, "a.txt")),
+        Reply::body(200, "text/plain", "hello, blocking world"),
+        Reply::json(
+            200,
+            json!({ "blobs": [item("a")], "cursor": "c1", "hasMore": true }),
+        ),
+        Reply::json(200, json!({ "blobs": [item("b")], "hasMore": false })),
+        Reply::json(200, json!({ "uploadId": "u", "key": "k" })),
+        Reply::json(200, json!({ "etag": "e1" })),
+        Reply::json(200, put_response("big.bin")),
+        Reply::body(200, "application/json", "{}"),
+    ]);
+    let client = server.blocking_client();
+
+    let put = client
+        .put("a.txt", "hello")
+        .allow_overwrite(true)
+        .send()
+        .unwrap();
+    assert_eq!(put.pathname, "a.txt");
+    assert_eq!(client.head(&put).send().unwrap().size, 5);
+
+    // Downloads implement `io::Read`; the private URL selects the token.
+    let mut got = client
+        .get(server.blob_url("private", "a.txt"))
+        .send()
+        .unwrap();
+    let mut text = String::new();
+    got.read_to_string(&mut text).unwrap();
+    assert_eq!(text, "hello, blocking world");
+    assert_eq!(
+        server.request(2).header("authorization"),
+        Some(format!("Bearer {TOKEN}").as_str())
+    );
+
+    let names: Vec<String> = client
+        .list()
+        .pages()
+        .flat_map(|page| page.unwrap().blobs.into_iter().map(|b| b.pathname))
+        .collect();
+    assert_eq!(names, ["a", "b"]);
+
+    let upload = client.create_multipart_upload("big.bin").send().unwrap();
+    let part = upload.upload_part(1, vec![1u8; 10]).send().unwrap();
+    assert_eq!(upload.complete([part]).send().unwrap().pathname, "big.bin");
+
+    client.delete([&put]).send().unwrap();
+    assert_eq!(server.requests().len(), 9);
+}
+
+// @lat: [[tests#vercel-blob#Blocking calls work from any thread without panicking]]
+#[test]
+fn blocking_calls_work_from_any_thread_without_panicking() {
+    let url = "https://store123.public.blob.vercel-storage.com/a.txt";
+    // The server runs on its own runtime: in real use it is remote.
+    let (_server_rt, server) = server([
+        Reply::json(200, head_response(url, "a.txt")),
+        Reply::json(200, head_response(url, "a.txt")),
+    ]);
+    let client = blocking::BlobClient::builder()
+        .token(TOKEN)
+        .api_url(server.api_url())
+        .retry(vercel_blob::RetryPolicy::none())
+        .timeout(std::time::Duration::from_secs(5))
+        .build()
+        .unwrap();
+    // A current_thread runtime: blocking it must not starve the client.
+    let app = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    app.block_on(async move {
+        // Directly inside async code: holds up this thread, but the work
+        // runs on the client's own runtime thread, so it completes.
+        assert_eq!(client.head(url).send().unwrap().size, 5);
+
+        // From `spawn_blocking`, the recommended way.
+        let moved = client.clone();
+        let head = tokio::task::spawn_blocking(move || moved.head(url).send())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(head.pathname, "a.txt");
+
+        // Dropping the last clone inside a runtime must not panic.
+        drop(client);
+    });
+    assert_eq!(server.requests().len(), 2);
+}
+
+// @lat: [[tests#vercel-blob#Empty reads return without waiting]]
+#[test]
+fn empty_reads_return_without_waiting() {
+    let (_rt, server) = server([Reply::Partial {
+        status: 200,
+        total: 1024,
+        body: b"first".to_vec(),
+    }]);
+    let client = blocking::BlobClient::builder()
+        .token(TOKEN)
+        .api_url(server.api_url())
+        .http_client_builder(server.pool_builder())
+        .timeout(std::time::Duration::from_secs(2))
+        .build()
+        .unwrap();
+    let mut got = client
+        .get(server.blob_url("public", "slow.bin"))
+        .send()
+        .unwrap();
+
+    // Before anything is buffered, and with the body stalled.
+    let started = std::time::Instant::now();
+    assert_eq!(got.read(&mut []).unwrap(), 0);
+    assert!(
+        started.elapsed() < std::time::Duration::from_millis(500),
+        "empty read waited on the network: {:?}",
+        started.elapsed()
+    );
+
+    // The body is intact: the bytes that did arrive are still readable.
+    let mut buf = [0u8; 5];
+    got.read_exact(&mut buf).unwrap();
+    assert_eq!(&buf, b"first");
+    // Also with data buffered.
+    assert_eq!(got.read(&mut []).unwrap(), 0);
+}
+
+// @lat: [[tests#vercel-blob#Blocking file and reader uploads]]
+#[test]
+fn blocking_file_and_reader_uploads() {
+    let data: Vec<u8> = (0..9 * 1024 * 1024).map(|i| (i % 233) as u8).collect();
+    let (_rt, server) = server([
+        Reply::json(200, put_response("f.bin")),
+        Reply::json(200, put_response("r.bin")),
+        Reply::json(200, json!({ "uploadId": "u", "key": "k" })),
+        Reply::json(200, json!({ "etag": "e1" })),
+        Reply::json(200, json!({ "etag": "e2" })),
+        Reply::json(200, put_response("r.bin")),
+        Reply::body(200, "application/octet-stream", data.clone()),
+    ]);
+    let client = server.blocking_client();
+    let path =
+        std::env::temp_dir().join(format!("vercel-blob-blocking-{}.bin", std::process::id()));
+    std::fs::write(&path, &data).unwrap();
+
+    client.put_file("f.bin", &path).send().unwrap();
+    assert!(server.request(0).body == data);
+
+    // Any `Read`: one request by default, parts with `multipart`.
+    client
+        .put_reader("r.bin", std::io::Cursor::new(data.clone()))
+        .send()
+        .unwrap();
+    assert!(server.request(1).body == data);
+    client
+        .put_reader("r.bin", std::fs::File::open(&path).unwrap())
+        .multipart(true)
+        .send()
+        .unwrap();
+    let parts: Vec<_> = server.requests()[3..5]
+        .iter()
+        .map(|r| r.body.len())
+        .collect();
+    assert_eq!(parts.iter().sum::<usize>(), data.len());
+
+    let target = path.with_extension("saved");
+    let written = client
+        .get(server.blob_url("public", "f.bin"))
+        .send()
+        .unwrap()
+        .save_to(&target)
+        .unwrap();
+    assert_eq!(written, data.len() as u64);
+    assert!(std::fs::read(&target).unwrap() == data);
+    std::fs::remove_file(&path).unwrap();
+    std::fs::remove_file(&target).unwrap();
+}

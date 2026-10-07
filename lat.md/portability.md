@@ -15,7 +15,7 @@ Prefer pure-Rust crates over C libraries; never link a system dynamic library.
 - Banned in the default graph: `openssl-sys`, `openssl`, `native-tls`, `libz-sys`, `zstd-sys`, `curl`.
 - Statically compiled C/asm is tolerated only without a production-ready Rust alternative. Today that is just crypto: `aws-lc-rs` (default) or `ring` (opt-in). Both need only a C compiler, so they build natively on musl and cross-compile from glibc with `musl-tools` or `cargo zigbuild`; no cmake, Go or NASM.
 - Watch list: pure-Rust rustls crypto providers (`rustls-rustcrypto`, `graviola`) could replace the C crypto once production-ready.
-- Compression, if ever needed, must use pure-Rust backends (`miniz_oxide`, `brotli`).
+- Compression uses pure-Rust backends only: `miniz_oxide` (via `flate2`) for gzip/deflate and `brotli`/`brotli-decompressor`; `zstd` stays out because `zstd-sys` is C.
 
 ## TLS
 

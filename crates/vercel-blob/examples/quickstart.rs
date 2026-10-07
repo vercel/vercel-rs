@@ -1,0 +1,48 @@
+//! A five-minute tour: upload, inspect, download, list and delete a blob.
+//!
+//! ```sh
+//! BLOB_READ_WRITE_TOKEN=vercel_blob_rw_... cargo run -p vercel-blob --example quickstart
+//! ```
+
+use vercel_blob::BlobClient;
+
+#[tokio::main]
+async fn main() -> vercel_blob::Result<()> {
+    // Reads BLOB_READ_WRITE_TOKEN from the environment.
+    let client = BlobClient::from_env()?;
+
+    // Upload. Every operation is a builder: set options, then `.send().await`.
+    let uploaded = client
+        .put("examples/quickstart/hello.txt", "Hello from Rust!")
+        .content_type("text/plain")
+        .allow_overwrite(true) // so the example can be re-run
+        .send()
+        .await?;
+    println!("uploaded {}", uploaded.url);
+
+    // Results can be passed straight back in as the blob to target.
+    let meta = client.head(&uploaded).send().await?;
+    println!(
+        "{} is {} bytes ({})",
+        meta.pathname, meta.size, meta.content_type
+    );
+
+    // Download. The body streams; `bytes()` reads it all into memory.
+    let text = client.get(&uploaded).send().await?.bytes().await?;
+    println!("downloaded {:?}", String::from_utf8_lossy(&text));
+
+    // List everything under a prefix.
+    let page = client.list().prefix("examples/quickstart/").send().await?;
+    for blob in &page.blobs {
+        println!("listed {} ({} bytes)", blob.pathname, blob.size);
+    }
+
+    // Delete, then show how errors are matched.
+    client.delete([&uploaded]).send().await?;
+    match client.head(&uploaded).send().await {
+        Err(err) if err.is_not_found() => println!("deleted"),
+        Err(err) => return Err(err),
+        Ok(_) => println!("still there?"),
+    }
+    Ok(())
+}

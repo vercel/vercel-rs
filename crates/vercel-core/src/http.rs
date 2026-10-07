@@ -36,6 +36,14 @@
 //! or shorter. SDK clients apply their configured timeouts this way, so they
 //! work the same with an injected or shared pool.
 //!
+//! # Compression
+//!
+//! With the `compression` feature (default), pools send `Accept-Encoding` and
+//! transparently decode gzip, deflate and brotli responses; decoded responses
+//! carry no `Content-Encoding` or `Content-Length`. Turn it off per pool with
+//! `reqwest::ClientBuilder::{gzip, deflate, brotli}(false)`, or for the whole
+//! build with `default-features = false`.
+//!
 //! # Proxies
 //!
 //! `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY` and `NO_PROXY` are always honoured.

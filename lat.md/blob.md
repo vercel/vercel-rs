@@ -2,11 +2,31 @@
 
 Vercel Blob object storage. Vercel's other Blob SDKs are the behavioural reference for endpoints, headers, retries and error mapping; the interface is Rust-native ([[api-design]]).
 
+Where they disagree, `@vercel/blob` (TypeScript) wins: it is the canonical SDK and the most current. Behaviour is confirmed against the live service by [[blob#Live Testing]].
+
 ## Authentication
 
 Blob requests use a read-write token from the client builder, `BLOB_READ_WRITE_TOKEN`, or `VERCEL_BLOB_READ_WRITE_TOKEN`, in that order.
 
-The token has the form `vercel_blob_rw_<storeId>_...`; the store id (4th `_`-separated part) builds direct blob URLs and request ids.
+The token has the form `vercel_blob_rw_<storeId>_...`; the store id (4th `_`-separated part) builds direct blob URLs and request ids. A store id that is not a valid host label (ASCII alphanumerics and `-`) is ignored.
+
+Without an explicit token or provider, `BlobClientBuilder::build` reads the environment once and fails with a missing-credentials error naming both variables; the other SDKs defer that error to the first call. A `TokenProvider` is still resolved before every attempt.
+
+Tokens are resolved where they are used, as late as possible: API calls per attempt; `get` only to read the store id (reused if no network call follows) and again for a private download, never for a public URL. A rotated credential is therefore never sent after a `head` lookup that already saw a newer one.
+
+## Client Configuration
+
+Options left unset on [[crates/vercel-blob/src/client.rs#BlobClientBuilder]] fall back to the environment, then to the defaults the other SDKs use; the environment is read once, at build time.
+
+| Setting | Builder | Environment | Default |
+|---|---|---|---|
+| token | `token`, `token_provider` | `BLOB_READ_WRITE_TOKEN`, `VERCEL_BLOB_READ_WRITE_TOKEN` | error |
+| API URL | `api_url` | `VERCEL_BLOB_API_URL`, `NEXT_PUBLIC_VERCEL_BLOB_API_URL` | `https://vercel.com/api/blob` |
+| retries | `retry` | `VERCEL_BLOB_RETRIES` | 10 |
+| timeout | `timeout` (and per operation) | — | 30 s per request |
+| API version | — | `VERCEL_BLOB_API_VERSION_OVERRIDE` (or `NEXT_PUBLIC_`) | `12` |
+
+Empty values count as unset, except `VERCEL_BLOB_PROXY_THROUGH_ALTERNATIVE_API`, which is forwarded whenever present. The 30 s timeout is applied per request, so it also governs injected pools ([[api-design#Connection Pools And Timeouts]]).
 
 ## API Endpoint
 
@@ -24,14 +44,39 @@ Requests go to `https://vercel.com/api/blob`, overridable with `VERCEL_BLOB_API_
 
 `get` fetches the blob URL directly (`https://<storeId>.<access>.blob.vercel-storage.com/<path>`); private blobs send the bearer token.
 
+- Targets are [[crates/vercel-blob/src/blob_ref.rs#BlobRef]]s: URLs, pathnames or previous results. A pathname without a store id in the token is first resolved to its URL with `head` (within the operation's timeout); `copy` resolves a source pathname the same way.
+- Pathnames are literal: a URL is built by escaping each `/`-separated segment like `encodeURIComponent`, as the service does, so `a%20b.txt` and `a\b.txt` address themselves and our URLs equal the service's byte for byte (verified live). `.` and `..` segments are rejected, since URL parsers normalise them away.
+- The reverse holds too: `GetBlob::pathname` is the URL path percent-decoded, matching `PutBlob`/`HeadBlob` however the blob was targeted.
+- Access is inferred from a URL's host (`<store>.private.blob…` sends the token), `Public` for pathnames, and an explicit `access` wins.
+- A URL argument must point at `*.blob.vercel-storage.com` (as in `@vercel/blob`), so the token is never sent elsewhere.
+- `use_cache(false)` adds `cache=0` for private blobs only: the CDN rejects it on public stores with `400`, as found in live testing (vercel-py sends it anyway). The CDN also caches misses, so a read right after uploading a previously requested pathname needs it.
+- `if_none_match` turns a match into a `304` result with an empty body; `404` is the not-found error.
+- The body is streamed (`bytes`, `chunk`, or a `Stream`), and downloads are not retried, matching the other SDKs.
+- With `compression` (default) requests advertise `gzip, deflate, br` like the other SDKs and bodies are decoded transparently; the CDN brotli-encodes compressible blobs. Decoded responses have no `Content-Length`, so `GetBlob::size` is `None`; `HeadBlob::size` is the stored size.
+- Successful API responses must be JSON (`application/json` or `+json`) and are buffered up to 8 MiB; error bodies are read up to 64 KiB.
+
+### Defaults
+
+Uploads default to public access, no random suffix and no overwrite; the `x-add-random-suffix`, `x-allow-overwrite` and `x-vercel-blob-access` headers are always sent.
+
+`create_folder` appends a trailing `/` and sends only the suffix and overwrite headers. `delete` posts `{"urls": [...]}` and ignores the response body. `list` follows `cursor` only while `hasMore` is true.
+
+Pathnames are validated before every write: non-empty, at most 950 characters, no `//` (as the other SDKs), plus no `.`/`..` segments and no control characters.
+
+- The service accepts both, but they are traps (verified live). It resolves dot segments when reading *and* when targeting, so a `head` or `delete` of `dir/../file.txt` acts on `file.txt`: deleting such a blob's URL deleted a different blob.
+- Control characters (C0, DEL, C1) are stored, but the CDN answers `400 Not a valid path`, so the blob can never be downloaded. Format characters (zero-width, BOM, bidi) read back fine and are allowed.
+- [[crates/vercel-blob/src/blob_ref.rs#BlobRef]] targets also refuse dot segments, in pathnames and in raw URL strings, before URL parsing could rewrite them. The check reads the string as the URL standard does: `%2e` forms count as dots, `\` separates like `/` (even right after the host), tabs and newlines are dropped (`.\n.` is `..`), and outer controls and spaces are trimmed. A property test over every short combination asserts that no accepted URL loses a segment in `Url::parse`.
+
 ## Request Headers
 
 Every API request carries versioning and tracing headers so the service can deduplicate and debug retries.
 
-- `x-api-version: 11` (override: `VERCEL_BLOB_API_VERSION_OVERRIDE`).
-- `x-api-blob-request-id: <storeId>:<unix ms>:<8 hex>` and `x-api-blob-request-attempt: <n>`.
+- `x-api-version: 12` (override: `VERCEL_BLOB_API_VERSION_OVERRIDE`), as `@vercel/blob` sends; vercel-py still sends 11. Version 12 adds `etag` to put, copy, head and list results.
+- `x-vercel-blob-store-id: <storeId>`, as `@vercel/blob` sends.
+- `x-api-blob-request-id: <storeId>:<unix ms>:<8 hex>`, fixed for one logical call, and `x-api-blob-request-attempt: <n>` counting from 0.
+- `authorization: Bearer <token>` and `user-agent: vercel-rs-blob/<version>`.
 - Put options: `x-content-type`, `x-add-random-suffix`, `x-allow-overwrite`, `x-cache-control-max-age`, `x-vercel-blob-access`.
-- Optional `x-proxy-through-alternative-api` and `x-content-length` from env.
+- Optional `x-proxy-through-alternative-api` from env, and `x-content-length` for non-empty bodies when `VERCEL_BLOB_USE_X_CONTENT_LENGTH=1`.
 
 ## Retries
 
@@ -39,14 +84,63 @@ Blob retries more aggressively than the generic API client: 10 retries by defaul
 
 Retried on transport errors and on error codes `unknown_error`, `service_unavailable` and `internal_server_error`, with exponential backoff (100 ms base, 2 s cap).
 
+A response without a code counts as `unknown_error`, so it is retried; unrecognised codes and `rate_limited` are not. The classifier is [[crates/vercel-blob/src/error.rs#Error#retry_decision]]; each attempt resends the retained body.
+
 ## Multipart Uploads
 
-Large bodies are uploaded in parts: files over 5 MiB switch to multipart automatically, using 8 MiB parts and at most 6 parts in flight.
+Large bodies can upload in parts, each retried on its own: `.multipart(true)` on `put`, `put_file` or `put_stream` sends 8 MiB parts with at most 8 in flight, as `@vercel/blob` does on servers.
 
-Parts must be at least 5 MiB (except the last). Concurrency follows [[runtime#Runtime Compatibility Rules]] — buffered streams, no hidden spawns.
+Multipart is always opt-in, as in `@vercel/blob`; vercel-py's `upload_file` switches at 5 MiB, ours does not ([[api-design#Deviation Log]]). `create_multipart_upload` returns a cloneable `MultipartUpload` handle (`upload_part`, `complete`) to drive parts yourself; parts may complete in any order.
+
+- One engine serves every source ([[crates/vercel-blob/src/upload.rs#upload_parts]]): in-memory bodies as zero-copy slices, files and streams regrouped into 8 MiB parts. The next part is read only when a slot frees, so memory stays near (8 + 1) × 8 MiB whatever the size.
+
+- Protocol: `POST /mpu?pathname=` with the put headers on every call plus `x-mpu-action` `create` → `{uploadId, key}`; `upload` with `x-mpu-key` (URI-encoded), `x-mpu-upload-id`, `x-mpu-part-number` → `{etag}`; `complete` with a JSON list of `{partNumber, etag}` sorted by number → the put result.
+- Parts are 1..=10000, at least 5 MiB except the last; slices are zero-copy `Bytes`. Empty parts are refused locally (the service answers `Missing x-content-length header`), and `.multipart(true)` with an empty body sends an ordinary put, so the mode never changes what is accepted (`@vercel/blob` rejects empty multipart bodies instead).
+- Lifecycle: nothing exists until `complete` succeeds. The service has no abort action (only create, upload, complete), so an abandoned or cancelled upload creates no blob and its parts cannot be listed or removed. `resume_multipart_upload(pathname, upload_id, key)` rebuilds the handle from persisted ids, with the creation options, to finish later or in another process.
+- Concurrency follows [[runtime#Runtime Compatibility Rules]]: reading the source and the in-flight parts are polled together in the caller's task (no spawning), and the first failure, from a part or the source, cancels the rest and abandons the upload.
+
+## File And Stream Uploads
+
+`put_file` and `put_stream` upload bodies that are not in memory, streamed rather than buffered, as one request unless multipart is requested.
+
+| Source | Default request | Retries |
+|---|---|---|
+| `put(bytes)` | one `PUT` | yes, resent from memory |
+| `put_file(path)` | one `PUT` streamed from disk, exact `Content-Length` | yes, each attempt reopens the file |
+| `put_stream(stream)` | one chunked `PUT` (no length) | no: a stream cannot be replayed |
+| any, `.multipart(true)` | create, parts, complete | per part, from its buffered bytes |
+
+- Chunked uploads without a length are accepted by the service (verified live, 9 MiB).
+- Streams take any `Stream<Item = Result<impl Into<Bytes>, impl Into<BoxError>>> + Send`, e.g. an axum body's `into_data_stream()`; the blocking API takes any `io::Read` (`put_reader`).
+- A failure reading the source is `Error::Body` and is not retried; for multipart it abandons the upload. In a single request reqwest would wrap the body error into a retryable transport error, so `StreamBody` hands the original error to the request through a oneshot and reqwest sees only a marker.
+- Memory: chunks larger than a part are cut into parts without copying; only bytes topping up a partly filled part are copied. A zero-copy part keeps its source chunk's allocation alive until uploaded, so the bound is the in-flight parts plus the caller's current chunk.
+- `GetBlob::save_to(path)` streams a download to a temporary file of its own (`<name>.<random>.part`, created with `create_new`) and renames it over the target when complete. Concurrent saves to one target never share a file: the last complete one wins. A failed or cancelled download (error, timeout, `select!`, abort) removes only its own temporary file, through a drop guard that owns it, and leaves an existing target untouched. The file is created synchronously, so no cancelled open can create it after its owner is gone. File system failures are `Error::Io`.
 
 ## Errors
 
 API errors arrive as `{"error": {"code", "message"}}` and map onto variants of one `#[non_exhaustive]` error enum.
 
 Codes: `store_suspended`, `forbidden`, `content_type_not_allowed`, `client_token_pathname_mismatch`, `client_token_expired`, `file_too_large`, `not_found`, `store_not_found`, `bad_request`, `service_unavailable`, `rate_limited` (carries `Retry-After`), otherwise unknown. Some codes are inferred from the message text, matching the other SDKs.
+
+[[crates/vercel-blob/src/error.rs#Error#from_response]] maps codes onto variants; every API variant keeps the full `ApiError` (status, raw code, message, `x-vercel-id`). Message inference applies only to a JSON `error.message`, never to raw text bodies. Unknown codes become `Error::Api`; transport failures stay `Error::Http` rather than collapsing into an unknown error.
+
+## Live Testing
+
+Wire parity is checked against the real service, because mocks only encode our reading of the other SDKs; the first live run found the public `cache=0` bug.
+
+`tests/live.rs` holds ignored end-to-end tests that need tokens for a public and a private scratch store (`VERCEL_BLOB_LIVE_PUBLIC_TOKEN`, `VERCEL_BLOB_LIVE_PRIVATE_TOKEN`). Each run writes under a unique `vercel-rs-live/<test>/<time>/` prefix and deletes it; runs older than an hour that failed before cleaning up are swept at startup. `uploadedAt` comes from the server's clock (observed about 1 s ahead of local), so cleanup never filters fresh blobs by time. CI has no store tokens, so these run manually before releases and after behaviour changes.
+
+```sh
+VERCEL_BLOB_LIVE_PUBLIC_TOKEN=... VERCEL_BLOB_LIVE_PRIVATE_TOKEN=... \
+  cargo test -p vercel-blob --test live -- --ignored --test-threads 1
+```
+
+Every example is also run against real stores before it changes; `sync` mirrors a directory (concurrent uploads, prune, byte-for-byte verification) and `list` checks that a run left nothing behind.
+
+## Implementation Status
+
+vercel-blob covers the full API: single-request, file and stream uploads, multipart, downloads to disk, and the blocking facade.
+
+Done: client and builder, put (in-memory bodies, multipart), the manual multipart API, head, list (pages and a cursor-following stream), delete, copy, create_folder, streaming get, error mapping, retries, the [[runtime#Blocking API]], and one example per feature area ([[architecture#Crates#vercel-blob]]).
+
+Next: upload progress, an axum example, and newer `@vercel/blob` features (OIDC and client tokens, `if_match`/`precondition_failed`, presigned URLs).

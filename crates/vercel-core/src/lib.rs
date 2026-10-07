@@ -21,6 +21,7 @@
 //! | `rustls-ring` | | rustls with `ring`, for targets aws-lc-rs does not support |
 //! | `native-roots` | yes | trust the host certificate store |
 //! | `webpki-roots` | yes | bundled Mozilla roots (fallback when the host store is empty) |
+//! | `compression` | yes | decode gzip, deflate and brotli responses (`gzip`, `deflate`, `brotli` individually); pure Rust |
 //! | `http2` | | HTTP/2 negotiation |
 //! | `hickory-dns` | | pure-Rust DNS resolver |
 //! | `system-proxy` | | macOS/Windows system proxy settings |
