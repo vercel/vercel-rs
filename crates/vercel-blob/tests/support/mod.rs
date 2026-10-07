@@ -152,14 +152,19 @@ const BLOB_HOSTS: [&str; 2] = [
 /// A throwaway CA and a leaf for [`BLOB_HOSTS`] signed by it.
 fn tls_config() -> (Arc<rustls::ServerConfig>, Vec<u8>) {
     use rcgen::{
-        BasicConstraints, CertificateParams, CertifiedIssuer, ExtendedKeyUsagePurpose, IsCa,
-        KeyPair, KeyUsagePurpose,
+        BasicConstraints, CertificateParams, CertifiedIssuer, DnType, ExtendedKeyUsagePurpose,
+        IsCa, KeyPair, KeyUsagePurpose,
     };
     use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
 
     let now = time::OffsetDateTime::now_utc();
     let mut ca = CertificateParams::new(Vec::<String>::new()).unwrap();
     ca.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    // Distinct subjects: rcgen's default CN is the same for every
+    // certificate, so the leaf's issuer would equal its own subject and
+    // Windows would verify it as self-signed (and fail).
+    ca.distinguished_name
+        .push(DnType::CommonName, "vercel-blob test CA");
     ca.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
     ca.not_before = now - time::Duration::days(1);
     ca.not_after = now + time::Duration::days(30);
@@ -167,6 +172,8 @@ fn tls_config() -> (Arc<rustls::ServerConfig>, Vec<u8>) {
 
     // macOS requires the serverAuth EKU and a short validity for TLS leaves.
     let mut leaf = CertificateParams::new(BLOB_HOSTS.map(String::from).to_vec()).unwrap();
+    leaf.distinguished_name
+        .push(DnType::CommonName, "store123.blob.vercel-storage.com");
     leaf.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
     leaf.key_usages = vec![KeyUsagePurpose::DigitalSignature];
     leaf.not_before = now - time::Duration::days(1);
