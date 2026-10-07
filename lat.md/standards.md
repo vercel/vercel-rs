@@ -1,0 +1,74 @@
+# Standards
+
+Code-quality and security rules enforced by lints and CI, and the reasons behind them. Day-to-day conventions live in [[dev-process]].
+
+## Lints
+
+Workspace lints turn whole bug classes into compile errors; every crate opts in with `[lints] workspace = true`.
+
+- `unwrap_used`, `expect_used`, `string_slice`: **deny**. A panic inside an SDK takes down the user's server, so failures must surface as errors. Tests may unwrap (`clippy.toml`).
+- `unsafe_code`: **forbid**. Nothing here needs it.
+- `missing_docs`, `missing_debug_implementations`, `unreachable_pub`, `clippy::all`, `dbg_macro`, `todo`: warn, and CI fails on them (`-D warnings`).
+
+The toolchain is pinned in `rust-toolchain.toml` so every machine gets identical lint and format results. Users only need `rust-version` (the MSRV), which CI checks separately.
+
+## Secrets Handling
+
+Credentials must never leak through logs, errors or debug output, and our own copies are wiped from memory when no longer needed.
+
+### Storage
+
+Every secret (API and OIDC tokens, client secrets, signing keys, passwords) lives in [[crates/vercel-core/src/token.rs#Token]] or a type wrapping `secrecy::SecretBox`, never a plain `String` or `Vec<u8>`.
+
+- `secrecy` (RustCrypto, built on `zeroize`) wipes the bytes with volatile writes on drop. It is pure Rust and `forbid(unsafe_code)`; `zeroize`'s internal `unsafe` sits outside our crates.
+- `Token` is an `Arc<SecretString>`, so clones share one allocation and there is exactly one copy to wipe, when the last clone drops.
+- Ingesting a `String` copies it into an exact-size secret and zeroizes the source, spare capacity included. A direct conversion could reallocate and free an unwiped buffer.
+- Redacting `Debug`; no `Display`, `PartialEq`, `Hash` or `Serialize`, to avoid accidental exposure and timing leaks.
+- Environment variables that may hold secrets go through [[crates/vercel-core/src/env.rs#token]] or [[crates/vercel-core/src/env.rs#is_set]]. `std::env::var` would copy the value into a plain `String`, and on invalid UTF-8 return the raw bytes inside its error, both freed unwiped.
+- Never `.to_string()` an exposed secret; call `Token::expose()` only where the auth header is built and never store the result. Transient buffers we own that hold secrets are `zeroize::Zeroizing<_>`. If comparison is ever needed, use constant-time equality (`subtle`).
+- `secrecy` stays an implementation detail: it is pre-1.0, and keeping it out of public signatures protects users from its breaking releases.
+- Every new secret type gets tests proving it is redacted and `ZeroizeOnDrop` ([[tests#vercel-core#Token memory is zeroized on drop]]).
+
+### Residual Copies
+
+Zeroization protects the long-lived copy a client holds (core dumps, swap, heap disclosure). It cannot clean copies outside our control.
+
+- **Process environment**: tokens read from env vars stay there for the life of the process.
+- **In-flight requests**: reqwest formats the `Authorization` header into its own buffer, and hyper and rustls copy it into write buffers. These are freed, not wiped.
+- **Rejected**: page locking (`mlock`), which needs libc and per-OS limits; see [[portability#Rust-Native Dependencies]].
+
+### Leak Prevention
+
+Logs and errors routinely flow to third-party observability tools, so secrets must never reach them.
+
+Credentials go out only via `bearer_auth` or a `HeaderValue` marked `set_sensitive(true)`: reqwest redacts them in `Debug` and strips them on cross-host redirects, which must never be re-attached. Secrets never appear in URLs, error messages, `tracing` fields or panics; log the `x-vercel-id` request id instead. Types holding credentials hand-write `Debug`.
+
+## Input Validation
+
+Everything from users or the network is untrusted until validated, so malformed input becomes an error instead of a malformed request.
+
+Validate pathnames and options before sending. Build URLs with `url`/percent-encoding, create headers with `HeaderValue::try_from` (rejects CR/LF header injection), decode responses into typed structs, and bound how much of an untrusted body is buffered.
+
+## CI Supply Chain
+
+CI runs third-party code with access to our repository, so workflows are hardened against tampered actions and token leaks, and audited on every change.
+
+- Actions are pinned to full commit SHAs with the release as a comment (`actions/checkout@<sha> # v7.0.1`). Tags are mutable: during review, `actions/checkout@v4` and `Swatinem/rust-cache@v2` resolved to different commits than a scan a short while earlier. Resolve SHAs from release tags (dereference annotated tags) and read the release notes before bumping.
+- Checkouts use `persist-credentials: false`, so the job token never lands in `.git/config` where later steps or artifacts could read it.
+- Least-privilege `permissions: contents: read`; untrusted `${{ ... }}` values (PR titles, branch names) reach `run:` only through `env:`. Container images run by workflows are pinned by digest.
+- The `zizmor` job runs zizmor's online audits (impostor commits, known-vulnerable actions, stale pins) and fails on any finding; the workflow is clean even under the `pedantic` persona.
+- Dependency scanning: Socket and the Vercel security review run on every PR; osv-scanner over `Cargo.lock` reported no known vulnerabilities.
+
+## Documentation
+
+Every public item is documented and non-trivial APIs carry compiling examples, so docs.rs is the primary reference for users.
+
+`missing_docs` plus `RUSTDOCFLAGS="-D warnings"` in CI keep docs complete and intra-doc links valid. Examples that need the network are `no_run`, so they still compile.
+
+## Commits And Branches
+
+Conventional Commits (`feat(blob): …`, `fix(core)!: …`) make history scannable and drive generated changelogs and semver bumps at release time.
+
+Types: `feat`, `fix`, `docs`, `style`, `refactor`, `perf`, `test`, `chore`, `ci`. The scope is the crate without its `vercel-` prefix; `!` marks breaking changes.
+
+Branch prefixes (`feature/`, `fix/`, …) mirror the commit types.

@@ -1,0 +1,85 @@
+[package]
+name = "vercel-core"
+description = "Shared HTTP, TLS, retry, credential and error plumbing for the Vercel Rust SDKs"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[features]
+default = ["rustls-aws-lc-rs", "native-roots", "webpki-roots"]
+
+# --- TLS crypto provider -----------------------------------------------------
+# Default: rustls + aws-lc-rs, the same provider reqwest and rustls default to.
+# - Secure: maintained by AWS, FIPS-capable (via rustls `fips`), and prefers
+#   post-quantum hybrid key exchange (X25519MLKEM768).
+# - No setup: reqwest gets a built-in provider, so `reqwest::Client::new()`
+#   anywhere in the application works; nobody has to install one.
+# - Portable: builds with just a C compiler (no cmake/Go/NASM) on Linux
+#   glibc + musl (x86_64, aarch64), macOS and Windows; links statically.
+rustls-aws-lc-rs = [
+  "dep:rustls",
+  "rustls/aws-lc-rs",
+  "rustls/prefer-post-quantum",
+  "reqwest/rustls",
+]
+# Opt-in alternative for targets aws-lc-rs does not support. reqwest then has
+# no built-in provider: SDK clients still work (they are configured explicitly),
+# but plain `reqwest::Client::new()` calls in the application need one
+# installed via `rustls::crypto::CryptoProvider::install_default`.
+# If both providers are enabled, aws-lc-rs wins.
+rustls-ring = ["dep:rustls", "rustls/ring", "reqwest/rustls-no-provider"]
+
+# --- TLS trust anchors -------------------------------------------------------
+# Trust the host's certificate store (enterprise roots, TLS-terminating proxies):
+# system CA bundle on Linux/BSD (honours SSL_CERT_FILE / SSL_CERT_DIR), the OS
+# verifier on macOS/iOS and Windows.
+native-roots = ["dep:rustls-native-certs", "dep:rustls-platform-verifier"]
+# Bundled Mozilla roots. With `native-roots` they are only a fallback for hosts
+# without a CA store (e.g. `FROM scratch`); without it they are used exclusively.
+webpki-roots = ["dep:webpki-roots"]
+
+# --- Optional protocol features ---------------------------------------------
+# HTTP/2 negotiation (adds `h2`). HTTP/1.1 is enough for Vercel APIs.
+http2 = ["reqwest/http2"]
+# Pure-Rust DNS resolver instead of the system resolver (adds compile time).
+hickory-dns = ["reqwest/hickory-dns"]
+# Also honour macOS/Windows system proxy settings. HTTP(S)_PROXY / NO_PROXY
+# environment variables are always honoured.
+system-proxy = ["reqwest/system-proxy"]
+
+[dependencies]
+backon.workspace = true
+http.workspace = true
+reqwest.workspace = true
+rustls = { workspace = true, optional = true }
+rustls-native-certs = { workspace = true, optional = true }
+secrecy.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["time"] }
+tracing.workspace = true
+webpki-roots = { workspace = true, optional = true }
+
+[target.'cfg(any(target_vendor = "apple", windows))'.dependencies]
+rustls-platform-verifier = { workspace = true, optional = true }
+
+[dev-dependencies]
+bytes.workspace = true
+http-body.workspace = true
+rcgen.workspace = true
+rustls = { workspace = true, features = ["aws-lc-rs"] }
+time.workspace = true
+tokio = { workspace = true, features = ["macros", "rt", "net", "io-util", "time", "test-util"] }
+tokio-rustls.workspace = true
+
+[lints]
+workspace = true
+
+[package.metadata.docs.rs]
+features = ["rustls-aws-lc-rs", "native-roots", "webpki-roots", "http2"]
