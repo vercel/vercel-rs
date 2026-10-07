@@ -9,7 +9,7 @@ Dependencies are declared once in the root `[workspace.dependencies]` with `defa
 Before adding a crate, check that it is pure Rust (or at least links nothing dynamically), builds for `*-linux-musl` without system packages, isn't on the [[portability#Rust-Native Dependencies]] ban list, and has an acceptable compile-time cost.
 
 - reqwest without default features: no HTTP/2 (drops `h2`), cookies or charset handling unless explicitly enabled.
-- Response compression (gzip, deflate, brotli) is a default `compression` feature: it costs about 0.3 s of cold build but halves or better compressible downloads ([[performance#Findings#Compressed Downloads]]). No `zstd`: its only backend is C.
+- Response compression (gzip, deflate, brotli) is a default `compression` feature: it costs about 0.3 s of cold build but halves or better compressible downloads, which the Blob CDN brotli-encodes. No `zstd`: its only backend is C.
 - Avoid proc-macro-heavy crates and umbrella crates: no `async-trait` (use boxed futures), no `futures` umbrella.
 - `serde` derive is allowed in service crates for typed responses (vercel-core stays derive-free). Streams use `futures-core` and hand-written `Stream` impls, not `futures-util`.
 - vercel-blob adds no crate to the graph (`sync_wrapper` included): everything it uses (`serde`, `fastrand`, `futures-core`, `http-body`) was already built for vercel-core, and timestamps are parsed in-crate rather than via a date crate.
