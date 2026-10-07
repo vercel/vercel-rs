@@ -48,7 +48,7 @@ Requests go to `https://vercel.com/api/blob`, overridable with `VERCEL_BLOB_API_
 - Pathnames are literal: a URL is built by escaping each `/`-separated segment like `encodeURIComponent`, as the service does, so `a%20b.txt` and `a\b.txt` address themselves and our URLs equal the service's byte for byte (verified live). `.` and `..` segments are rejected, since URL parsers normalise them away.
 - The reverse holds too: `GetBlob::pathname` is the URL path percent-decoded, matching `PutBlob`/`HeadBlob` however the blob was targeted.
 - Access is inferred from a URL's host (`<store>.private.blob…` sends the token), `Public` for pathnames, and an explicit `access` wins.
-- A URL argument must point at `*.blob.vercel-storage.com` (as in `@vercel/blob`), so the token is never sent elsewhere.
+- A URL argument must point at `*.blob.vercel-storage.com` (as in `@vercel/blob`), so the token is never sent elsewhere, and a private download must be `https`: an `http://` blob URL, given or resolved by `head`, is refused before the token is attached.
 - `use_cache(false)` adds `cache=0` for private blobs only: the CDN rejects it on public stores with `400`, as found in live testing (vercel-py sends it anyway). The CDN also caches misses, so a read right after uploading a previously requested pathname needs it.
 - `if_none_match` turns a match into a `304` result with an empty body; `404` is the not-found error.
 - The body is streamed (`bytes`, `chunk`, or a `Stream`), and downloads are not retried, matching the other SDKs.

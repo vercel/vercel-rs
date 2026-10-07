@@ -876,17 +876,13 @@ fn rotating_client(
 #[tokio::test]
 async fn downloads_resolve_tokens_when_they_are_used() {
     let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    // `head` answers with the server's own private blob URL.
-    let server = MockServer::start([
-        Reply::with(|req| {
-            let host = req.header("host").unwrap_or_default().to_owned();
-            let port = host.rsplit(':').next().unwrap_or_default().to_owned();
-            let url = format!("http://store123.private.blob.vercel-storage.com:{port}/a.txt");
-            Reply::json(200, head_response(&url, "a.txt"))
-        }),
-        Reply::body(200, "text/plain", "secret"),
-    ])
-    .await;
+    // `head` answers with the server's own (HTTPS) private blob URL.
+    let server = MockServer::start([]).await;
+    server.push(Reply::json(
+        200,
+        head_response(&server.blob_url("private", "a.txt"), "a.txt"),
+    ));
+    server.push(Reply::body(200, "text/plain", "secret"));
     let client = rotating_client(&server, calls.clone());
 
     // No store id in the token: get by pathname looks the URL up first.
@@ -1265,7 +1261,7 @@ async fn downloads_save_to_disk_atomically() {
         .token(TOKEN)
         .api_url(server.api_url())
         .http_client(server.pool_builder().build().unwrap())
-        .timeout(Duration::from_millis(500))
+        .timeout(Duration::from_secs(3)) // the stalled download then fails after 3 s
         .build()
         .unwrap();
     let dir = std::env::temp_dir().join(format!("vercel-blob-save-{}", std::process::id()));
@@ -1428,4 +1424,35 @@ async fn urls_the_parser_would_rewrite_are_refused() {
         assert!(matches!(err, Error::InvalidInput(_)), "{raw:?}: {err:?}");
     }
     assert!(server.requests().is_empty(), "nothing was sent");
+}
+
+// @lat: [[tests#vercel-blob#Credentials never travel over plain HTTP]]
+#[tokio::test]
+async fn credentials_never_travel_over_plain_http() {
+    let server = MockServer::start([]).await;
+    let http_private = "http://store123.private.blob.vercel-storage.com/a.txt";
+    // A caller-supplied URL with private access, inferred or explicit.
+    let client = server.client();
+    for request in [
+        client.get(http_private),
+        client
+            .get("http://store123.public.blob.vercel-storage.com/a.txt")
+            .access(Access::Private),
+    ] {
+        let err = request.send().await.unwrap_err();
+        assert!(err.to_string().contains("plain HTTP"), "{err}");
+    }
+    assert!(server.requests().is_empty(), "nothing was sent");
+
+    // A URL resolved by `head` (token without a store id) is checked too.
+    server.push(Reply::json(200, head_response(http_private, "a.txt")));
+    let client = BlobClient::builder()
+        .token("token-without-store-id")
+        .api_url(server.api_url())
+        .http_client(server.pool_builder().build().unwrap())
+        .build()
+        .unwrap();
+    let err = client.get("a.txt").send().await.unwrap_err();
+    assert!(err.to_string().contains("plain HTTP"), "{err}");
+    assert_eq!(server.requests().len(), 1, "only the head lookup was sent");
 }

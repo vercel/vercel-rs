@@ -1967,12 +1967,16 @@ dependencies = [
  "http",
  "http-body",
  "percent-encoding",
+ "rcgen",
  "reqwest",
+ "rustls",
  "serde",
  "serde_json",
  "sync_wrapper",
  "thiserror",
+ "time",
  "tokio",
+ "tokio-rustls",
  "vercel-core",
 ]
 

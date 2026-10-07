@@ -48,6 +48,11 @@ vercel-core.workspace = true
 
 [dev-dependencies]
 flate2.workspace = true
+# TLS for the mock blob host: private downloads only send credentials over HTTPS.
+rcgen.workspace = true
+rustls = { workspace = true, features = ["aws-lc-rs"] }
+time.workspace = true
+tokio-rustls.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "net", "io-util", "time", "fs", "sync"] }
 
 # Examples are built by `cargo test`, so they only use existing dev-dependencies.

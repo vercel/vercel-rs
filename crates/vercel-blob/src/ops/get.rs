@@ -124,6 +124,13 @@ impl GetRequest {
             .access
             .or_else(|| pathname::access_from_url(&url))
             .unwrap_or_default();
+        // The token only travels over HTTPS: an `http://` blob URL, given or
+        // resolved by `head`, would expose it to anyone on the network path.
+        if access == Access::Private && url.scheme() != "https" {
+            return Err(Error::invalid_input(
+                "refusing to send the Blob token over plain HTTP: fetch private blobs by their https:// URL",
+            ));
+        }
 
         let mut request_url = url.clone();
         // The CDN accepts `cache=0` only for private stores.

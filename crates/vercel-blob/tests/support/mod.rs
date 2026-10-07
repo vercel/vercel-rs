@@ -7,8 +7,8 @@ use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::net::TcpListener;
 use vercel_blob::{BlobClient, RetryPolicy};
 
 /// A token whose store id is `store123`.
@@ -133,16 +133,71 @@ impl Reply {
 
 #[derive(Clone)]
 pub struct MockServer {
+    /// Plain HTTP: the Blob API.
     pub addr: SocketAddr,
+    /// HTTPS: the blob hosts (`store123.<access>.blob.vercel-storage.com`),
+    /// signed by a throwaway CA that test clients trust.
+    pub tls_addr: SocketAddr,
+    ca_der: Vec<u8>,
     replies: Arc<Mutex<VecDeque<Reply>>>,
     requests: Arc<Mutex<Vec<Recorded>>>,
+}
+
+/// The blob hosts the TLS listener presents a certificate for.
+const BLOB_HOSTS: [&str; 2] = [
+    "store123.public.blob.vercel-storage.com",
+    "store123.private.blob.vercel-storage.com",
+];
+
+/// A throwaway CA and a leaf for [`BLOB_HOSTS`] signed by it.
+fn tls_config() -> (Arc<rustls::ServerConfig>, Vec<u8>) {
+    use rcgen::{
+        BasicConstraints, CertificateParams, CertifiedIssuer, ExtendedKeyUsagePurpose, IsCa,
+        KeyPair, KeyUsagePurpose,
+    };
+    use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
+
+    let now = time::OffsetDateTime::now_utc();
+    let mut ca = CertificateParams::new(Vec::<String>::new()).unwrap();
+    ca.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    ca.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
+    ca.not_before = now - time::Duration::days(1);
+    ca.not_after = now + time::Duration::days(30);
+    let ca = CertifiedIssuer::self_signed(ca, KeyPair::generate().unwrap()).unwrap();
+
+    // macOS requires the serverAuth EKU and a short validity for TLS leaves.
+    let mut leaf = CertificateParams::new(BLOB_HOSTS.map(String::from).to_vec()).unwrap();
+    leaf.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
+    leaf.key_usages = vec![KeyUsagePurpose::DigitalSignature];
+    leaf.not_before = now - time::Duration::days(1);
+    leaf.not_after = now + time::Duration::days(30);
+    let leaf_key = KeyPair::generate().unwrap();
+    let leaf = leaf.signed_by(&leaf_key, &*ca).unwrap();
+
+    let mut config = rustls::ServerConfig::builder_with_provider(Arc::new(
+        rustls::crypto::aws_lc_rs::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .unwrap()
+    .with_no_client_auth()
+    .with_single_cert(
+        vec![leaf.der().clone(), ca.der().clone()],
+        PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(leaf_key.serialize_der())),
+    )
+    .unwrap();
+    config.alpn_protocols = vec![b"http/1.1".to_vec()];
+    (Arc::new(config), ca.der().to_vec())
 }
 
 impl MockServer {
     pub async fn start(replies: impl IntoIterator<Item = Reply>) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let tls_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (tls, ca_der) = tls_config();
         let server = Self {
             addr: listener.local_addr().unwrap(),
+            tls_addr: tls_listener.local_addr().unwrap(),
+            ca_der,
             replies: Arc::new(Mutex::new(replies.into_iter().collect())),
             requests: Arc::default(),
         };
@@ -153,7 +208,24 @@ impl MockServer {
                 tokio::spawn(async move { handle.serve(socket).await });
             }
         });
+        let handle = server.clone();
+        let acceptor = tokio_rustls::TlsAcceptor::from(tls);
+        tokio::spawn(async move {
+            while let Ok((socket, _)) = tls_listener.accept().await {
+                let (handle, acceptor) = (handle.clone(), acceptor.clone());
+                tokio::spawn(async move {
+                    if let Ok(socket) = acceptor.accept(socket).await {
+                        handle.serve(socket).await;
+                    }
+                });
+            }
+        });
         server
+    }
+
+    /// Queues another reply (e.g. one that needs the server's own URLs).
+    pub fn push(&self, reply: Reply) {
+        self.replies.lock().unwrap().push_back(reply);
     }
 
     /// `http://127.0.0.1:<port>`.
@@ -171,13 +243,19 @@ impl MockServer {
         self.client_with_retries(3)
     }
 
-    /// A blob URL on this server: `http://store123.<access>.blob.vercel-storage.com:<port>/<path>`,
-    /// which [`client`](Self::client) resolves to 127.0.0.1.
+    /// A blob URL on this server's HTTPS listener:
+    /// `https://store123.<access>.blob.vercel-storage.com:<port>/<path>`, which
+    /// [`pool_builder`](Self::pool_builder) resolves to 127.0.0.1 and trusts.
     pub fn blob_url(&self, access: &str, path: &str) -> String {
         format!(
-            "http://store123.{access}.blob.vercel-storage.com:{}/{path}",
-            self.addr.port()
+            "https://store123.{access}.blob.vercel-storage.com:{}/{path}",
+            self.tls_addr.port()
         )
+    }
+
+    /// Trusts this server's throwaway CA, like a corporate root.
+    pub fn tls(&self) -> vercel_blob::TlsConfig {
+        vercel_blob::TlsConfig::new().add_root_certificate_der(self.ca_der.clone())
     }
 
     pub fn client_with_retries(&self, retries: u32) -> BlobClient {
@@ -194,14 +272,12 @@ impl MockServer {
             .unwrap()
     }
 
-    /// A pool that resolves this server's blob hosts to 127.0.0.1.
+    /// A pool that resolves this server's blob hosts to 127.0.0.1 and trusts
+    /// its CA.
     pub fn pool_builder(&self) -> vercel_blob::vercel_core::reqwest::ClientBuilder {
-        let mut pool = vercel_blob::vercel_core::http::builder().unwrap();
-        for access in ["public", "private"] {
-            pool = pool.resolve(
-                &format!("store123.{access}.blob.vercel-storage.com"),
-                self.addr,
-            );
+        let mut pool = vercel_blob::vercel_core::http::builder_with_tls(&self.tls()).unwrap();
+        for host in BLOB_HOSTS {
+            pool = pool.resolve(host, self.tls_addr);
         }
         pool
     }
@@ -234,7 +310,7 @@ impl MockServer {
             .unwrap_or_else(|| panic!("no request #{index}; got {requests:#?}"))
     }
 
-    async fn serve(&self, mut socket: TcpStream) {
+    async fn serve(&self, mut socket: impl AsyncRead + AsyncWrite + Unpin) {
         let Some(recorded) = read_request(&mut socket).await else {
             return;
         };
@@ -304,7 +380,7 @@ impl MockServer {
     }
 }
 
-async fn read_request(socket: &mut TcpStream) -> Option<Recorded> {
+async fn read_request(socket: &mut (impl AsyncRead + Unpin)) -> Option<Recorded> {
     let mut buf = Vec::new();
     let mut chunk = [0u8; 8192];
     let head_end = loop {

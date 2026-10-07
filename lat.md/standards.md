@@ -41,7 +41,7 @@ Zeroization protects the long-lived copy a client holds (core dumps, swap, heap 
 
 Logs and errors routinely flow to third-party observability tools, so secrets must never reach them.
 
-Credentials go out only via `bearer_auth` or a `HeaderValue` marked `set_sensitive(true)`: reqwest redacts them in `Debug` and strips them on cross-host redirects, which must never be re-attached. Secrets never appear in URLs, error messages, `tracing` fields or panics; log the `x-vercel-id` request id instead. Types holding credentials hand-write `Debug`.
+Credentials go out only over HTTPS for data-derived URLs (a private blob download refuses `http://`; only an explicitly configured API URL may be plain HTTP), and only via `bearer_auth` or a `HeaderValue` marked `set_sensitive(true)`: reqwest redacts them in `Debug` and strips them on cross-host redirects, which must never be re-attached. Secrets never appear in URLs, error messages, `tracing` fields or panics; log the `x-vercel-id` request id instead. Types holding credentials hand-write `Debug`.
 
 ## Input Validation
 

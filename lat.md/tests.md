@@ -72,7 +72,9 @@ A default client completes a verified handshake with vercel.com. CI runs it in a
 
 ## vercel-blob
 
-Wire-level behaviour of the Blob client against a scripted local HTTP server, so parity with the other Blob SDKs is checked on the actual requests.
+Wire-level behaviour of the Blob client against a scripted local server, so parity with the other Blob SDKs is checked on the actual requests.
+
+The server answers the API over HTTP and the blob hosts over HTTPS with a throwaway CA, which clients trust through `TlsConfig` like a corporate root.
 
 ### Put sends the Blob wire format
 
@@ -183,6 +185,10 @@ The blocking client runs put, head, get (as `io::Read`), paginated list, multipa
 ### Concurrent saves never corrupt the target
 
 Two `save_to` calls to one target, interleaved so one renames while the other is still writing, each produce a complete file: the target ends as the last finished download, with no temporary files left.
+
+### Credentials never travel over plain HTTP
+
+A private download from an `http://` blob URL, whether given by the caller (access inferred or explicit) or resolved by `head`, fails before any request carries the token.
 
 ### Cancelled saves leave no temporary file
 
