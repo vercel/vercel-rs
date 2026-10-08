@@ -216,7 +216,7 @@ Two `save_to` calls to one target, interleaved so one renames while the other is
 
 ### Saves accept long destination names
 
-`save_to` a 240-byte file name succeeds and leaves only the target: the temporary name derived from it still fits a 255-byte name limit.
+`save_to` a 240-byte file name succeeds and leaves only the target: the temporary name derived from it still fits a 255-byte name limit. On Windows the name is shorter, keeping the whole path within `MAX_PATH`.
 
 ### API URLs keep their query
 

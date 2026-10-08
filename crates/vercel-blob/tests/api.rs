@@ -1604,8 +1604,16 @@ async fn saves_accept_long_destination_names() {
     let server = MockServer::start([Reply::body(200, "text/plain", "long")]).await;
     let dir = tempfile::tempdir().unwrap();
     // Valid on file systems with a 255-byte name limit; a temporary name
-    // derived from it must still fit.
-    let target = dir.path().join("a".repeat(240));
+    // derived from it must still fit. Windows also limits whole paths to 260
+    // characters (tempfile's rename does not lift it), so stay within that
+    // there, still longer than the part of a name a temporary name repeats.
+    let len = if cfg!(windows) {
+        250 - dir.path().as_os_str().len()
+    } else {
+        240
+    };
+    assert!(len > 100, "{len}");
+    let target = dir.path().join("a".repeat(len));
     let written = server
         .client()
         .get(server.blob_url("public", "a.txt"))
