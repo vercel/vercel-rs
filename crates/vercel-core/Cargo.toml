@@ -8,7 +8,7 @@ license.workspace = true
 repository.workspace = true
 homepage.workspace = true
 authors.workspace = true
-keywords.workspace = true
+keywords = ["vercel", "sdk", "http", "tls", "retry"]
 categories.workspace = true
 
 [features]
@@ -94,3 +94,4 @@ workspace = true
 
 [package.metadata.docs.rs]
 features = ["rustls-aws-lc-rs", "native-roots", "webpki-roots", "compression", "http2"]
+rustdoc-args = ["--cfg", "docsrs"]

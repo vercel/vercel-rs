@@ -18,6 +18,7 @@
 //! blob.put("hello.txt", "hello").send().await?;
 //! # Ok(()) }
 //! ```
+#![cfg_attr(docsrs, feature(doc_cfg))]
 
 /// Shared plumbing: TLS, retries, tokens and connection pools.
 pub use vercel_core as core;
@@ -25,3 +26,8 @@ pub use vercel_core as core;
 /// Vercel Blob object storage.
 #[cfg(feature = "blob")]
 pub use vercel_blob as blob;
+
+/// The README's examples compile.
+#[cfg(all(doctest, feature = "blob"))]
+#[doc = include_str!("../README.md")]
+struct ReadmeDoctests;

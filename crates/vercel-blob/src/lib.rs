@@ -39,9 +39,10 @@
 //!
 //! # Examples
 //!
-//! Runnable programs in `crates/vercel-blob/examples/`, each small and
-//! focused (`cargo run -p vercel-blob --example <name>` with
-//! `BLOB_READ_WRITE_TOKEN` set); they clean up what they create.
+//! [Runnable programs](https://github.com/vercel/vercel-rs/tree/main/crates/vercel-blob/examples),
+//! each small and focused. From a clone of the repository, run
+//! `cargo run -p vercel-blob --example <name>` with `BLOB_READ_WRITE_TOKEN`
+//! set; they clean up what they create.
 //!
 //! | Example | Shows |
 //! |---|---|
@@ -76,6 +77,14 @@
 //! [`BlobClient::create_multipart_upload`]. [`GetBlob::save_to`] streams a
 //! download to disk.
 //!
+//! Every upload can report [`UploadProgress`] with `.on_progress(..)`.
+//! Results carry a `download_url` that makes browsers save the file;
+//! [`download_url()`] builds one from a stored URL.
+//!
+//! Timeouts bound inactivity for uploads and downloads (each pause, and the
+//! wait for a response), so a steady large transfer can outlast them; see
+//! [`BlobClientBuilder::timeout`].
+//!
 //! # Configuration
 //!
 //! [`BlobClient::builder`] sets the token, timeout, retry policy, TLS roots,
@@ -105,6 +114,7 @@
 //!
 //! No feature links a system library, so applications can ship static musl
 //! binaries.
+#![cfg_attr(docsrs, feature(doc_cfg))]
 
 mod blob_ref;
 #[cfg(feature = "blocking")]
@@ -139,3 +149,8 @@ pub use reqwest::Url;
 /// Re-exported for building tokens, token providers, TLS settings and retry
 /// policies passed to [`BlobClientBuilder`].
 pub use vercel_core::{self, ApiError, RetryPolicy, TlsConfig, Token, TokenProvider};
+
+/// The README's examples compile.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct ReadmeDoctests;

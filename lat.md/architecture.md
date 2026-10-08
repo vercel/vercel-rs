@@ -48,6 +48,8 @@ It owns the [[portability#TLS]] decisions so every service crate inherits the sa
 
 vercel-core holds no global state: there is no process-wide pool. A component with its own runtime (the blocking facade) builds its own pool so pooled connections never outlive their runtime.
 
+vercel-blob's transfer plumbing (`idle` timeouts, `progress`, `StreamBody`, capped body reads) is service-agnostic by design but stays in vercel-blob. It uses Blob's error variants and Blob-specific limits (the storage allowance), so moving it now would grow core's public API for one consumer. It moves to core, with its own error type, when a second service crate streams bodies.
+
 ### vercel-blob
 
 The Vercel Blob SDK. Async-first on tokio with an opt-in `blocking` wrapper; behaviour follows [[blob]].

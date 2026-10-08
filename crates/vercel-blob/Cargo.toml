@@ -73,3 +73,4 @@ workspace = true
 
 [package.metadata.docs.rs]
 features = ["rustls-aws-lc-rs", "native-roots", "webpki-roots", "compression", "http2", "blocking"]
+rustdoc-args = ["--cfg", "docsrs"]

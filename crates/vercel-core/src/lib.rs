@@ -29,6 +29,7 @@
 //! No feature links a system dynamic library, so applications can ship fully
 //! static binaries (e.g. `x86_64-unknown-linux-musl`). The default build needs
 //! only a C compiler; no cmake, Go or NASM.
+#![cfg_attr(docsrs, feature(doc_cfg))]
 
 pub mod agent;
 pub mod env;
