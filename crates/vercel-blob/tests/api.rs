@@ -310,8 +310,21 @@ async fn create_folder_appends_slash() {
     assert_eq!(req.param("pathname").as_deref(), Some("photos/"));
     assert_eq!(req.header("x-add-random-suffix"), Some("0"));
     assert_eq!(req.header("x-allow-overwrite"), Some("0"));
-    // As in `@vercel/blob` 2.8 and vercel-py: the access is always sent.
+    // As in `@vercel/blob` 2.8 and vercel-py: the access is always sent, and
+    // private stores need it.
     assert_eq!(req.header("x-vercel-blob-access"), Some("public"));
+    server.push(Reply::json(200, json!({ "pathname": "photos/", "url": "https://store123.private.blob.vercel-storage.com/photos/" })));
+    server
+        .client()
+        .create_folder("photos")
+        .access(Access::Private)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        server.request(1).header("x-vercel-blob-access"),
+        Some("private")
+    );
 }
 
 // @lat: [[tests#vercel-blob#Get streams private blobs with the token]]
@@ -1698,17 +1711,22 @@ async fn not_modified_saves_keep_the_target() {
 // @lat: [[tests#vercel-blob#Files that change size fail without retries]]
 #[tokio::test]
 async fn files_that_change_size_fail_without_retries() {
-    for grow in [true, false] {
+    // Grown, shrunk, and grown from exactly one read chunk (whose first read
+    // then ends right at the declared length).
+    for (before, after) in [(1000, 2000), (1000, 10), (1 << 20, 2 << 20)] {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("data.bin");
-        std::fs::write(&path, vec![7u8; 1000]).unwrap();
+        std::fs::write(&path, vec![7u8; before]).unwrap();
         let file = path.clone();
-        // The first attempt fails retryably; the file changes before the retry.
-        let server = MockServer::start([Reply::with(move |_| {
-            let len = if grow { 2000 } else { 10 };
-            std::fs::write(&file, vec![7u8; len]).unwrap();
-            Reply::error(500, "internal_server_error", "try again")
-        })])
+        // The first attempt fails retryably; the file changes before the
+        // retry, which must fail instead of uploading other bytes.
+        let server = MockServer::start([
+            Reply::with(move |_| {
+                std::fs::write(&file, vec![7u8; after]).unwrap();
+                Reply::error(500, "internal_server_error", "try again")
+            }),
+            Reply::json(200, put_response("a.bin")),
+        ])
         .await;
         let err = server
             .client()
@@ -1716,7 +1734,10 @@ async fn files_that_change_size_fail_without_retries() {
             .send()
             .await
             .unwrap_err();
-        assert!(matches!(err, Error::Body(_)), "grow={grow}: {err:?}");
+        assert!(
+            matches!(err, Error::Body(_)),
+            "{before} -> {after}: {err:?}"
+        );
         assert!(err.to_string().contains("changed size"), "{err}");
     }
 }
@@ -1808,20 +1829,24 @@ async fn url_schemes_are_case_insensitive() {
 // @lat: [[tests#vercel-blob#Uploads allow time for storing large bodies]]
 #[tokio::test]
 async fn uploads_allow_time_for_storing_large_bodies() {
-    let timeout = Duration::from_millis(500);
-    // 16 MiB earns 2 s on top of the timeout once sent; the server answers
-    // after 1.5 s, longer than the timeout alone.
-    let server = MockServer::start([
+    // 16 MiB earns 2 s on top of the 500 ms timeout once sent; the server
+    // answers after 1.5 s. A stream (length unknown) and a file (length
+    // known, whose end hyper never polls for) both get it, without a retry.
+    let stored_late = || {
         Reply::After(
             Duration::from_millis(1500),
             Box::new(Reply::json(200, put_response("big.bin"))),
-        ),
-        Reply::Stall,
-    ])
-    .await;
-    let client = client_with_timeout(&server, timeout);
+        )
+    };
+    let server = MockServer::start([stored_late(), stored_late(), Reply::Stall]).await;
+    let client = client_with_timeout(&server, Duration::from_millis(500));
     let big = futures_util::stream::iter([Ok::<_, std::io::Error>(vec![0u8; 16 << 20])]);
     client.put_stream("big.bin", big).send().await.unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("big.bin");
+    std::fs::write(&path, vec![0u8; 16 << 20]).unwrap();
+    client.put_file("big.bin", &path).send().await.unwrap();
+    assert_eq!(server.requests().len(), 2, "no retry");
 
     // A small body earns almost nothing: a server that never answers still
     // times out after about the timeout.
@@ -1876,49 +1901,6 @@ async fn resolved_urls_must_be_blob_hosts() {
         2,
         "only the head lookups were sent"
     );
-}
-
-// @lat: [[tests#vercel-blob#Files that grow at a chunk boundary fail]]
-#[tokio::test]
-async fn files_that_grow_at_a_chunk_boundary_fail() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("data.bin");
-    // Exactly one read chunk, so the grown file's first read ends right at
-    // the declared length.
-    std::fs::write(&path, vec![1u8; 1 << 20]).unwrap();
-    let file = path.clone();
-    let server = MockServer::start([
-        Reply::with(move |_| {
-            std::fs::write(&file, vec![2u8; 2 << 20]).unwrap();
-            Reply::error(500, "internal_server_error", "try again")
-        }),
-        Reply::json(200, put_response("a.bin")),
-    ])
-    .await;
-    let err = server
-        .client()
-        .put_file("a.bin", &path)
-        .send()
-        .await
-        .unwrap_err();
-    assert!(matches!(err, Error::Body(_)), "{err:?}");
-    assert!(err.to_string().contains("changed size"), "{err}");
-}
-
-// @lat: [[tests#vercel-blob#File uploads get the storage allowance]]
-#[tokio::test]
-async fn file_uploads_get_the_storage_allowance() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("big.bin");
-    std::fs::write(&path, vec![0u8; 16 << 20]).unwrap(); // earns 2 s once sent
-    let server = MockServer::start([Reply::After(
-        Duration::from_millis(1500),
-        Box::new(Reply::json(200, put_response("big.bin"))),
-    )])
-    .await;
-    let client = client_with_timeout(&server, Duration::from_millis(500));
-    client.put_file("big.bin", &path).send().await.unwrap();
-    assert_eq!(server.requests().len(), 1, "no retry");
 }
 
 // @lat: [[tests#vercel-blob#Responses end the storage allowance]]
@@ -2025,31 +2007,6 @@ async fn multipart_files_check_the_part_limit_first() {
         .unwrap_err();
     assert!(err.to_string().contains("10,000 parts"), "{err}");
     assert!(server.requests().is_empty(), "nothing was sent");
-}
-
-// @lat: [[tests#vercel-blob#Folders send their access]]
-#[tokio::test]
-async fn folders_send_their_access() {
-    let folder = json!({ "pathname": "docs/", "url": "https://store123.public.blob.vercel-storage.com/docs/" });
-    let server =
-        MockServer::start([Reply::json(200, folder.clone()), Reply::json(200, folder)]).await;
-    let client = server.client();
-    client.create_folder("docs").send().await.unwrap();
-    client
-        .create_folder("docs")
-        .access(Access::Private)
-        .send()
-        .await
-        .unwrap();
-    let access: Vec<_> = server
-        .requests()
-        .iter()
-        .map(|r| r.header("x-vercel-blob-access").map(str::to_owned))
-        .collect();
-    assert_eq!(
-        access,
-        [Some("public".to_owned()), Some("private".to_owned())]
-    );
 }
 
 /// Collects progress events.

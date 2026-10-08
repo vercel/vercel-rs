@@ -392,10 +392,17 @@ async fn literal_pathnames_round_trip() {
         "q?x=1#frag.txt",
         "plus+sign.txt",
         "naïve/ü€😀.txt",
+        "trailing.",
+        "space .txt",
+        "empty.bin",
     ];
     for (i, name) in names.iter().enumerate() {
         let pathname = format!("{prefix}{name}");
-        let body = format!("blob #{i}");
+        let body = if *name == "empty.bin" {
+            String::new()
+        } else {
+            format!("blob #{i}")
+        };
         let put = client.put(&pathname, body.clone()).send().await.unwrap();
         assert_eq!(put.pathname, pathname, "service kept the literal pathname");
 
@@ -482,4 +489,63 @@ async fn file_and_stream_uploads_round_trip() {
     }
     std::fs::remove_file(&path).unwrap();
     cleanup(&client, &prefix).await;
+}
+
+// @lat: [[tests#vercel-blob#Empty multipart uploads preserve put semantics]]
+#[tokio::test]
+#[ignore = "requires network and VERCEL_BLOB_LIVE_PRIVATE_TOKEN"]
+async fn empty_multipart_uploads_preserve_put_semantics() {
+    let client = client_for(PRIVATE_TOKEN_ENV, "empty-multipart").await;
+    let prefix = prefix("empty-multipart");
+    let put = client
+        .put(format!("{prefix}empty.bin"), "")
+        .access(Access::Private)
+        .multipart(true)
+        .send()
+        .await
+        .unwrap();
+    let read = client.get(&put).use_cache(false).send().await.unwrap();
+    assert!(read.bytes().await.unwrap().is_empty());
+    cleanup(&client, &prefix).await;
+}
+
+// @lat: [[tests#vercel-blob#Sync replaces edits that preserve file size]]
+#[tokio::test]
+#[ignore = "requires network, VERCEL_BLOB_LIVE_PRIVATE_TOKEN and `cargo build --example sync`"]
+async fn sync_replaces_edits_that_preserve_file_size() {
+    let client = client_for(PRIVATE_TOKEN_ENV, "sync").await;
+    let prefix = prefix("sync");
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("same-size.txt");
+    std::fs::write(&file, "hello").unwrap();
+    let sync =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/debug/examples/sync");
+    let run = || {
+        let output = std::process::Command::new(&sync)
+            .arg(dir.path())
+            .arg(prefix.trim_end_matches('/'))
+            .env("BLOB_READ_WRITE_TOKEN", token(PRIVATE_TOKEN_ENV).expose())
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+    run();
+    std::fs::write(&file, "jello").unwrap();
+    run();
+    let stored = client
+        .get(format!("{prefix}same-size.txt"))
+        .access(Access::Private)
+        .use_cache(false)
+        .send()
+        .await
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap();
+    cleanup(&client, &prefix).await;
+    assert_eq!(stored, "jello");
 }

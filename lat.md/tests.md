@@ -228,7 +228,7 @@ With an API URL like `.../api/blob/?tenant=t`, put, delete and multipart create 
 
 ### Files that change size fail without retries
 
-A `put_file` whose file grows or shrinks between attempts fails with `Error::Body` naming the size change, instead of sending other bytes under the declared length or retrying until the budget runs out.
+A `put_file` whose file grows or shrinks between attempts, including growing from exactly one read chunk, fails with `Error::Body` naming the size change, instead of sending other bytes under the declared length or retrying until the budget runs out.
 
 ### Timeouts bound inactivity in streamed transfers
 
@@ -236,19 +236,11 @@ A stream upload and downloads (`bytes`, `save_to`) that pause less than the time
 
 ### Uploads allow time for storing large bodies
 
-Once a 16 MiB stream body is sent, the wait for the response may exceed the timeout by the size allowance (the service stores bodies before answering); a small body against a server that never answers still times out promptly.
+Once a 16 MiB stream or file body is sent, the wait for the response may exceed the timeout by the size allowance (the service stores bodies before answering), with no retry; a small body against a server that never answers still times out promptly.
 
 ### Resolved URLs must be blob hosts
 
 A get by pathname whose `head` answer names a host outside Vercel Blob fails with `InvalidInput` before any download, private or public, so the token never reaches it.
-
-### Files that grow at a chunk boundary fail
-
-A 1 MiB file (one read chunk) that grows between attempts fails with `Error::Body` instead of uploading its first 1 MiB under the old length.
-
-### File uploads get the storage allowance
-
-A 16 MiB `put_file` whose response comes 1.5 s after the body, with a 500 ms timeout, succeeds without a retry: known-length bodies earn the allowance too.
 
 ### Responses end the storage allowance
 
@@ -277,10 +269,6 @@ A known-length body keeps its final frame until the source ends, releases it the
 ### Blocking reads stay failed after a failed call
 
 A blocking download whose runtime call panics fails later reads too, rather than returning `Ok(0)` as if the blob had ended.
-
-### Folders send their access
-
-`create_folder` sends `x-vercel-blob-access: public` by default and `private` when set, since a private store refuses public folders.
 
 ### Upload progress follows the body
 
@@ -364,11 +352,9 @@ Against the live service: the blocking client uploads, reads (via `io::Read`), l
 
 ### Literal pathnames round trip
 
-Against the live service: blobs named `a%20b.txt`, `a b.txt`, `back\slash.txt`, `q?x=1#frag.txt`, `plus+sign.txt` and non-ASCII names read back by pathname and by URL, with the service's exact URL and the original pathname.
+Against the live service, unusual pathnames read back by pathname and by URL, with the service's exact URL and the original pathname.
 
-### Upload and download pathname contracts agree
-
-Live edge probes: every pathname the SDK accepts reads back by pathname and by result with its metadata; dot segments and control characters are refused before writing. Each accepted object is deleted before reporting failures.
+Names: `a%20b.txt`, `a b.txt`, `back\slash.txt`, `q?x=1#frag.txt`, `plus+sign.txt`, `trailing.`, `space .txt`, non-ASCII names, and an empty body.
 
 ### Empty multipart uploads preserve put semantics
 
