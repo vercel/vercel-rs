@@ -14,9 +14,9 @@ use vercel_blob::BlobClient;
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let client = BlobClient::from_env()?;
-    let path = match std::env::args().nth(1) {
-        Some(path) => PathBuf::from(path),
-        None => sample_file(12 * 1024 * 1024)?,
+    let (path, generated) = match std::env::args().nth(1) {
+        Some(path) => (PathBuf::from(path), false),
+        None => (sample_file(12 * 1024 * 1024)?, true),
     };
 
     // 1. A file in one request, streamed from disk. A retry reopens the file.
@@ -57,6 +57,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("saved {written} bytes to {}", target.display());
 
     client.delete([&single, &parts, &streamed]).send().await?;
+    std::fs::remove_file(&target)?;
+    if generated {
+        std::fs::remove_file(&path)?;
+    }
     Ok(())
 }
 

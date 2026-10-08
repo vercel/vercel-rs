@@ -1,5 +1,5 @@
-//! Mirror a local directory into a Blob prefix: a complete small program that
-//! shares one client across concurrent tasks.
+//! Mirror a local directory into a private Blob store's prefix: a complete
+//! small program that shares one client across concurrent tasks.
 //!
 //! Uploads new and changed files, optionally deletes remote blobs with no
 //! local file (`--prune`), and checks every file byte for byte. A file whose
@@ -7,9 +7,13 @@
 //! not mean equal content (`hello` vs `jello`); a production tool would
 //! compare a stored content hash instead.
 //!
+//! Private stores only: comparing needs the current bytes, and only private
+//! stores can bypass the CDN cache (`use_cache(false)`). A public store's CDN
+//! may still serve the previous version right after an overwrite.
+//!
 //! ```sh
 //! BLOB_READ_WRITE_TOKEN=vercel_blob_rw_... \
-//!   cargo run -p vercel-blob --example sync -- ./site backups/site [--private] [--prune]
+//!   cargo run -p vercel-blob --example sync -- ./backups backups/site [--prune]
 //! ```
 
 use std::collections::BTreeMap;
@@ -29,14 +33,10 @@ const CONCURRENCY: usize = 8;
 async fn main() -> Result<(), Error> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let [dir, prefix, flags @ ..] = args.as_slice() else {
-        return Err("usage: sync <dir> <prefix> [--private] [--prune]".into());
+        return Err("usage: sync <dir> <prefix> [--prune]".into());
     };
     let prefix = format!("{}/", prefix.trim_end_matches('/'));
-    let access = if flags.iter().any(|f| f == "--private") {
-        Access::Private
-    } else {
-        Access::Public
-    };
+    let access = Access::Private;
 
     // The client is cheap to clone, so every task gets its own handle.
     let client = BlobClient::from_env()?;
@@ -101,8 +101,8 @@ async fn main() -> Result<(), Error> {
     Ok(())
 }
 
-/// The stored bytes. `use_cache(false)` skips copies cached by earlier runs
-/// (private stores only; ignored for public ones).
+/// The stored bytes. `use_cache(false)` skips cached copies, so a read right
+/// after an overwrite returns the new bytes.
 async fn read_stored(
     client: &BlobClient,
     pathname: &str,

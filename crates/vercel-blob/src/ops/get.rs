@@ -5,6 +5,7 @@ use reqwest::Url;
 use vercel_core::ApiError;
 
 use crate::blob_ref::Target;
+use crate::idle;
 use crate::request::read_error_body;
 use crate::{Access, BlobClient, BlobRef, Error, GetBlob, Result, pathname};
 
@@ -137,10 +138,13 @@ impl GetRequest {
         if !self.use_cache && access == Access::Private {
             pathname::set_query(&mut request_url, "cache", "0");
         }
+        // The timeout bounds the wait for the response and then each wait for
+        // more of the body, not the whole download (see `idle`).
+        let timeout = self.timeout.unwrap_or(inner.timeout);
         let mut request = inner
             .http
             .get(request_url)
-            .timeout(self.timeout.unwrap_or(inner.timeout))
+            .timeout(idle::NO_TOTAL_TIMEOUT)
             .header(header::USER_AGENT, inner.user_agent.clone());
         if access == Access::Private {
             let token = match token {
@@ -155,20 +159,30 @@ impl GetRequest {
             request = request.header(header::IF_NONE_MATCH, etag);
         }
 
-        let response = request.send().await?;
-        let status = response.status();
-        if status == StatusCode::NOT_FOUND {
-            let headers = response.headers().clone();
-            let body = read_error_body(response).await?;
-            return Err(Error::NotFound(Box::new(ApiError::from_parts(
-                status, &headers, &body,
-            ))));
-        }
-        if !status.is_success() && status != StatusCode::NOT_MODIFIED {
-            let headers = response.headers().clone();
-            let body = read_error_body(response).await?;
-            return Err(Error::from_response(status, &headers, &body));
-        }
-        Ok(GetBlob::new(&url, pathname, download_url, response))
+        let response = idle::within(timeout, async {
+            let response = request.send().await?;
+            let status = response.status();
+            if status == StatusCode::NOT_FOUND {
+                let headers = response.headers().clone();
+                let body = read_error_body(response).await?;
+                return Err(Error::NotFound(Box::new(ApiError::from_parts(
+                    status, &headers, &body,
+                ))));
+            }
+            if !status.is_success() && status != StatusCode::NOT_MODIFIED {
+                let headers = response.headers().clone();
+                let body = read_error_body(response).await?;
+                return Err(Error::from_response(status, &headers, &body));
+            }
+            Ok(response)
+        })
+        .await?;
+        Ok(GetBlob::new(
+            &url,
+            pathname,
+            download_url,
+            response,
+            timeout,
+        ))
     }
 }

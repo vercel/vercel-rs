@@ -326,7 +326,13 @@ pub struct GetBlob {
     meta: crate::GetBlob,
     body: Option<(BodyStream, Rt)>,
     buffered: Bytes,
+    /// A read failed and dropped the body: later reads fail too, rather than
+    /// reporting a truncated blob as complete.
+    failed: bool,
 }
+
+/// The most `bytes()` reserves up front from an untrusted `Content-Length`.
+const MAX_RESERVE: u64 = 64 * 1024 * 1024;
 
 impl GetBlob {
     pub(crate) fn wrap(inner: crate::GetBlob, rt: &Rt) -> Self {
@@ -335,6 +341,7 @@ impl GetBlob {
             meta,
             body: Some((body, rt.clone())),
             buffered: Bytes::new(),
+            failed: false,
         }
     }
 
@@ -363,6 +370,7 @@ impl GetBlob {
             meta,
             body: None,
             buffered: body,
+            failed: false,
         })
     }
 
@@ -428,23 +436,40 @@ impl GetBlob {
 
     /// Reads the rest of the body into memory.
     pub fn bytes(mut self) -> Result<Bytes> {
-        let mut out = std::mem::take(&mut self.buffered).to_vec();
-        if let Some((mut body, rt)) = self.body.take() {
-            let rest = rt.block_on(async move {
-                let mut rest = Vec::new();
-                while let Some(chunk) = body.next().await {
-                    rest.extend_from_slice(&chunk?);
-                }
-                Ok(rest)
-            })?;
-            out.extend_from_slice(&rest);
-        }
+        self.check_failed()?;
+        let head = std::mem::take(&mut self.buffered);
+        let Some((mut body, rt)) = self.body.take() else {
+            return Ok(head);
+        };
+        // One buffer, filled in place: the body is never held twice.
+        let reserve = self.size().unwrap_or(0).min(MAX_RESERVE);
+        let mut out = Vec::with_capacity(usize::try_from(reserve).unwrap_or(0));
+        out.extend_from_slice(&head);
+        let out = rt.block_on(async move {
+            while let Some(chunk) = body.next().await {
+                out.extend_from_slice(&chunk?);
+            }
+            Ok(out)
+        })?;
         Ok(out.into())
+    }
+
+    fn check_failed(&self) -> Result<()> {
+        if self.failed {
+            return Err(Error::Io(io::Error::other(
+                "an earlier read of this download failed",
+            )));
+        }
+        Ok(())
     }
 
     /// Streams the rest of the body to the file at `path`; see
     /// [`crate::GetBlob::save_to`].
     pub fn save_to(mut self, path: impl AsRef<std::path::Path>) -> Result<u64> {
+        self.check_failed()?;
+        if self.is_not_modified() {
+            return Ok(0);
+        }
         let path = path.as_ref().to_path_buf();
         let head = std::mem::take(&mut self.buffered);
         match self.body.take() {
@@ -460,6 +485,7 @@ impl GetBlob {
 
     /// Reads the next chunk of the body; `None` at the end.
     pub fn chunk(&mut self) -> Result<Option<Bytes>> {
+        self.check_failed()?;
         if !self.buffered.is_empty() {
             return Ok(Some(std::mem::take(&mut self.buffered)));
         }
@@ -475,7 +501,10 @@ impl GetBlob {
                 self.body = Some((body, rt));
                 Ok(Some(chunk))
             }
-            Some(Err(err)) => Err(err),
+            Some(Err(err)) => {
+                self.failed = true;
+                Err(err)
+            }
             None => Ok(None),
         }
     }

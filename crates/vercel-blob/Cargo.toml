@@ -47,7 +47,8 @@ thiserror.workspace = true
 time = { workspace = true, features = ["parsing"] }
 # `fs`/`io-util` for files, `sync` for the oneshot that carries upload-source
 # errors past reqwest; the blocking API adds `rt`.
-tokio = { workspace = true, features = ["fs", "io-util", "sync"] }
+# `time` (inactivity timeouts) is already built for reqwest's own timeouts.
+tokio = { workspace = true, features = ["fs", "io-util", "sync", "time"] }
 tokio-util.workspace = true
 vercel-core.workspace = true
 

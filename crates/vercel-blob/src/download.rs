@@ -4,7 +4,7 @@ use std::fmt;
 use std::path::Path;
 use std::pin::Pin;
 use std::task::{Context, Poll};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use bytes::Bytes;
 use futures_core::Stream;
@@ -12,7 +12,7 @@ use futures_util::StreamExt;
 use http::{HeaderMap, StatusCode, header};
 use reqwest::Url;
 
-use crate::{Error, Result, pathname, timefmt};
+use crate::{Error, Result, idle, pathname, timefmt};
 
 /// A downloaded blob: metadata from the response headers, plus the body,
 /// which is read on demand.
@@ -21,6 +21,8 @@ pub struct GetBlob {
     download_url: String,
     pathname: String,
     response: reqwest::Response,
+    /// The longest wait for the next chunk of the body.
+    idle: Duration,
 }
 
 impl GetBlob {
@@ -29,12 +31,14 @@ impl GetBlob {
         pathname: String,
         download_url: String,
         response: reqwest::Response,
+        idle: Duration,
     ) -> Self {
         Self {
             url: url.as_str().to_owned(),
             download_url,
             pathname,
             response,
+            idle,
         }
     }
 
@@ -44,14 +48,13 @@ impl GetBlob {
         let mut meta = http::Response::new(reqwest::Body::from(Bytes::new()));
         *meta.status_mut() = self.response.status();
         *meta.headers_mut() = self.response.headers().clone();
-        let stream = BodyStream {
-            body: reqwest::Body::from(self.response),
-        };
+        let stream = BodyStream::new(reqwest::Body::from(self.response), self.idle);
         let meta = Self {
             url: self.url,
             download_url: self.download_url,
             pathname: self.pathname,
             response: reqwest::Response::from(meta),
+            idle: self.idle,
         };
         (meta, stream)
     }
@@ -83,6 +86,7 @@ impl GetBlob {
             pathname,
             download_url,
             reqwest::Response::from(response),
+            crate::BlobClient::DEFAULT_TIMEOUT,
         ))
     }
 
@@ -158,14 +162,21 @@ impl GetBlob {
 
     /// Reads the whole body into memory, decoded if it was compressed in transit.
     pub async fn bytes(self) -> Result<Bytes> {
-        Ok(self.response.bytes().await?)
+        let mut body = self.into_stream();
+        let mut out = Vec::new();
+        while let Some(chunk) = body.next().await {
+            out.extend_from_slice(&chunk?);
+        }
+        Ok(out.into())
     }
 
     /// Streams the body to the file at `path`, replacing it, and returns the
     /// bytes written. The download goes to a unique temporary file beside
     /// `path` and is atomically persisted when complete, so `path` never holds
     /// a partial file. Failure or cancellation removes the temporary file.
-    /// The parent directory must exist.
+    /// The parent directory must exist. A `304 Not Modified` answer (see
+    /// [`if_none_match`](crate::ops::GetRequest::if_none_match)) has no body:
+    /// `path` is left as it is and `0` returned.
     ///
     /// On Unix, temporary files stay owner-only while writing. New files use
     /// `0600` (restricted by umask); replacing an existing regular file keeps
@@ -178,21 +189,22 @@ impl GetBlob {
     /// # drop(written); Ok(()) }
     /// ```
     pub async fn save_to(self, path: impl AsRef<Path>) -> Result<u64> {
+        if self.is_not_modified() {
+            return Ok(0);
+        }
         let path = path.as_ref();
         save_stream(path, Bytes::new(), Some(self.into_stream())).await
     }
 
     /// Reads the next chunk of the body; `None` at the end.
     pub async fn chunk(&mut self) -> Result<Option<Bytes>> {
-        Ok(self.response.chunk().await?)
+        idle::within(self.idle, async { Ok(self.response.chunk().await?) }).await
     }
 
     /// The body as a [`Stream`] of chunks, e.g. for
     /// `axum::body::Body::from_stream`, without buffering the whole blob.
     pub fn into_stream(self) -> BodyStream {
-        BodyStream {
-            body: reqwest::Body::from(self.response),
-        }
+        BodyStream::new(reqwest::Body::from(self.response), self.idle)
     }
 }
 
@@ -210,22 +222,51 @@ impl fmt::Debug for GetBlob {
 
 /// A blob body as a [`Stream`] of byte chunks. Created by
 /// [`GetBlob::into_stream`].
+///
+/// Waiting longer than the request's timeout for the next chunk fails with
+/// [`Error::Timeout`]; a body that keeps arriving may take longer overall.
 #[must_use = "streams do nothing unless polled"]
 pub struct BodyStream {
     body: reqwest::Body,
+    idle: Duration,
+    /// Armed while waiting for a chunk, so time the consumer spends between
+    /// polls never counts.
+    stalled: Option<Pin<Box<tokio::time::Sleep>>>,
+}
+
+impl BodyStream {
+    fn new(body: reqwest::Body, idle: Duration) -> Self {
+        Self {
+            body,
+            idle,
+            stalled: None,
+        }
+    }
 }
 
 impl Stream for BodyStream {
     type Item = Result<Bytes>;
 
-    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+    fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        let this = self.get_mut();
         loop {
-            let frame = match http_body::Body::poll_frame(Pin::new(&mut self.body), cx) {
+            let frame = match http_body::Body::poll_frame(Pin::new(&mut this.body), cx) {
                 Poll::Ready(Some(Ok(frame))) => frame,
                 Poll::Ready(Some(Err(err))) => return Poll::Ready(Some(Err(err.into()))),
                 Poll::Ready(None) => return Poll::Ready(None),
-                Poll::Pending => return Poll::Pending,
+                Poll::Pending => {
+                    let idle = this.idle;
+                    let stalled = this
+                        .stalled
+                        .get_or_insert_with(|| Box::pin(tokio::time::sleep(idle)));
+                    if stalled.as_mut().poll(cx).is_ready() {
+                        this.stalled = None;
+                        return Poll::Ready(Some(Err(Error::Timeout(idle))));
+                    }
+                    return Poll::Pending;
+                }
             };
+            this.stalled = None; // progress
             // Skip trailers and empty frames.
             if let Ok(data) = frame.into_data()
                 && !data.is_empty()
@@ -242,6 +283,9 @@ impl fmt::Debug for BodyStream {
     }
 }
 
+/// The most of the destination's name a temporary name repeats.
+const MAX_PREFIX_BYTES: usize = 100;
+
 /// Creates an exclusively owned file beside the destination. Creation is
 /// synchronous so cancellation cannot leave a late-created, ownerless file.
 fn create_part(path: &Path) -> Result<(tempfile::TempPath, std::fs::File)> {
@@ -249,8 +293,14 @@ fn create_part(path: &Path) -> Result<(tempfile::TempPath, std::fs::File)> {
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
-    let mut prefix = path.file_name().unwrap_or_default().to_os_string();
-    prefix.push(".");
+    // `<name>.<16 random>.part` must fit the common 255-byte name limit
+    // wherever `<name>` does, so only the start of a long name is used.
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let mut end = name.len().min(MAX_PREFIX_BYTES);
+    while !name.is_char_boundary(end) {
+        end -= 1;
+    }
+    let prefix = format!("{}.", name.get(..end).unwrap_or_default());
     let mut builder = tempfile::Builder::new();
     builder.prefix(&prefix).suffix(".part").rand_bytes(16);
     // tempfile's default Unix mode is owner-only, including while downloading.

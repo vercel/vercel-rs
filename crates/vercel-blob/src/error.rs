@@ -62,6 +62,12 @@ pub enum Error {
     #[error("file is too large: {}", .0.message)]
     FileTooLarge(#[source] Box<ApiError>),
 
+    /// A streamed transfer (a file or stream upload in one request, or a
+    /// download) went this long without progress: no bytes sent or received,
+    /// or no response. Steady transfers may take longer than the timeout.
+    #[error("no progress for {0:?}")]
+    Timeout(std::time::Duration),
+
     /// The blob does not exist (`not_found`, or `404` from the blob URL).
     #[error("the requested blob does not exist")]
     NotFound(#[source] Box<ApiError>),
@@ -177,6 +183,7 @@ impl Error {
         match self {
             Self::Http(err) => err.is_timeout(),
             Self::Core(err) => err.is_timeout(),
+            Self::Timeout(_) => true,
             _ => false,
         }
     }
@@ -227,7 +234,8 @@ impl Error {
     pub(crate) fn retry_decision(&self) -> RetryDecision {
         let retry = match self {
             Self::Http(err) => is_transient(err),
-            Self::ServiceUnavailable(_) => true,
+            // Like reqwest's own timeouts, a stall is transient.
+            Self::ServiceUnavailable(_) | Self::Timeout(_) => true,
             Self::Api(api) => matches!(
                 effective_code(api),
                 "unknown_error" | "internal_server_error"

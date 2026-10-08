@@ -14,6 +14,7 @@ use serde::de::DeserializeOwned;
 use vercel_core::RetryPolicy;
 
 use crate::client::{BlobClient, Inner};
+use crate::idle::{self, Progress};
 use crate::upload::{Source, StreamBody, read_chunks, source_failure};
 use crate::{Body, Error, Result, pathname};
 
@@ -126,7 +127,7 @@ impl BlobClient {
     /// successful response.
     pub(crate) async fn call(&self, call: ApiCall) -> Result<(HeaderMap, Bytes)> {
         let inner = Arc::clone(&self.inner);
-        let url = api_url(&inner, &call)?;
+        let url = api_url(&inner, &call);
 
         // The request id is fixed for the whole call (it lets the service
         // correlate retries); the attempt header counts them.
@@ -144,6 +145,9 @@ impl BlobClient {
             Some(RequestBody::Stream(source)) => (None, Some(source)),
             other => (other, None),
         };
+        // Streamed bodies are bounded by inactivity, not total time, so a
+        // steady upload may take longer than the timeout (see `idle`).
+        let streamed = stream.is_some() || matches!(body, Some(RequestBody::File { .. }));
         // A stream cannot be replayed: one attempt only.
         let policy = if stream.is_some() {
             RetryPolicy::none()
@@ -159,10 +163,16 @@ impl BlobClient {
                     // resolve a fresh one.
                     let token = first_token.take();
                     let inner = Arc::clone(&inner);
+                    let progress = Progress::new();
+                    let total = if streamed {
+                        idle::NO_TOTAL_TIMEOUT
+                    } else {
+                        timeout
+                    };
                     let mut request = inner
                         .http
                         .request(method.clone(), url.clone())
-                        .timeout(timeout)
+                        .timeout(total)
                         .headers(headers.clone())
                         .header(REQUEST_ATTEMPT, attempt);
                     let file = match &mut body {
@@ -175,17 +185,22 @@ impl BlobClient {
                     };
                     let mut failed = None;
                     if let Some(chunks) = stream.take() {
-                        let (body, source_failed) = StreamBody::wrap(chunks, None);
+                        let (body, source_failed) =
+                            StreamBody::wrap(chunks, None, progress.clone());
                         request = request.body(body);
                         failed = Some(source_failed);
                     }
-                    async move {
+                    let body_progress = progress.clone();
+                    let attempt = async move {
                         if let Some((path, len)) = file {
                             let file = tokio::fs::File::open(&path)
                                 .await
                                 .map_err(|err| Error::Body(Box::new(err)))?;
-                            let (body, source_failed) =
-                                StreamBody::wrap(read_chunks(file), Some(len));
+                            let (body, source_failed) = StreamBody::wrap(
+                                read_chunks(file),
+                                Some(len),
+                                body_progress.clone(),
+                            );
                             request = request.body(body);
                             failed = Some(source_failed);
                         }
@@ -199,6 +214,8 @@ impl BlobClient {
                             Ok(response) => response,
                             Err(err) => return Err(source_failure(failed, err)),
                         };
+                        body_progress.touch(); // the response arrived, ending any allowance
+
                         let status = response.status();
                         let headers = response.headers().clone();
                         if status.is_success() {
@@ -208,6 +225,13 @@ impl BlobClient {
                             let body = read_error_body(response).await?;
                             Err(Error::from_response(status, &headers, &body))
                         }
+                    };
+                    async move {
+                        if streamed {
+                            idle::watch(timeout, &progress, attempt).await
+                        } else {
+                            attempt.await
+                        }
                     }
                 },
                 Error::retry_decision,
@@ -216,16 +240,21 @@ impl BlobClient {
     }
 }
 
-fn api_url(inner: &Inner, call: &ApiCall) -> Result<Url> {
-    let mut url = Url::parse(&format!("{}{}", inner.api_url, call.path))
-        .map_err(|_| vercel_core::Error::config("invalid Blob API URL"))?;
+/// The configured API URL with the operation's suffix appended to its path
+/// (not its query) and the operation's query pairs after any configured ones.
+fn api_url(inner: &Inner, call: &ApiCall) -> Url {
+    let mut url = inner.api_url.clone();
+    if !call.path.is_empty() {
+        let path = format!("{}{}", url.path().trim_end_matches('/'), call.path);
+        url.set_path(&path);
+    }
     if !call.query.is_empty() {
         let mut pairs = url.query_pairs_mut();
         for (key, value) in &call.query {
             pairs.append_pair(key, value);
         }
     }
-    Ok(url)
+    url
 }
 
 fn base_headers(inner: &Inner, request_id: HeaderValue, call: &ApiCall) -> HeaderMap {

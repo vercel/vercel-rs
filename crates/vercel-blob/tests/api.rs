@@ -1582,3 +1582,250 @@ async fn mock_requests_use_standard_http_framing() {
     assert_eq!(request.body, b"abcde");
     assert_eq!(request.header("transfer-encoding"), Some("chunked"));
 }
+
+/// A client for `server` with a short timeout and fast retries.
+fn client_with_timeout(server: &MockServer, timeout: Duration) -> BlobClient {
+    BlobClient::builder()
+        .token(TOKEN)
+        .http_client(server.pool_builder().build().unwrap())
+        .api_url(server.api_url())
+        .retry(
+            vercel_blob::RetryPolicy::new(3)
+                .with_backoff(Duration::from_millis(1), Duration::from_millis(2)),
+        )
+        .timeout(timeout)
+        .build()
+        .unwrap()
+}
+
+// @lat: [[tests#vercel-blob#Saves accept long destination names]]
+#[tokio::test]
+async fn saves_accept_long_destination_names() {
+    let server = MockServer::start([Reply::body(200, "text/plain", "long")]).await;
+    let dir = tempfile::tempdir().unwrap();
+    // Valid on file systems with a 255-byte name limit; a temporary name
+    // derived from it must still fit.
+    let target = dir.path().join("a".repeat(240));
+    let written = server
+        .client()
+        .get(server.blob_url("public", "a.txt"))
+        .send()
+        .await
+        .unwrap()
+        .save_to(&target)
+        .await
+        .unwrap();
+    assert_eq!(written, 4);
+    assert_eq!(std::fs::read(&target).unwrap(), b"long");
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+}
+
+// @lat: [[tests#vercel-blob#API URLs keep their query]]
+#[tokio::test]
+async fn api_urls_keep_their_query() {
+    let server = MockServer::start([
+        Reply::json(200, put_response("a.txt")),
+        Reply::body(200, "application/json", "{}"),
+        Reply::json(200, json!({"uploadId": "u1", "key": "k1"})),
+    ])
+    .await;
+    let client = BlobClient::builder()
+        .token(TOKEN)
+        .http_client(server.pool_builder().build().unwrap())
+        .api_url(format!("{}/?tenant=t", server.api_url()))
+        .build()
+        .unwrap();
+    client.put("a.txt", "x").send().await.unwrap();
+    client.delete(["a.txt"]).send().await.unwrap();
+    client
+        .create_multipart_upload("a.txt")
+        .send()
+        .await
+        .unwrap();
+    let paths: Vec<_> = server
+        .requests()
+        .iter()
+        .map(|r| (r.path().to_owned(), r.param("tenant")))
+        .collect();
+    let tenant = Some("t".to_owned());
+    assert_eq!(
+        paths,
+        [
+            ("/api/blob".to_owned(), tenant.clone()),
+            ("/api/blob/delete".to_owned(), tenant.clone()),
+            ("/api/blob/mpu".to_owned(), tenant),
+        ]
+    );
+}
+
+// @lat: [[tests#vercel-blob#Not modified saves keep the target]]
+#[tokio::test]
+async fn not_modified_saves_keep_the_target() {
+    let server = MockServer::start([Reply::Respond {
+        status: 304,
+        headers: vec![("etag".into(), "\"v1\"".into())],
+        body: Vec::new(),
+    }])
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let target = dir.path().join("cached.txt");
+    std::fs::write(&target, "cached copy").unwrap();
+    let download = server
+        .client()
+        .get(server.blob_url("public", "a.txt"))
+        .if_none_match("\"v1\"")
+        .send()
+        .await
+        .unwrap();
+    assert!(download.is_not_modified());
+    assert_eq!(download.save_to(&target).await.unwrap(), 0);
+    assert_eq!(std::fs::read(&target).unwrap(), b"cached copy");
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+}
+
+// @lat: [[tests#vercel-blob#Files that change size fail without retries]]
+#[tokio::test]
+async fn files_that_change_size_fail_without_retries() {
+    for grow in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("data.bin");
+        std::fs::write(&path, vec![7u8; 1000]).unwrap();
+        let file = path.clone();
+        // The first attempt fails retryably; the file changes before the retry.
+        let server = MockServer::start([Reply::with(move |_| {
+            let len = if grow { 2000 } else { 10 };
+            std::fs::write(&file, vec![7u8; len]).unwrap();
+            Reply::error(500, "internal_server_error", "try again")
+        })])
+        .await;
+        let err = server
+            .client()
+            .put_file("a.bin", &path)
+            .send()
+            .await
+            .unwrap_err();
+        assert!(matches!(err, Error::Body(_)), "grow={grow}: {err:?}");
+        assert!(err.to_string().contains("changed size"), "{err}");
+    }
+}
+
+// @lat: [[tests#vercel-blob#Timeouts bound inactivity in streamed transfers]]
+#[tokio::test]
+async fn timeouts_bound_inactivity_in_streamed_transfers() {
+    use futures_util::StreamExt as _;
+    // Each pause is well under the timeout (which also covers a TLS
+    // handshake); the whole transfer takes longer than it.
+    let every = Duration::from_millis(350);
+    let timeout = Duration::from_secs(1);
+    let chunks = vec![b"abcd".to_vec(); 4];
+    let server = MockServer::start([
+        Reply::json(200, put_response("a.bin")),
+        Reply::Trickle {
+            chunks: chunks.clone(),
+            every,
+        },
+        Reply::Trickle { chunks, every },
+    ])
+    .await;
+    let client = client_with_timeout(&server, timeout);
+
+    // An upload source that keeps producing, slower than the timeout overall.
+    let slow = futures_util::stream::iter(0..4).then(move |_| async move {
+        tokio::time::sleep(every).await;
+        Ok::<_, std::io::Error>(vec![b'x'; 1024])
+    });
+    client.put_stream("a.bin", slow).send().await.unwrap();
+    assert_eq!(server.request(0).body.len(), 4 * 1024);
+
+    // Downloads that keep producing, read whole and saved to disk.
+    let url = server.blob_url("public", "a.bin");
+    let bytes = client
+        .get(&url)
+        .send()
+        .await
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap();
+    assert_eq!(bytes.len(), 16);
+    let dir = tempfile::tempdir().unwrap();
+    let target = dir.path().join("a.bin");
+    let get = client.get(&url).send().await.unwrap();
+    assert_eq!(get.save_to(&target).await.unwrap(), 16);
+
+    // A stalled source still fails, with a timeout.
+    let stalled = futures_util::stream::iter([Ok::<_, std::io::Error>(vec![b'x'; 8])])
+        .chain(futures_util::stream::pending());
+    let started = std::time::Instant::now();
+    let err = tokio::time::timeout(
+        Duration::from_secs(5),
+        client.put_stream("b.bin", stalled).send(),
+    )
+    .await
+    .expect("stalled upload hung")
+    .unwrap_err();
+    assert!(err.is_timeout(), "{err:?}");
+    assert!(
+        started.elapsed() < Duration::from_secs(3),
+        "{:?}",
+        started.elapsed()
+    );
+}
+
+// @lat: [[tests#vercel-blob#URL schemes are case-insensitive]]
+#[tokio::test]
+async fn url_schemes_are_case_insensitive() {
+    let server = MockServer::start([Reply::body(200, "text/plain", "hi")]).await;
+    let url = server
+        .blob_url("public", "a.txt")
+        .replacen("https", "HTTPS", 1);
+    assert!(BlobRef::from(url.as_str()).as_url().is_some(), "{url}");
+    let bytes = server
+        .client()
+        .get(url)
+        .send()
+        .await
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap();
+    assert_eq!(bytes.as_ref(), b"hi");
+    assert_eq!(server.request(0).path(), "/a.txt");
+}
+
+// @lat: [[tests#vercel-blob#Uploads allow time for storing large bodies]]
+#[tokio::test]
+async fn uploads_allow_time_for_storing_large_bodies() {
+    let timeout = Duration::from_millis(500);
+    // 16 MiB earns 2 s on top of the timeout once sent; the server answers
+    // after 1.5 s, longer than the timeout alone.
+    let server = MockServer::start([
+        Reply::After(
+            Duration::from_millis(1500),
+            Box::new(Reply::json(200, put_response("big.bin"))),
+        ),
+        Reply::Stall,
+    ])
+    .await;
+    let client = client_with_timeout(&server, timeout);
+    let big = futures_util::stream::iter([Ok::<_, std::io::Error>(vec![0u8; 16 << 20])]);
+    client.put_stream("big.bin", big).send().await.unwrap();
+
+    // A small body earns almost nothing: a server that never answers still
+    // times out after about the timeout.
+    let small = futures_util::stream::iter([Ok::<_, std::io::Error>(b"hi".to_vec())]);
+    let started = std::time::Instant::now();
+    let err = tokio::time::timeout(
+        Duration::from_secs(5),
+        client.put_stream("a.txt", small).send(),
+    )
+    .await
+    .expect("stalled server hung the upload")
+    .unwrap_err();
+    assert!(err.is_timeout(), "{err:?}");
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "{:?}",
+        started.elapsed()
+    );
+}

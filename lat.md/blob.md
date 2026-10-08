@@ -23,10 +23,21 @@ Options left unset on [[crates/vercel-blob/src/client.rs#BlobClientBuilder]] fal
 | token | `token`, `token_provider` | `BLOB_READ_WRITE_TOKEN`, `VERCEL_BLOB_READ_WRITE_TOKEN` | error |
 | API URL | `api_url` | `VERCEL_BLOB_API_URL`, `NEXT_PUBLIC_VERCEL_BLOB_API_URL` | `https://vercel.com/api/blob` |
 | retries | `retry` | `VERCEL_BLOB_RETRIES` | 10 |
-| timeout | `timeout` (and per operation) | — | 30 s per request |
+| timeout | `timeout` (and per operation) | — | 30 s per request (inactivity for streamed transfers) |
 | API version | — | `VERCEL_BLOB_API_VERSION_OVERRIDE` (or `NEXT_PUBLIC_`) | `12` |
 
 Empty values count as unset, except `VERCEL_BLOB_PROXY_THROUGH_ALTERNATIVE_API`, which is forwarded whenever present. The 30 s timeout is applied per request, so it also governs injected pools ([[api-design#Connection Pools And Timeouts]]).
+
+The API URL is parsed once: a trailing `/` is dropped from its path, operation suffixes (`/delete`, `/mpu`) extend the path, and a configured query (e.g. a proxy's `?tenant=`) is kept on every request.
+
+### Timeouts
+
+API calls, in-memory puts and multipart parts are bounded in total. Streamed transfers are bounded by inactivity, so a steady upload or download can take longer than the timeout.
+
+- Single-request `put_file`/`put_stream`: [[crates/vercel-blob/src/idle.rs#watch]] fails with `Error::Timeout` once no body chunk has been handed to the connection, and no response has arrived, for the timeout (retryable for files, like reqwest timeouts).
+- The service stores a body before answering, silently and in time proportional to its size (measured live: ~1.1 s after 24 MiB, 3.3 s after 96 MiB, 6 s after 192 MiB). So once the whole body is sent, the wait for the response may take the timeout plus 1 s per 8 MiB sent (a 4x margin); a small body against a server that never answers still fails after about the timeout.
+- Downloads: the wait for the response headers, then each wait for the next body chunk (`BodyStream`, `bytes`, `chunk`, `save_to`), is bounded. The timer runs only while waiting on the network, so a slow consumer never trips it. Measured live, headers arrive within 0.3 s regardless of size and chunk gaps stay under 0.2 s, even for a 192 MiB cold download taking 37 s.
+- Each request has its own timeout: a get by pathname whose token lacks a store id bounds its `head` lookup and its download separately.
 
 ## API Endpoint
 
@@ -107,7 +118,7 @@ Multipart is always opt-in, as in `@vercel/blob`; vercel-py's `upload_file` swit
 | Source | Default request | Retries |
 |---|---|---|
 | `put(bytes)` | one `PUT` | yes, resent from memory |
-| `put_file(path)` | one `PUT` streamed from disk, exact `Content-Length` | yes, each attempt reopens the file |
+| `put_file(path)` | one `PUT` streamed from disk, exact `Content-Length` | yes, each attempt reopens the file; a file that changed size is `Error::Body`, not retried |
 | `put_stream(stream)` | one chunked `PUT` (no length) | no: a stream cannot be replayed |
 | any, `.multipart(true)` | create, parts, complete | per part, from its buffered bytes |
 
@@ -116,7 +127,7 @@ Multipart is always opt-in, as in `@vercel/blob`; vercel-py's `upload_file` swit
 - A failure reading the source is `Error::Body` and is not retried; for multipart it abandons the upload. In a single request reqwest would wrap the body error into a retryable transport error, so `StreamBody` hands the original error to the request through a oneshot and reqwest sees only a marker.
 - File chunks come from `tokio-util::io::ReaderStream` with a 1 MiB read capacity, avoiding a separate scratch-to-chunk copy; reader failures still map to non-retryable `Error::Body`.
 - Memory: chunks larger than a part are cut into parts without copying; only bytes topping up a partly filled part are copied. A zero-copy part keeps its source chunk's allocation alive until uploaded, so the bound is the in-flight parts plus the caller's current chunk.
-- `GetBlob::save_to(path)` streams to an exclusively owned `tempfile` beside the target (`<name>.<random>.part`), syncs the file and atomically persists it over the target. Concurrent saves never share a file: the last complete one wins. `TempPath` cleans only the owned file on failure or cancellation, leaving an existing target intact.
+- `GetBlob::save_to(path)` streams to an exclusively owned `tempfile` beside the target (`<name>.<random>.part`, with `<name>` cut to its first 100 bytes so the temporary name fits a 255-byte limit wherever the target does), syncs the file and atomically persists it over the target. A `304` (from `if_none_match`) has no body: the target is left untouched and `0` returned. Concurrent saves never share a file: the last complete one wins. `TempPath` cleans only the owned file on failure or cancellation, leaving an existing target intact.
 - Creation and persistence are synchronous so neither can outlive a cancelled future; writes and syncing remain asynchronous. The file closes before its cleanup guard drops, including on Windows. On Unix, partial downloads and new destinations are owner-only (`0600`, further restricted by umask). After writing finishes, an existing regular destination's read/write/execute permission bits are copied through the temporary file's open handle before syncing and replacement; symlinks are replaced without following them. Blocking in-memory test doubles share these rules without requiring a runtime. File system failures are `Error::Io`.
 
 ## Errors
@@ -138,7 +149,7 @@ VERCEL_BLOB_LIVE_PUBLIC_TOKEN=... VERCEL_BLOB_LIVE_PRIVATE_TOKEN=... \
   cargo test -p vercel-blob --test live -- --ignored --test-threads 1
 ```
 
-Every example is also run against real stores before it changes; `sync` mirrors a directory (concurrent uploads, prune, byte-for-byte verification) and `list` checks that a run left nothing behind.
+Every example is also run against real stores before it changes; `sync` mirrors a directory (concurrent uploads, prune, byte-for-byte verification) and `list` checks that a run left nothing behind. `sync` is private-only: verification needs uncached reads, and the CDN ignores `use_cache(false)` for public blobs, so a public read right after an overwrite may return the old bytes.
 
 ## Implementation Status
 

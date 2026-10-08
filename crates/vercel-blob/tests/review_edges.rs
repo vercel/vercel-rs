@@ -169,7 +169,6 @@ async fn sync_replaces_edits_that_preserve_file_size() {
         std::process::Command::new(&executable)
             .arg(&dir)
             .arg(prefix.trim_end_matches('/'))
-            .arg("--private")
             .env("BLOB_READ_WRITE_TOKEN", token().expose())
             .output()
             .unwrap()

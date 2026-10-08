@@ -78,6 +78,12 @@ pub enum Reply {
         pause: Duration,
         rest: Vec<u8>,
     },
+    /// Send `chunks` one at a time with a pause before each: a download that
+    /// keeps making progress but takes longer than any single pause.
+    Trickle {
+        chunks: Vec<Vec<u8>>,
+        every: Duration,
+    },
     /// Send the status, `content-length: total` and the first `body` bytes,
     /// then stall: a download that stops mid-body.
     Partial {
@@ -87,6 +93,9 @@ pub enum Reply {
     },
     /// Reply computed from the request.
     With(Handler),
+    /// Answer with the inner reply after a pause, once the request is read:
+    /// a server that takes a while to process an upload.
+    After(Duration, Box<Reply>),
 }
 
 impl std::fmt::Debug for Reply {
@@ -96,8 +105,10 @@ impl std::fmt::Debug for Reply {
             Self::Drop => f.write_str("Drop"),
             Self::Stall => f.write_str("Stall"),
             Self::Delayed { .. } => f.write_str("Delayed"),
+            Self::Trickle { .. } => f.write_str("Trickle"),
             Self::Partial { status, .. } => write!(f, "Partial({status})"),
             Self::With(_) => f.write_str("With(..)"),
+            Self::After(pause, reply) => write!(f, "After({pause:?}, {reply:?})"),
         }
     }
 }
@@ -337,6 +348,10 @@ impl MockServer {
                 let reply = handle.replies.lock().unwrap().pop_front();
                 let reply = match reply {
                     Some(Reply::With(handler)) => Some(handler(&recorded)),
+                    Some(Reply::After(pause, reply)) => {
+                        tokio::time::sleep(pause).await;
+                        Some(*reply)
+                    }
                     other => other,
                 };
                 handle.requests.lock().unwrap().push(recorded);
@@ -346,7 +361,7 @@ impl MockServer {
                         headers,
                         body,
                     }) => Ok(response(status, headers, body)),
-                    Some(Reply::With(_)) => {
+                    Some(Reply::With(_) | Reply::After(..)) => {
                         Ok(response(500, Vec::new(), b"nested handler".to_vec()))
                     }
                     None => Ok(response(599, Vec::new(), b"no reply queued".to_vec())),
@@ -429,6 +444,20 @@ async fn write_fault(socket: &mut (impl AsyncRead + AsyncWrite + Unpin), reply: 
             let _ = socket.write_all(&rest).await;
             let _ = socket.shutdown().await;
         }
+        Reply::Trickle { chunks, every } => {
+            let total: usize = chunks.iter().map(Vec::len).sum();
+            let head = format!(
+                "HTTP/1.1 200 X\r\ncontent-type: application/octet-stream\r\ncontent-length: {total}\r\nconnection: close\r\n\r\n"
+            );
+            let _ = socket.write_all(head.as_bytes()).await;
+            let _ = socket.flush().await;
+            for chunk in chunks {
+                tokio::time::sleep(every).await;
+                let _ = socket.write_all(&chunk).await;
+                let _ = socket.flush().await;
+            }
+            let _ = socket.shutdown().await;
+        }
         Reply::Partial {
             status,
             total,
@@ -443,7 +472,9 @@ async fn write_fault(socket: &mut (impl AsyncRead + AsyncWrite + Unpin), reply: 
             let mut sink = [0u8; 1024];
             while socket.read(&mut sink).await.is_ok_and(|n| n > 0) {}
         }
-        Reply::Respond { .. } | Reply::With(_) => unreachable!("normal replies go through hyper"),
+        Reply::Respond { .. } | Reply::With(_) | Reply::After(..) => {
+            unreachable!("normal replies go through hyper")
+        }
     }
 }
 

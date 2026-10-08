@@ -113,6 +113,7 @@ mod body;
 mod client;
 mod download;
 mod error;
+mod idle;
 mod multipart;
 pub mod ops;
 mod pages;

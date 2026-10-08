@@ -92,8 +92,13 @@ pub(crate) fn raw_url_has_dot_segment(raw: &str) -> bool {
 }
 
 /// `true` if `value` is an absolute HTTP(S) URL rather than a pathname.
+/// Schemes are case-insensitive (RFC 3986), so `HTTPS://` counts.
 pub(crate) fn is_url(value: &str) -> bool {
-    value.starts_with("https://") || value.starts_with("http://")
+    ["https://", "http://"].iter().any(|scheme| {
+        value
+            .get(..scheme.len())
+            .is_some_and(|start| start.eq_ignore_ascii_case(scheme))
+    })
 }
 
 /// `true` if `url` points at a Vercel Blob store (`*.blob.vercel-storage.com`).

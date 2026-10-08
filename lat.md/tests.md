@@ -214,6 +214,42 @@ The hyper-backed mock decodes chunk extensions and trailers into the exact reque
 
 Two `save_to` calls to one target, interleaved so one renames while the other is still writing, each produce a complete file: the target ends as the last finished download, with no temporary files left.
 
+### Saves accept long destination names
+
+`save_to` a 240-byte file name succeeds and leaves only the target: the temporary name derived from it still fits a 255-byte name limit.
+
+### API URLs keep their query
+
+With an API URL like `.../api/blob/?tenant=t`, put, delete and multipart create go to `/api/blob`, `/api/blob/delete` and `/api/blob/mpu`, each keeping `tenant=t`.
+
+### Not modified saves keep the target
+
+`save_to` on a `304` answer to `if_none_match` returns `0` and leaves the existing file's bytes as they were, with no temporary file.
+
+### Files that change size fail without retries
+
+A `put_file` whose file grows or shrinks between attempts fails with `Error::Body` naming the size change, instead of sending other bytes under the declared length or retrying until the budget runs out.
+
+### Timeouts bound inactivity in streamed transfers
+
+A stream upload and downloads (`bytes`, `save_to`) that pause less than the timeout but take longer than it in total succeed; a stalled stream still fails promptly with a timeout.
+
+### Uploads allow time for storing large bodies
+
+Once a 16 MiB stream body is sent, the wait for the response may exceed the timeout by the size allowance (the service stores bodies before answering); a small body against a server that never answers still times out promptly.
+
+### URL schemes are case-insensitive
+
+`HTTPS://…` is a URL, not a pathname: `get` fetches the blob it names.
+
+### Blocking reads stay failed after an error
+
+After a blocking download's read fails mid-body, a later `read` and `chunk` fail too, rather than returning `Ok(0)` as if the blob had ended.
+
+### Blocking not modified saves keep the target
+
+The blocking `save_to` on a `304` returns `0` and leaves the existing file untouched.
+
 ### Credentials never travel over plain HTTP
 
 A private download from an `http://` blob URL, whether given by the caller (access inferred or explicit) or resolved by `head`, fails before any request carries the token.

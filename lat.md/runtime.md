@@ -8,7 +8,7 @@ We support exactly one async runtime, tokio, and do not abstract over runtimes.
 
 Rationale: reqwest/hyper/hyper-util are tokio-based, so another runtime would need our own HTTP, timer, fs and spawn abstractions — more code, slower builds, little demand. async-std is discontinued, smol's ecosystem is small, and axum, actix, Lambda and Vercel's Rust runtime all use tokio. google-cloud-rust is tokio-only as well.
 
-Only the tokio features actually used are enabled: `time` for backoff, `fs` and `io-util` for file uploads and `save_to`, `sync` for the oneshot carrying upload-source errors, `rt` for the blocking facade.
+Only the tokio features actually used are enabled: `time` for backoff and inactivity timeouts (already built by reqwest), `fs` and `io-util` for file uploads and `save_to`, `sync` for the oneshot carrying upload-source errors, `rt` for the blocking facade.
 
 ## Runtime Compatibility Rules
 
@@ -28,7 +28,7 @@ Each blocking client starts one background thread running a `current_thread` run
 - Works from plain threads, `spawn_blocking` and even inside async code (the caller waits, but the work runs on the client's thread, so nothing deadlocks). It never panics, including when the last clone is dropped inside a runtime.
 - An earlier design ran `block_on` on the caller's thread and returned an error inside async contexts. Dropped: tokio has no public, panic-free way to tell an async worker from a `spawn_blocking` thread (`Handle::try_current` and `task::try_id` cannot), so it rejected `spawn_blocking`, the recommended escape hatch.
 - The client builds its own pool (optionally from a caller's `reqwest::ClientBuilder`), never an injected `Client`, because pooled connections are driven by the runtime that opened them.
-- Downloads implement `std::io::Read` (a zero-length read returns at once, without network I/O); `list().pages()` is an `Iterator`.
+- Downloads implement `std::io::Read` (a zero-length read returns at once, without network I/O); after a failed read, later reads and `chunk()` fail too instead of reporting a truncated end. `bytes()` fills one buffer (reserved from `Content-Length`, capped at 64 MiB). `list().pages()` is an `Iterator`.
 - `put_reader` takes any `io::Read`; each read runs on the client runtime's blocking pool, the reader moved into the task and back, so a sync reader never blocks the runtime thread. Values cross to the runtime thread by move, so all futures are `Send + 'static`.
 
 ## Axum Compatibility

@@ -1,0 +1,98 @@
+//! Inactivity timeouts for streamed transfers.
+//!
+//! A total timeout would fail any upload or download that takes longer than
+//! it, however steadily it progresses. Streamed transfers are instead bounded
+//! by inactivity: the timeout restarts whenever bytes move.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+
+use tokio::time::Instant;
+
+use crate::{Error, Result};
+
+/// reqwest's total timeout can only be replaced, not removed (a pool may set
+/// one); streamed transfers replace it with this and bound inactivity instead.
+pub(crate) const NO_TOTAL_TIMEOUT: Duration = Duration::from_secs(365 * 24 * 60 * 60);
+
+/// How fast the service is assumed to store an upload, at worst, before it
+/// answers. It stores the whole body first, silently: measured at about
+/// 31 ms per MiB (6 s for 192 MiB), so 1 s per 8 MiB leaves a 4x margin.
+const STORE_BYTES_PER_SEC: u64 = 8 * 1024 * 1024;
+
+/// When a transfer last made progress, and how much longer than the timeout
+/// the wait after it may take. Shared by the body that moves the bytes and the
+/// watchdog that waits on them, through atomics (no lock).
+#[derive(Clone, Debug)]
+pub(crate) struct Progress {
+    start: Instant,
+    state: Arc<State>,
+}
+
+#[derive(Debug, Default)]
+struct State {
+    /// Milliseconds after `start`.
+    last: AtomicU64,
+    /// Milliseconds added to the timeout.
+    allowance: AtomicU64,
+}
+
+impl Progress {
+    pub(crate) fn new() -> Self {
+        Self {
+            start: Instant::now(),
+            state: Arc::default(),
+        }
+    }
+
+    /// Records progress now.
+    pub(crate) fn touch(&self) {
+        let elapsed = u64::try_from(self.start.elapsed().as_millis()).unwrap_or(u64::MAX);
+        self.state.last.store(elapsed, Ordering::Relaxed);
+    }
+
+    /// Records that the whole `len`-byte body was sent: the service now stores
+    /// it before answering, which takes time proportional to its size.
+    pub(crate) fn sent(&self, len: u64) {
+        let allowance = len.saturating_mul(1000) / STORE_BYTES_PER_SEC;
+        self.state.allowance.store(allowance, Ordering::Relaxed);
+        self.touch();
+    }
+
+    fn deadline(&self, idle: Duration) -> Instant {
+        let last = self.state.last.load(Ordering::Relaxed);
+        let allowance = self.state.allowance.load(Ordering::Relaxed);
+        self.start + Duration::from_millis(last.saturating_add(allowance)) + idle
+    }
+}
+
+/// Runs `fut`, failing with [`Error::Timeout`] once `idle` passes without
+/// `progress` being touched.
+pub(crate) async fn watch<T>(
+    idle: Duration,
+    progress: &Progress,
+    fut: impl Future<Output = Result<T>>,
+) -> Result<T> {
+    let mut fut = std::pin::pin!(fut);
+    loop {
+        let deadline = progress.deadline(idle);
+        if let Ok(result) = tokio::time::timeout_at(deadline, &mut fut).await {
+            return result;
+        }
+        // Progress since the deadline was computed moves it on.
+        if progress.deadline(idle) <= Instant::now() {
+            return Err(Error::Timeout(idle));
+        }
+    }
+}
+
+/// Runs `fut`, failing with [`Error::Timeout`] after `timeout`.
+pub(crate) async fn within<T>(
+    timeout: Duration,
+    fut: impl Future<Output = Result<T>>,
+) -> Result<T> {
+    tokio::time::timeout(timeout, fut)
+        .await
+        .unwrap_or(Err(Error::Timeout(timeout)))
+}

@@ -295,3 +295,59 @@ fn blocking_saves_preserve_destination_permissions() {
         }
     }
 }
+
+// @lat: [[tests#vercel-blob#Blocking reads stay failed after an error]]
+#[test]
+fn blocking_reads_stay_failed_after_an_error() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let server = rt.block_on(MockServer::start([Reply::Partial {
+        status: 200,
+        total: 100,
+        body: b"0123456789".to_vec(),
+    }]));
+    let client = blocking::BlobClient::builder()
+        .token(TOKEN)
+        .api_url(server.api_url())
+        .http_client_builder(server.pool_builder())
+        .timeout(std::time::Duration::from_secs(2))
+        .build()
+        .unwrap();
+    let mut download = client
+        .get(server.blob_url("public", "a.bin"))
+        .send()
+        .unwrap();
+    let mut out = Vec::new();
+    assert!(
+        download.read_to_end(&mut out).is_err(),
+        "the stalled body must fail"
+    );
+    // A later read must not look like a clean end of the blob.
+    let mut buf = [0u8; 16];
+    assert!(
+        download.read(&mut buf).is_err(),
+        "read after failure returned Ok"
+    );
+    assert!(download.chunk().is_err(), "chunk after failure returned Ok");
+}
+
+// @lat: [[tests#vercel-blob#Blocking not modified saves keep the target]]
+#[test]
+fn blocking_not_modified_saves_keep_the_target() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let server = rt.block_on(MockServer::start([Reply::Respond {
+        status: 304,
+        headers: Vec::new(),
+        body: Vec::new(),
+    }]));
+    let dir = tempfile::tempdir().unwrap();
+    let target = dir.path().join("cached.txt");
+    std::fs::write(&target, "cached copy").unwrap();
+    let download = server
+        .blocking_client()
+        .get(server.blob_url("public", "a.txt"))
+        .if_none_match("\"v1\"")
+        .send()
+        .unwrap();
+    assert_eq!(download.save_to(&target).unwrap(), 0);
+    assert_eq!(std::fs::read(&target).unwrap(), b"cached copy");
+}

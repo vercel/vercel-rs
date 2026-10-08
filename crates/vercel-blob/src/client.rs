@@ -50,7 +50,9 @@ pub struct BlobClient {
 pub(crate) struct Inner {
     pub(crate) http: reqwest::Client,
     pub(crate) token: Arc<dyn TokenProvider>,
-    pub(crate) api_url: String,
+    /// Operation suffixes (`/delete`, `/mpu`) extend its path; its query is
+    /// kept on every request.
+    pub(crate) api_url: reqwest::Url,
     pub(crate) api_version: HeaderValue,
     pub(crate) user_agent: HeaderValue,
     pub(crate) retry: RetryPolicy,
@@ -63,7 +65,7 @@ impl fmt::Debug for BlobClient {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let inner = &self.inner;
         f.debug_struct("BlobClient")
-            .field("api_url", &inner.api_url)
+            .field("api_url", &inner.api_url.as_str())
             .field("retry", &inner.retry)
             .field("timeout", &inner.timeout)
             .finish_non_exhaustive()
@@ -357,9 +359,11 @@ impl BlobClientBuilder {
             .api_url
             .or(env.api_url)
             .unwrap_or_else(|| BlobClient::DEFAULT_API_URL.to_owned());
-        let api_url = api_url.trim_end_matches('/').to_owned();
-        reqwest::Url::parse(&api_url)
+        let mut api_url = reqwest::Url::parse(&api_url)
             .map_err(|_| vercel_core::Error::config(format!("invalid Blob API URL: {api_url}")))?;
+        let path = api_url.path().trim_end_matches('/').to_owned();
+        api_url.set_path(&path);
+        api_url.set_fragment(None);
         let api_version = header_value(
             env.api_version
                 .as_deref()

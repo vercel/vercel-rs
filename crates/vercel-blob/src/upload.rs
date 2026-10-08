@@ -17,6 +17,7 @@ use tokio::io::AsyncRead;
 use tokio_util::io::ReaderStream;
 use vercel_core::token::BoxFuture;
 
+use crate::idle::Progress;
 use crate::multipart::{CONCURRENCY, MAX_PARTS, PART_SIZE};
 use crate::ops::{CreateMultipartUploadRequest, PutOptions, put_single};
 use crate::{BlobClient, Body, Error, PutBlob, Result};
@@ -101,9 +102,15 @@ pub(crate) async fn drive_bounded<T, R>(
 /// source failure into a retryable `Error::Http`. So the original error goes
 /// through a oneshot to the request (an atomic hand-off, no lock) and reqwest
 /// only sees [`SourceFailed`]; see [`source_failure`].
+///
+/// Each chunk handed to the connection counts as [`Progress`]. A body of known
+/// length fails if its source yields more or fewer bytes (a file that changed
+/// size), rather than sending other content under the declared length.
 pub(crate) struct StreamBody {
     inner: sync_wrapper::SyncWrapper<Inner>,
     len: Option<u64>,
+    sent: u64,
+    progress: Progress,
 }
 
 struct Inner {
@@ -122,6 +129,7 @@ impl StreamBody {
     pub(crate) fn wrap(
         chunks: Source,
         len: Option<u64>,
+        progress: Progress,
     ) -> (reqwest::Body, tokio::sync::oneshot::Receiver<Error>) {
         let (failure, failed) = tokio::sync::oneshot::channel();
         let body = Self {
@@ -130,9 +138,30 @@ impl StreamBody {
                 failure: Some(failure),
             }),
             len,
+            sent: 0,
+            progress,
         };
         (reqwest::Body::wrap(body), failed)
     }
+}
+
+impl Inner {
+    /// Hands `err` to the request and tells reqwest the body failed.
+    fn fail(
+        &mut self,
+        err: Error,
+    ) -> Poll<Option<std::result::Result<http_body::Frame<Bytes>, SourceFailed>>> {
+        if let Some(failure) = self.failure.take() {
+            let _ = failure.send(err);
+        }
+        Poll::Ready(Some(Err(SourceFailed)))
+    }
+}
+
+fn changed_size(len: u64) -> Error {
+    Error::Body(Box::new(std::io::Error::other(format!(
+        "the file changed size during the upload (expected {len} bytes)"
+    ))))
 }
 
 /// The error for a failed send: the source's own error if the body failed,
@@ -155,16 +184,27 @@ impl http_body::Body for StreamBody {
         self: Pin<&mut Self>,
         cx: &mut Context<'_>,
     ) -> Poll<Option<std::result::Result<http_body::Frame<Bytes>, SourceFailed>>> {
-        let inner = self.get_mut().inner.get_mut();
+        let this = self.get_mut();
+        let inner = this.inner.get_mut();
         match inner.chunks.as_mut().poll_next(cx) {
-            Poll::Ready(Some(Ok(chunk))) => Poll::Ready(Some(Ok(http_body::Frame::data(chunk)))),
-            Poll::Ready(Some(Err(err))) => {
-                if let Some(failure) = inner.failure.take() {
-                    let _ = failure.send(err);
+            Poll::Ready(Some(Ok(chunk))) => {
+                this.sent += chunk.len() as u64;
+                if let Some(len) = this.len
+                    && this.sent > len
+                {
+                    return inner.fail(changed_size(len));
                 }
-                Poll::Ready(Some(Err(SourceFailed)))
+                this.progress.touch();
+                Poll::Ready(Some(Ok(http_body::Frame::data(chunk))))
             }
-            Poll::Ready(None) => Poll::Ready(None),
+            Poll::Ready(Some(Err(err))) => inner.fail(err),
+            Poll::Ready(None) => match this.len {
+                Some(len) if this.sent != len => inner.fail(changed_size(len)),
+                _ => {
+                    this.progress.sent(this.sent);
+                    Poll::Ready(None)
+                }
+            },
             Poll::Pending => Poll::Pending,
         }
     }

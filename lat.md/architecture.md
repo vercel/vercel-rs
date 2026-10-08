@@ -61,12 +61,12 @@ Modules:
 - `upload`: the shared multipart engine (source-driven bounded driver, part regrouping, file and stream sources) and `StreamBody`, the lock-free streaming request body.
 - `blocking/` (feature `blocking`): the synchronous mirror on a per-client runtime thread ([[runtime#Blocking API]]).
 - `error`: [[crates/vercel-blob/src/error.rs#Error]], one variant per Blob error code ([[blob#Errors]]).
-- `types`, `body`, `pathname` (validation, blob URLs), `timefmt` (`time` and `httpdate` parsing behind `SystemTime`).
+- `types`, `body`, `pathname` (validation, blob URLs; `http(s)://` recognised case-insensitively), `timefmt` (`time` and `httpdate` parsing behind `SystemTime`), `idle` (inactivity timeouts for streamed transfers).
 - Wire-level tests use hyper for HTTP request framing and ordinary responses over plain HTTP or the existing throwaway-CA TLS listener; only deliberate dropped, stalled and partial responses use raw sockets.
 
 Examples, one per feature area so each stays short: `quickstart`, `upload_options`, `list`, `private`, `files`, `multipart`, `configure`, `blocking` (needs the `blocking` feature) and `sync`, a complete concurrent program. The crate docs index them.
 
-- Each runs against a real store with `BLOB_READ_WRITE_TOKEN` under `examples/<name>/` and deletes what it creates. Examples that read back use a fresh pathname per run (`add_random_suffix`): the CDN can serve stale misses for a deleted and re-created pathname. Local temporary files are created exclusively (`create_new`) under per-run names.
+- Each runs against a real store with `BLOB_READ_WRITE_TOKEN` under `examples/<name>/` and deletes what it creates, remote and local. Examples that read back use a fresh pathname per run (`add_random_suffix`): the CDN can serve stale misses for a deleted and re-created pathname. Local temporary files are created exclusively (`create_new`) under per-run names.
 - They follow library lint rules (no `unwrap`), propagating errors with `?` from `main`, and use only existing dev-dependencies.
 - An axum example stays planned: axum would be built by every `cargo test` ([[build-speed#Crate Splitting]]).
 
