@@ -4,6 +4,9 @@ on:
   push:
     branches: [main]
   pull_request:
+    types: [opened, synchronize, reopened, edited, ready_for_review]
+  pull_request_review:
+    types: [submitted, dismissed]
   workflow_dispatch:
 
 permissions:
@@ -21,6 +24,38 @@ env:
 # token, and the `zizmor` job audits this file on every change.
 
 jobs:
+  release-tests:
+    name: release controller tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Test release rules and orchestration (no credentials or network)
+        run: python3 -m unittest discover -s scripts/tests -v
+
+  release-policy:
+    name: release policy
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install pinned toolchain
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Install API compatibility checker
+        if: github.event_name == 'pull_request' || github.event_name == 'pull_request_review'
+        run: cargo install --locked cargo-semver-checks --version 0.51.0
+      - name: Validate PR title, migration notes and API compatibility
+        if: github.event_name == 'pull_request' || github.event_name == 'pull_request_review'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: python3 scripts/release.py check-pr --pr "$PR_NUMBER" --semver
+
   lint:
     name: fmt / clippy / docs
     runs-on: ubuntu-latest

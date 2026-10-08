@@ -21,6 +21,7 @@ Every change follows the same loop, so the knowledge graph and the code never dr
 2. When touching existing code, review it against [[api-design]] and [[standards]] and fix violations you find, not just the change at hand.
 3. Update `lat.md/` for any change in behaviour, design or tests, and record intentional interface differences in [[api-design#Deviation Log]].
 4. Run [[dev-process#Commands]] before handing work back.
+5. Use a Conventional Commit PR title; breaking changes require `!` and a migration note ([[standards#Commits And Branches]]). Follow [[releases]] for release review, explicit breaking-change acknowledgment and stable promotion; production publishing requires the setup in [[releases#Repository Setup]].
 
 ## Commands
 

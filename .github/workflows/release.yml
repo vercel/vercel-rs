@@ -1,0 +1,118 @@
+name: Prepare release
+
+# Privileged events only reconcile GitHub metadata using trusted main. No PR head
+# is executed and no workflow_run artifacts are consumed (lat.md/releases.md).
+on: # zizmor: ignore[dangerous-triggers]
+  push:
+    branches: [main]
+  pull_request_target:
+    types: [closed, reopened]
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+  schedule:
+    - cron: '23 */6 * * *'
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: Prepare a candidate or resume approved publication
+        type: choice
+        options: [prepare, publish]
+        default: prepare
+      channel:
+        description: Auto uses the default channel; stable requests promotion
+        type: choice
+        options: [auto, stable]
+        default: auto
+      target_version:
+        description: Stable target (required with channel=stable), e.g. 0.1.0
+        type: string
+      supersedes:
+        description: Pending version replaced by a reviewed recovery PR (optional)
+        type: string
+
+permissions:
+  contents: read
+
+# One writer for PR preparation, cancellation, durable state and publication.
+# Never interrupt a running upload. Scheduled reconciliation recovers coalesced events.
+concurrency:
+  group: crate-releases
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Reconcile releases
+    # PR-target events only inspect metadata. Never checkout or execute PR heads.
+    if: >-
+      (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main') &&
+      (github.event_name != 'pull_request_target' ||
+       (github.event.pull_request.base.ref == 'main' &&
+        startsWith(github.event.pull_request.head.ref, 'automation/release-'))) &&
+      (github.event_name != 'workflow_run' ||
+       (github.event.workflow_run.head_branch == 'main' &&
+        github.event.workflow_run.conclusion == 'success'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    # PR approval is the normal gate; environment reviewers are optional.
+    environment: crates-io
+    # The built-in token stays read-only. The dedicated bot token below supplies
+    # the explicitly configured API write permissions; it is never persisted.
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install pinned toolchain
+        run: rustup toolchain install
+      - name: Reconcile or publish
+        env:
+          # A bot PAT/App installation token is required: GITHUB_TOKEN-created PRs
+          # do not trigger CI. Do not silently fall back to GITHUB_TOKEN.
+          GH_TOKEN: ${{ secrets.RELEASE_BOT_TOKEN }}
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+          RELEASE_ENABLED: ${{ vars.RELEASE_ENABLED }}
+          EVENT_NAME: ${{ github.event_name }}
+          OPERATION: ${{ inputs.operation }}
+          CHANNEL: ${{ inputs.channel }}
+          TARGET_VERSION: ${{ inputs.target_version }}
+          SUPERSEDES: ${{ inputs.supersedes }}
+        run: |
+          if [ "$RELEASE_ENABLED" != "true" ]; then
+            echo 'Release automation disabled. See CONTRIBUTING.md#repository-setup.' >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          if [ -z "$GH_TOKEN" ]; then
+            echo 'Configure RELEASE_BOT_TOKEN; refusing to create PRs that cannot trigger CI.' >&2
+            exit 1
+          fi
+          args=(prepare)
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            if [ "$OPERATION" = "publish" ]; then
+              if [ "$CHANNEL" != "auto" ] || [ -n "$TARGET_VERSION" ] || [ -n "$SUPERSEDES" ]; then
+                echo 'Publication resumes approved state; do not supply promotion/recovery inputs.' >&2
+                exit 1
+              fi
+              args=(publish --manual)
+            else
+              args+=(--manual)
+              if [ "$CHANNEL" = "stable" ]; then
+                if [ -z "$TARGET_VERSION" ]; then
+                  echo 'Stable promotion requires target_version.' >&2
+                  exit 1
+                fi
+                args+=(--target "$TARGET_VERSION")
+              elif [ -n "$TARGET_VERSION" ]; then
+                echo 'target_version requires channel=stable.' >&2
+                exit 1
+              fi
+              if [ -n "$SUPERSEDES" ]; then
+                args+=(--supersedes "$SUPERSEDES")
+              fi
+            fi
+          fi
+          python3 scripts/release.py "${args[@]}"
+          if [ "$EVENT_NAME" != "workflow_dispatch" ]; then
+            python3 scripts/release.py publish
+          fi

@@ -78,6 +78,8 @@ Still planned: see [[blob#Implementation Status]].
 
 The `vercel` crate re-exports service crates behind cargo features (`blob` today), so users can depend on one crate and pick services.
 
+It currently has `publish = false`: initial [[releases]] ship only vercel-core and vercel-blob. The facade remains available inside the workspace until its publication is explicitly enabled.
+
 It contains no logic of its own: `vercel::blob` is `vercel_blob` and `vercel::core` is `vercel_core`. `blob-blocking` enables the blocking API; TLS, compression and protocol features are forwarded to vercel-core.
 
 ## Interface Shape
