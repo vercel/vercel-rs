@@ -1998,7 +1998,7 @@ dependencies = [
 
 [[package]]
 name = "vercel"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "vercel-blob",
  "vercel-core",
@@ -2006,7 +2006,7 @@ dependencies = [
 
 [[package]]
 name = "vercel-blob"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "bytes",
  "fastrand",
@@ -2037,7 +2037,7 @@ dependencies = [
 
 [[package]]
 name = "vercel-core"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "backon",
  "bytes",

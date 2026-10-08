@@ -1,0 +1,41 @@
+[workspace]
+# Only merged release PRs authorize publication; ordinary main commits do not.
+release_always = false
+# Cargo's prerelease suffix determines the GitHub release designation.
+git_release_type = "auto"
+# Cargo treats compatible additions to 0.x as patch-compatible.
+features_always_increment_minor = false
+pr_name = "chore: release"
+pr_body = """
+## Release
+{% for release in releases %}
+- `{{ release.package }}`: {{ release.next_version }}{% if release.semver_check %} ({{ release.semver_check }}){% endif %}
+{% if release.breaking_changes %}
+### API breaking changes
+{{ release.breaking_changes }}
+{% endif %}
+{% if release.changelog %}
+{{ release.changelog }}
+{% endif %}
+{% endfor %}
+## Maintainer review
+- [ ] I reviewed the compatibility report and migration notes, and acknowledge any breaking changes.
+
+Use the release-ready label to freeze updates before editing a stable target.
+See CONTRIBUTING.md#releases.
+"""
+
+[changelog]
+protect_breaking_commits = true
+body = """
+{% if version %}## [{{ version }}]{% else %}## [Unreleased]{% endif %}
+{% for group, commits in commits | group_by(attribute="group") %}
+### {{ group | upper_first }}
+{% for commit in commits %}
+- {{ commit.message }}{% if commit.breaking %} **BREAKING**{% endif %}
+{% if commit.breaking_description %}
+  {{ commit.breaking_description }}
+{% endif %}
+{% endfor %}
+{% endfor %}
+"""

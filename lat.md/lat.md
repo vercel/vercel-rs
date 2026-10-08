@@ -6,8 +6,8 @@ This directory defines the high-level concepts, business logic, and architecture
 - [[runtime]] — tokio-only async, blocking facade, axum compatibility rules
 - [[portability]] — static musl builds, Rust-native deps, TLS/DNS/allocator policy
 - [[build-speed]] — dependency policy, crate splitting, profiles, CI and release
-- [[releases]] — opt-in release PR automation, alpha versioning, breaking-change acknowledgment and explicit stable promotion
-- [[release-tests]] — offline release state-machine, registry identity, acknowledgment and retry tests
+- [[releases]] — release-plz automation, Cargo alpha/stable versions, release review and tool-native cancellation/retry
+- [[pr-policy-tests]] — small workflow checks for migration notes and explicit release acknowledgment
 - [[blob]] — Vercel Blob behaviour: auth, endpoints, headers, retries, multipart, errors
 - [[standards]] — lints, secrets handling, input validation, docs, commit conventions
 - [[tests]] — test specifications enforced via `@lat:` comments in test code

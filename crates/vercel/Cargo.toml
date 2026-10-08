@@ -1,6 +1,6 @@
 [package]
 name = "vercel"
-# Initial automated releases publish only vercel-core and vercel-blob.
+# Not included in the initial published SDK.
 publish = false
 description = "Vercel SDK for Rust: one crate, services behind cargo features"
 version.workspace = true

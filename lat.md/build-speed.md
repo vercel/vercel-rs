@@ -44,8 +44,9 @@ CI (`.github/workflows/ci.yml`) splits fast checks from slow ones and caches dep
   - `musl`: runs `scripts/ci-musl.sh`
   - `lat`: `lat check`
   - `zizmor`: workflow security audit ([[standards#CI Supply Chain]])
-  - `release-tests`: offline Python release state-machine tests ([[release-tests]])
-  - `release-policy`: Conventional Commit titles, migration notes, maintainer release approval and cargo-semver-checks against an owned registry baseline
+  - `pr-policy-tests`: Node tests of the actual inline body check ([[pr-policy-tests]])
+  - `release-policy`: action-semantic-pull-request titles, migration notes and release acknowledgment
+  - `api-compatibility`: cargo-semver-checks enforces stable release PR version bumps against a prior SDK tag
 - Caching: `Swatinem/rust-cache` caches dependencies, saved only from `main` so PRs don't evict it. The musl job caches its registry and target directory keyed on `Cargo.lock` and the toolchain pin.
 - Builds use the `ci` profile, with no incremental state and no debuginfo.
-- `.github/workflows/release.yml` uses an explicit Python controller and cargo-semver-checks 0.51.0, rather than release-plz defaults, to implement [[releases]]: alpha candidates, explicit promotion/cancellation and resumable core-before-blob publication. Production automation requires opt-in configuration and available crate names.
+- `.github/workflows/release.yml` uses the pinned official release-plz action for version/changelog PRs and dependency-ordered publication. Cargo is the version source; [[releases]] explains opt-in setup, frozen promotion edits and tool-native cancellation/retry without a custom state machine.
