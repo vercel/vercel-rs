@@ -139,6 +139,7 @@ pub(crate) async fn upload_body(
     options: PutOptions,
     body: Body,
     timeout: Option<Duration>,
+    tracker: Option<std::sync::Arc<crate::progress::Tracker>>,
 ) -> Result<PutBlob> {
     let bytes = body.as_bytes().clone();
     check_part_count(bytes.len() as u64)?;
@@ -148,6 +149,7 @@ pub(crate) async fn upload_body(
         options,
         timeout,
         crate::upload::slices(bytes),
+        tracker,
     )
     .await
 }

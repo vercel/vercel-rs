@@ -7,6 +7,7 @@
 //! stays near `(CONCURRENCY + 1) * PART_SIZE` however large the source.
 
 use std::pin::Pin;
+use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::Duration;
 
@@ -20,6 +21,7 @@ use vercel_core::token::BoxFuture;
 use crate::idle::Progress;
 use crate::multipart::{CONCURRENCY, MAX_PARTS, PART_SIZE};
 use crate::ops::{CreateMultipartUploadRequest, PutOptions, put_single};
+use crate::progress::{RequestProgress, Tracker};
 use crate::{BlobClient, Body, Error, PutBlob, Result};
 
 /// Chunk size when reading files and readers.
@@ -37,10 +39,12 @@ pub(crate) async fn upload_parts(
     options: PutOptions,
     timeout: Option<Duration>,
     mut parts: Source,
+    tracker: Option<Arc<Tracker>>,
 ) -> Result<PutBlob> {
     // Peek before creating the upload: the service refuses empty parts.
     let Some(first) = parts.next().await else {
-        return put_single(client, pathname, &options, Body::empty(), timeout).await;
+        let progress = tracker.as_ref().map(Tracker::request);
+        return put_single(client, pathname, &options, Body::empty(), timeout, progress).await;
     };
     let first = first?;
 
@@ -55,7 +59,8 @@ pub(crate) async fn upload_parts(
         source,
         |number, bytes| {
             // Parts and completion inherit the upload's timeout.
-            Box::pin(upload.upload_part(number, bytes).send())
+            let progress = tracker.as_ref().map(Tracker::request);
+            Box::pin(upload.upload_part(number, bytes).progress(progress).send())
         },
         CONCURRENCY,
     )
@@ -116,6 +121,8 @@ pub(crate) struct StreamBody {
     /// The source has ended.
     ended: bool,
     progress: Progress,
+    /// The caller's `on_progress`, if any.
+    upload: Option<RequestProgress>,
 }
 
 struct Inner {
@@ -137,8 +144,10 @@ impl StreamBody {
         chunks: Source,
         len: Option<u64>,
         progress: Progress,
+        upload: Option<RequestProgress>,
     ) -> (reqwest::Body, tokio::sync::oneshot::Receiver<Error>) {
-        let (body, failed) = Self::new(chunks, len, progress);
+        let (mut body, failed) = Self::new(chunks, len, progress);
+        body.upload = upload;
         (reqwest::Body::wrap(body), failed)
     }
 
@@ -158,6 +167,7 @@ impl StreamBody {
             pending: Bytes::new(),
             ended: false,
             progress,
+            upload: None,
         };
         (body, failed)
     }
@@ -251,6 +261,9 @@ impl http_body::Body for StreamBody {
             }
             let frame = this.pending.split_to(n);
             this.sent += n as u64;
+            if let Some(upload) = &this.upload {
+                upload.sent(n as u64);
+            }
             if last {
                 this.progress.sent(this.sent);
             } else {

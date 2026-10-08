@@ -5,6 +5,7 @@ use serde::Deserialize;
 
 use super::{PutOptions, put_option_setters};
 use crate::multipart::{MAX_PARTS, PART_NUMBER};
+use crate::progress::RequestProgress;
 use crate::request::ApiCall;
 use crate::{BlobClient, Body, Error, MultipartUpload, Part, PutBlob, Result, pathname};
 
@@ -132,6 +133,7 @@ pub struct UploadPartRequest {
     part_number: u32,
     body: Body,
     timeout: Option<Duration>,
+    progress: Option<RequestProgress>,
 }
 
 impl UploadPartRequest {
@@ -141,7 +143,14 @@ impl UploadPartRequest {
             part_number,
             body,
             timeout: None,
+            progress: None,
         }
+    }
+
+    /// Counts this part into an automatic upload's progress.
+    pub(crate) fn progress(mut self, progress: Option<RequestProgress>) -> Self {
+        self.progress = progress;
+        self
     }
 
     /// Overrides the upload's (or else the client's) timeout for this part.
@@ -169,7 +178,8 @@ impl UploadPartRequest {
             .query("pathname", self.upload.pathname.clone())
             .headers(headers)
             .body(self.body)
-            .timeout(self.timeout.or(self.upload.timeout));
+            .timeout(self.timeout.or(self.upload.timeout))
+            .progress(self.progress);
         let uploaded: Uploaded = self.upload.client.call_json(call).await?;
         Ok(Part::new(self.part_number, uploaded.etag))
     }

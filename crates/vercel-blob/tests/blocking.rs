@@ -351,3 +351,22 @@ fn blocking_not_modified_saves_keep_the_target() {
     assert_eq!(download.save_to(&target).unwrap(), 0);
     assert_eq!(std::fs::read(&target).unwrap(), b"cached copy");
 }
+
+// @lat: [[tests#vercel-blob#Blocking uploads report progress]]
+#[test]
+fn blocking_uploads_report_progress() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let server = rt.block_on(MockServer::start([Reply::json(200, put_response("a.bin"))]));
+    let events = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let sink = events.clone();
+    let reader = std::io::Cursor::new(vec![0u8; 100 * 1024]);
+    server
+        .blocking_client()
+        .put_reader("a.bin", reader)
+        .on_progress(move |p| sink.lock().unwrap().push((p.loaded, p.total)))
+        .send()
+        .unwrap();
+    let events = events.lock().unwrap().clone();
+    assert_eq!(events.first(), Some(&(0, None)));
+    assert_eq!(events.last(), Some(&(100 * 1024, Some(100 * 1024))));
+}

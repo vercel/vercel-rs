@@ -98,6 +98,45 @@ impl BlobRef {
     }
 }
 
+/// The URL that makes browsers save a blob instead of displaying it: its URL
+/// with `download=1`, which the CDN answers with `Content-Disposition:
+/// attachment`. Like `getDownloadUrl` in `@vercel/blob`.
+///
+/// Results already have it (`put.download_url`, `head.download_url`, ...);
+/// this is for a URL you stored. Other query parameters are kept, and applying
+/// it twice changes nothing. A download URL is itself a target for `get`,
+/// `head`, `copy` and `delete`.
+///
+/// A private blob's download URL still needs the store's token, so a browser
+/// cannot open it directly: serve it through your app instead, where
+/// `client.get(..)` streams it with the same `Content-Disposition`.
+///
+/// ```
+/// let url = vercel_blob::download_url("https://store.public.blob.vercel-storage.com/q3.csv?v=2")?;
+/// assert_eq!(url, "https://store.public.blob.vercel-storage.com/q3.csv?v=2&download=1");
+/// # Ok::<(), vercel_blob::Error>(())
+/// ```
+///
+/// # Errors
+///
+/// [`Error::InvalidInput`] for a pathname (a URL needs the store's host:
+/// use the `download_url` of a `head` result), an invalid URL, or a URL
+/// outside Vercel Blob.
+pub fn download_url(blob: impl Into<BlobRef>) -> Result<String> {
+    let blob = blob.into();
+    match blob.target()? {
+        Target::Url(url) if crate::pathname::is_blob_host(url) => {
+            Ok(crate::pathname::download_url(url))
+        }
+        Target::Url(_) => Err(Error::invalid_input(
+            "the URL does not point to a Vercel Blob store",
+        )),
+        Target::Pathname(_) => Err(Error::invalid_input(
+            "a download URL needs the blob's URL, not its pathname; use the `download_url` of a `head` result",
+        )),
+    }
+}
+
 impl fmt::Debug for BlobRef {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match &self.0 {

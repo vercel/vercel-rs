@@ -132,6 +132,24 @@ Multipart is always opt-in, as in `@vercel/blob`; vercel-py's `upload_file` swit
 - `GetBlob::save_to(path)` streams to an exclusively owned `tempfile` beside the target (`<name>.<random>.part`, with `<name>` cut to its first 100 bytes so the temporary name fits a 255-byte limit wherever the target does), syncs the file and atomically persists it over the target. A `304` (from `if_none_match`) has no body: the target is left untouched and `0` returned. On Windows, tempfile's rename uses plain Win32 paths, so whole paths stay within 260 characters (`MAX_PATH`). Concurrent saves never share a file: the last complete one wins. `TempPath` cleans only the owned file on failure or cancellation, leaving an existing target intact.
 - Creation and persistence are synchronous so neither can outlive a cancelled future; writes and syncing remain asynchronous. The file closes before its cleanup guard drops, including on Windows. On Unix, partial downloads and new destinations are owner-only (`0600`, further restricted by umask). After writing finishes, an existing regular destination's read/write/execute permission bits are copied through the temporary file's open handle before syncing and replacement; symlinks are replaced without following them. Blocking in-memory test doubles share these rules without requiring a runtime. File system failures are `Error::Io`.
 
+## Upload Progress
+
+`put`, `put_file` and `put_stream` (and the blocking `put_reader`) take `.on_progress(f)`, reporting [[crates/vercel-blob/src/progress.rs#UploadProgress]] as `@vercel/blob` and vercel-py do.
+
+- Events: `{0, total}` at the start, one per 64 KiB frame handed to the connection (the same frames as [[blob#Client Configuration#Timeouts]]), and `{total, total}` once the service has stored the blob. Before that, an event that would read 100% is held back, as in `@vercel/blob`.
+- Multipart sums its parts. Each request counts its own bytes into a shared atomic total, and a retried request (or part) first takes back what its failed attempt counted, like the per-part maps of the other SDKs, without a lock.
+- `total` is `Option<u64>`: `None` for streams until they end. `@vercel/blob` reports `loaded` as the total instead; [[api-design#Deviation Log]].
+- The callback is `Fn + Send + Sync` and runs on the task sending the body, possibly concurrently for parallel parts, so `loaded` may arrive slightly out of order. There is no throttle (`@vercel/blob` throttles multipart to 150 ms): events are cheap and callers filter, as the `files` example does with each new tenth.
+
+## Download URLs
+
+Results carry `download_url` (the URL with `download=1`); [[crates/vercel-blob/src/blob_ref.rs#download_url]] builds it from a stored URL or result, like `getDownloadUrl`, keeping other query parameters.
+
+- Verified live on public and private stores: the CDN answers a download URL with `Content-Disposition: attachment` (`inline` without it, for text and images), and `get`, `head`, `copy` and `delete` all accept a download URL as their target (delete removes the blob).
+- A private blob's download URL answers `403` without the token (verified), so browsers cannot open it: apps stream it through `client.get(..)`, which keeps the attachment disposition.
+- Pathnames are refused (the URL needs the store's host; `head(..).download_url` has it), as are URLs outside Vercel Blob, which `@vercel/blob` would accept.
+- `get` has no raw `headers` option: `@vercel/blob` documents its own as an escape hatch "you probably don't need" that can even replace `Authorization`, and vercel-py has none. A typed setter (e.g. a byte range) can be added when a use appears.
+
 ## Errors
 
 API errors arrive as `{"error": {"code", "message"}}` and map onto variants of one `#[non_exhaustive]` error enum.
@@ -159,4 +177,6 @@ vercel-blob covers the full API: single-request, file and stream uploads, multip
 
 Done: client and builder, put (in-memory bodies, multipart), the manual multipart API, head, list (pages and a cursor-following stream), delete, copy, create_folder, streaming get, error mapping, retries, the [[runtime#Blocking API]], and one example per feature area ([[architecture#Crates#vercel-blob]]).
 
-Next: upload progress, an axum example, and newer `@vercel/blob` features (OIDC and client tokens, `if_match`/`precondition_failed`, presigned URLs).
+Also done: upload progress and download URLs.
+
+Next: an axum example, and newer `@vercel/blob` features (OIDC and client tokens, `if_match`/`precondition_failed`, presigned URLs).

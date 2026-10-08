@@ -87,3 +87,7 @@ Intentional interface differences from other-language Vercel SDKs, so future wor
 | `iter_objects` generators | `ListRequest::pages()`: a `Stream` plus `next_page()` | Usable with or without stream combinators |
 | `delete` returns a count | `delete(..).send()` returns `()` | The count was just the input length |
 | API URL + `/delete` by string concatenation | suffix appended to the URL's path; a configured query is kept | Concatenation put the suffix into the query of a query-bearing API URL |
+| `onUploadProgress` reports `total = loaded` for streams | `UploadProgress::total` is `Option<u64>`, `None` until a stream ends | The type says the size is unknown |
+| Multipart progress throttled to 150 ms | Every 64 KiB frame reports; callers filter | No timer per upload; filtering is one line |
+| `getDownloadUrl` accepts any URL | `download_url` refuses pathnames and non-Blob hosts | Mistakes fail loudly instead of producing a dead link |
+| `get(.., { headers })` raw escape hatch | Not offered | Documented as rarely needed and able to override auth; typed setters instead |

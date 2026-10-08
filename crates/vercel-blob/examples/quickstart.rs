@@ -21,6 +21,9 @@ async fn main() -> vercel_blob::Result<()> {
         .send()
         .await?;
     println!("uploaded {}", uploaded.url);
+    // A link that makes browsers save the file instead of showing it. For a
+    // URL you stored earlier, `vercel_blob::download_url(&url)` builds it.
+    println!("download link {}", uploaded.download_url);
 
     // Results can be passed straight back in as the blob to target.
     let meta = client.head(&uploaded).send().await?;

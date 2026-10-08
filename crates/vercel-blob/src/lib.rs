@@ -118,18 +118,20 @@ mod multipart;
 pub mod ops;
 mod pages;
 mod pathname;
+mod progress;
 mod request;
 mod timefmt;
 mod types;
 mod upload;
 
-pub use blob_ref::BlobRef;
+pub use blob_ref::{BlobRef, download_url};
 pub use body::Body;
 pub use client::{BlobClient, BlobClientBuilder};
 pub use download::{BodyStream, GetBlob};
 pub use error::{Error, Result};
 pub use multipart::MultipartUpload;
 pub use pages::ListPages;
+pub use progress::UploadProgress;
 pub use types::{Access, Folder, HeadBlob, ListBlob, ListMode, ListPage, Part, PutBlob};
 
 /// URLs accepted by [`BlobRef`] (re-exported from `url` via reqwest).

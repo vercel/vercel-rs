@@ -282,6 +282,22 @@ A blocking download whose runtime call panics fails later reads too, rather than
 
 `create_folder` sends `x-vercel-blob-access: public` by default and `private` when set, since a private store refuses public folders.
 
+### Upload progress follows the body
+
+In-memory, file and stream uploads report `{0, total}`, one event per 64 KiB frame, nothing at 100% before the response, then `{total, total}`; a retry counts again from the start, and a stream's total is `None` until it ends.
+
+### Multipart progress sums its parts
+
+Parallel parts, one retried after sending its whole body, report from `{0, total}` to a single final `{total, total}` without ever exceeding the total.
+
+### Download URLs come from blob URLs
+
+`download_url` adds `download=1` keeping other parameters, is idempotent, matches a result's `download_url`, and refuses pathnames, foreign hosts and invalid URLs; a download URL works as a `get` and `head` target.
+
+### Blocking uploads report progress
+
+A blocking `put_reader` reports from `{0, None}` to `{len, Some(len)}`.
+
 ### URL schemes are case-insensitive
 
 `HTTPS://…` is a URL, not a pathname: `get` fetches the blob it names.

@@ -7,7 +7,9 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use serde_json::json;
 use support::{MockServer, Reply, TOKEN, head_response, put_response};
-use vercel_blob::{Access, BlobClient, BlobRef, Error, HeadBlob, ListMode, Part, PutBlob};
+use vercel_blob::{
+    Access, BlobClient, BlobRef, Error, HeadBlob, ListMode, Part, PutBlob, UploadProgress,
+};
 
 // @lat: [[tests#vercel-blob#Put sends the Blob wire format]]
 #[tokio::test]
@@ -2048,4 +2050,193 @@ async fn folders_send_their_access() {
         access,
         [Some("public".to_owned()), Some("private".to_owned())]
     );
+}
+
+/// Collects progress events.
+fn recorder() -> (
+    std::sync::Arc<std::sync::Mutex<Vec<UploadProgress>>>,
+    impl Fn(UploadProgress) + Send + Sync + 'static,
+) {
+    let events = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let sink = events.clone();
+    (events, move |event| sink.lock().unwrap().push(event))
+}
+
+fn progress(events: &std::sync::Mutex<Vec<UploadProgress>>) -> Vec<(u64, Option<u64>)> {
+    events
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|e| (e.loaded, e.total))
+        .collect()
+}
+
+const FRAME: u64 = 64 * 1024;
+
+// @lat: [[tests#vercel-blob#Upload progress follows the body]]
+#[tokio::test]
+async fn upload_progress_follows_the_body() {
+    let len = 3 * FRAME + 8;
+    let total = Some(len);
+    // In-memory, retried once: the retry counts from the start again, and
+    // 100% waits for the stored blob.
+    let server = MockServer::start([
+        Reply::error(503, "service_unavailable", "busy"),
+        Reply::json(200, put_response("a.bin")),
+    ])
+    .await;
+    let (events, on_progress) = recorder();
+    let body = vec![0u8; len as usize];
+    server
+        .client()
+        .put("a.bin", body)
+        .on_progress(on_progress)
+        .send()
+        .await
+        .unwrap();
+    let attempt = [(FRAME, total), (2 * FRAME, total), (3 * FRAME, total)];
+    let mut expected = vec![(0, total)];
+    expected.extend(attempt);
+    expected.extend(attempt);
+    expected.push((len, total));
+    assert_eq!(progress(&events), expected);
+
+    // A file: its size is the total.
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("a.bin");
+    std::fs::write(&path, vec![1u8; len as usize]).unwrap();
+    let server = MockServer::start([Reply::json(200, put_response("a.bin"))]).await;
+    let (events, on_progress) = recorder();
+    server
+        .client()
+        .put_file("a.bin", &path)
+        .on_progress(on_progress)
+        .send()
+        .await
+        .unwrap();
+    let mut expected = vec![(0, total)];
+    expected.extend(attempt);
+    expected.push((len, total));
+    assert_eq!(progress(&events), expected);
+
+    // A stream: the total is unknown until it has ended.
+    let server = MockServer::start([Reply::json(200, put_response("a.bin"))]).await;
+    let (events, on_progress) = recorder();
+    let chunks = futures_util::stream::iter([
+        Ok::<_, std::io::Error>(vec![0u8; 100 * 1024]),
+        Ok(vec![0u8; 8]),
+    ]);
+    server
+        .client()
+        .put_stream("a.bin", chunks)
+        .on_progress(on_progress)
+        .send()
+        .await
+        .unwrap();
+    let sent = 100 * 1024 + 8;
+    assert_eq!(
+        progress(&events),
+        [
+            (0, None),
+            (FRAME, None),
+            (100 * 1024, None),
+            (sent, None),
+            (sent, Some(sent))
+        ]
+    );
+}
+
+// @lat: [[tests#vercel-blob#Multipart progress sums its parts]]
+#[tokio::test]
+async fn multipart_progress_sums_its_parts() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let len = 9u64 << 20; // two parts, uploaded in parallel
+    let failed_once = std::sync::Arc::new(AtomicBool::new(false));
+    let part = move |failed_once: std::sync::Arc<AtomicBool>| {
+        Reply::with(move |req| {
+            let n = req.header("x-mpu-part-number").unwrap().to_owned();
+            // Part 2's first attempt fails after its whole body was sent.
+            if n == "2" && !failed_once.swap(true, Ordering::SeqCst) {
+                return Reply::error(500, "internal_server_error", "try again");
+            }
+            Reply::json(200, json!({ "etag": format!("etag-{n}") }))
+        })
+    };
+    let server = MockServer::start([
+        Reply::json(200, json!({ "uploadId": "u1", "key": "k1" })),
+        part(failed_once.clone()),
+        part(failed_once.clone()),
+        part(failed_once),
+        Reply::json(200, put_response("big.bin")),
+    ])
+    .await;
+    let (events, on_progress) = recorder();
+    server
+        .client()
+        .put("big.bin", vec![0u8; len as usize])
+        .multipart(true)
+        .on_progress(on_progress)
+        .send()
+        .await
+        .unwrap();
+    let events = progress(&events);
+    assert_eq!(events.first(), Some(&(0, Some(len))));
+    assert_eq!(events.last(), Some(&(len, Some(len))));
+    // The retried part is not counted twice, and 100% comes only at the end.
+    assert!(
+        events.iter().all(|&(loaded, _)| loaded <= len),
+        "{events:?}"
+    );
+    assert_eq!(
+        events.iter().filter(|&&(loaded, _)| loaded == len).count(),
+        1
+    );
+}
+
+// @lat: [[tests#vercel-blob#Download URLs come from blob URLs]]
+#[tokio::test]
+async fn download_urls_come_from_blob_urls() {
+    let url = "https://store123.public.blob.vercel-storage.com/a%20b.txt?v=2";
+    let download = vercel_blob::download_url(url).unwrap();
+    assert_eq!(download, format!("{url}&download=1"));
+    assert_eq!(
+        vercel_blob::download_url(download.as_str()).unwrap(),
+        download
+    );
+    let put: PutBlob = serde_json::from_value(put_response("a.txt")).unwrap();
+    assert_eq!(vercel_blob::download_url(&put).unwrap(), put.download_url);
+    for wrong in [
+        "a.txt",
+        "https://example.com/a.txt",
+        "https://exa mple.com/a",
+    ] {
+        let err = vercel_blob::download_url(wrong).unwrap_err();
+        assert!(matches!(err, Error::InvalidInput(_)), "{wrong}: {err:?}");
+    }
+
+    // A download URL targets its blob: `get` asks the CDN for the download
+    // variant, API calls pass the URL through.
+    let server = MockServer::start([
+        Reply::body(200, "text/plain", "hi").header("content-disposition", "attachment"),
+        Reply::json(
+            200,
+            head_response(
+                "https://store123.public.blob.vercel-storage.com/a.txt",
+                "a.txt",
+            ),
+        ),
+    ])
+    .await;
+    let download = vercel_blob::download_url(server.blob_url("public", "a.txt")).unwrap();
+    let got = server.client().get(download.as_str()).send().await.unwrap();
+    assert_eq!(got.content_disposition(), Some("attachment"));
+    assert_eq!(got.pathname(), "a.txt");
+    assert_eq!(server.request(0).param("download").as_deref(), Some("1"));
+    server
+        .client()
+        .head(download.as_str())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(server.request(1).param("url"), Some(download));
 }

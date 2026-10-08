@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use super::{GetBlob, ListPages, MultipartUpload, Rt};
-use crate::{Access, Folder, HeadBlob, ListMode, ListPage, Part, PutBlob, Result};
+use crate::{Access, Folder, HeadBlob, ListMode, ListPage, Part, PutBlob, Result, UploadProgress};
 
 /// Defines a blocking builder wrapping an async one: forwards the listed
 /// setters and runs `send()` on the client's runtime, converting the output
@@ -54,6 +54,8 @@ blocking_request! {
     options = forward;
     /// Uploads in parallel parts; see [`crate::ops::PutRequest::multipart`].
     fn multipart(multipart: bool);
+    /// Reports upload progress; see [`crate::ops::PutRequest::on_progress`].
+    fn on_progress(on_progress: impl Fn(UploadProgress) + Send + Sync + 'static);
 }
 
 blocking_request! {
@@ -195,6 +197,8 @@ blocking_request! {
     options = forward;
     /// Uploads in parts, each retried on its own.
     fn multipart(multipart: bool);
+    /// Reports upload progress; see [`crate::ops::PutFileRequest::on_progress`].
+    fn on_progress(on_progress: impl Fn(UploadProgress) + Send + Sync + 'static);
 }
 
 blocking_request! {
@@ -206,4 +210,7 @@ blocking_request! {
     options = forward;
     /// Uploads in parts so a failed part can be retried.
     fn multipart(multipart: bool);
+    /// Reports upload progress (`total` is unknown until the reader ends);
+    /// see [`crate::ops::PutStreamRequest::on_progress`].
+    fn on_progress(on_progress: impl Fn(UploadProgress) + Send + Sync + 'static);
 }

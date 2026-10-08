@@ -4,9 +4,10 @@ use std::time::Duration;
 use http::Method;
 
 use super::{PutOptions, put_option_setters};
+use crate::progress::{OnProgress, Tracker};
 use crate::request::{ApiCall, RequestBody};
 use crate::upload::{self, Source};
-use crate::{BlobClient, PutBlob, Result, pathname};
+use crate::{BlobClient, PutBlob, Result, UploadProgress, pathname};
 
 /// Uploads a stream of byte chunks. Created by [`BlobClient::put_stream`].
 #[must_use = "requests do nothing until you call `send` or `.await` them"]
@@ -17,6 +18,7 @@ pub struct PutStreamRequest {
     options: PutOptions,
     timeout: Option<Duration>,
     multipart: bool,
+    on_progress: Option<OnProgress>,
 }
 
 impl fmt::Debug for PutStreamRequest {
@@ -26,6 +28,7 @@ impl fmt::Debug for PutStreamRequest {
             .field("options", &self.options)
             .field("timeout", &self.timeout)
             .field("multipart", &self.multipart)
+            .field("on_progress", &self.on_progress)
             .finish_non_exhaustive()
     }
 }
@@ -39,6 +42,7 @@ impl PutStreamRequest {
             options: PutOptions::default(),
             timeout: None,
             multipart: false,
+            on_progress: None,
         }
     }
 
@@ -53,6 +57,17 @@ impl PutStreamRequest {
         self
     }
 
+    /// Calls `on_progress` as the upload goes out: at the start, after each
+    /// 64 KiB, and once the blob is stored; see [`UploadProgress`]. It runs
+    /// on the task sending the body, so keep it quick.
+    pub fn on_progress(
+        mut self,
+        on_progress: impl Fn(UploadProgress) + Send + Sync + 'static,
+    ) -> Self {
+        self.on_progress = Some(OnProgress::new(on_progress));
+        self
+    }
+
     /// Sends the stream without buffering it whole.
     ///
     /// Without [`multipart`](Self::multipart) it is one chunked request that
@@ -60,25 +75,33 @@ impl PutStreamRequest {
     /// error from the stream is returned as [`Error::Body`](crate::Error::Body).
     pub async fn send(self) -> Result<PutBlob> {
         pathname::validate(&self.pathname)?;
-        if self.multipart {
+        let tracker = self.on_progress.as_ref().map(|p| p.start(None));
+        let put = if self.multipart {
             // Between part requests nothing else would notice a stalled
             // source, so its reads get the same inactivity bound.
             let idle = self.timeout.unwrap_or(self.client.inner.timeout);
             let parts = upload::parts(crate::idle::stalls(self.chunks, idle));
-            return upload::upload_parts(
+            upload::upload_parts(
                 &self.client,
                 self.pathname,
                 self.options,
                 self.timeout,
                 parts,
+                tracker.clone(),
             )
-            .await;
+            .await?
+        } else {
+            let call = ApiCall::new(Method::PUT, "")
+                .query("pathname", self.pathname)
+                .headers(self.options.headers()?)
+                .request_body(RequestBody::Stream(self.chunks))
+                .timeout(self.timeout)
+                .progress(tracker.as_ref().map(Tracker::request));
+            self.client.call_json(call).await?
+        };
+        if let Some(tracker) = tracker {
+            tracker.finish();
         }
-        let call = ApiCall::new(Method::PUT, "")
-            .query("pathname", self.pathname)
-            .headers(self.options.headers()?)
-            .request_body(RequestBody::Stream(self.chunks))
-            .timeout(self.timeout);
-        self.client.call_json(call).await
+        Ok(put)
     }
 }

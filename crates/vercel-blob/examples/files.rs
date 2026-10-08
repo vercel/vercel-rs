@@ -8,6 +8,7 @@
 //! Without a file argument, a 12 MiB sample file is generated.
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use vercel_blob::BlobClient;
 
@@ -29,11 +30,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .await?;
     println!("uploaded {}", single.pathname);
 
-    // 2. The same file in 8 MiB parts, each retried on its own if it fails.
+    // 2. The same file in 8 MiB parts, each retried on its own if it fails,
+    //    reporting progress as it goes (any upload can). Events come every
+    //    64 KiB, from parallel parts, so print only each new tenth.
+    let printed = AtomicU64::new(0);
     let parts = client
         .put_file("examples/files/parts.bin", &path)
         .multipart(true)
         .add_random_suffix(true)
+        .on_progress(move |p| {
+            let tenth = p.percentage().map_or(0, |percent| percent as u64 / 10);
+            if printed.fetch_max(tenth, Ordering::Relaxed) < tenth {
+                println!("  {}%", tenth * 10);
+            }
+        })
         .send()
         .await?;
     println!("uploaded {} in parts", parts.pathname);

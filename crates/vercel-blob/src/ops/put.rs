@@ -3,8 +3,9 @@ use std::time::Duration;
 use http::Method;
 
 use super::{PutOptions, put_option_setters};
+use crate::progress::{OnProgress, RequestProgress, Tracker};
 use crate::request::ApiCall;
-use crate::{BlobClient, Body, PutBlob, Result, multipart, pathname};
+use crate::{BlobClient, Body, PutBlob, Result, UploadProgress, multipart, pathname};
 
 /// Uploads a blob. Created by [`BlobClient::put`].
 #[derive(Clone, Debug)]
@@ -16,6 +17,7 @@ pub struct PutRequest {
     options: PutOptions,
     timeout: Option<Duration>,
     multipart: bool,
+    on_progress: Option<OnProgress>,
 }
 
 impl PutRequest {
@@ -27,6 +29,7 @@ impl PutRequest {
             options: PutOptions::default(),
             timeout: None,
             multipart: false,
+            on_progress: None,
         }
     }
 
@@ -47,28 +50,51 @@ impl PutRequest {
         self
     }
 
+    /// Calls `on_progress` as the upload goes out: at the start, after each
+    /// 64 KiB, and once the blob is stored; see [`UploadProgress`]. It runs
+    /// on the task sending the body, so keep it quick.
+    pub fn on_progress(
+        mut self,
+        on_progress: impl Fn(UploadProgress) + Send + Sync + 'static,
+    ) -> Self {
+        self.on_progress = Some(OnProgress::new(on_progress));
+        self
+    }
+
     /// Sends the upload. The body is retained, so transient failures are
     /// retried with the same bytes.
     pub async fn send(self) -> Result<PutBlob> {
         pathname::validate(&self.pathname)?;
-        if self.multipart && !self.body.is_empty() {
-            return multipart::upload_body(
+        let tracker = self
+            .on_progress
+            .as_ref()
+            .map(|p| p.start(Some(self.body.len() as u64)));
+        let put = if self.multipart && !self.body.is_empty() {
+            multipart::upload_body(
                 &self.client,
                 self.pathname,
                 self.options,
                 self.body,
                 self.timeout,
+                tracker.clone(),
             )
-            .await;
+            .await
+        } else {
+            let progress = tracker.as_ref().map(Tracker::request);
+            put_single(
+                &self.client,
+                self.pathname,
+                &self.options,
+                self.body,
+                self.timeout,
+                progress,
+            )
+            .await
+        }?;
+        if let Some(tracker) = tracker {
+            tracker.finish();
         }
-        put_single(
-            &self.client,
-            self.pathname,
-            &self.options,
-            self.body,
-            self.timeout,
-        )
-        .await
+        Ok(put)
     }
 }
 
@@ -79,11 +105,13 @@ pub(crate) async fn put_single(
     options: &PutOptions,
     body: Body,
     timeout: Option<Duration>,
+    progress: Option<RequestProgress>,
 ) -> Result<PutBlob> {
     let call = ApiCall::new(Method::PUT, "")
         .query("pathname", pathname)
         .headers(options.headers()?)
         .body(body)
-        .timeout(timeout);
+        .timeout(timeout)
+        .progress(progress);
     client.call_json(call).await
 }

@@ -15,6 +15,7 @@ use vercel_core::RetryPolicy;
 
 use crate::client::{BlobClient, Inner};
 use crate::idle::{self, Progress};
+use crate::progress::RequestProgress;
 use crate::upload::{Source, StreamBody, changed_size, read_chunks, source_failure};
 use crate::{Body, Error, Result, pathname};
 
@@ -75,6 +76,8 @@ pub(crate) struct ApiCall {
     pub(crate) headers: HeaderMap,
     pub(crate) body: Option<RequestBody>,
     pub(crate) timeout: Option<Duration>,
+    /// Counts the body's bytes for the caller's `on_progress`.
+    pub(crate) progress: Option<RequestProgress>,
 }
 
 impl ApiCall {
@@ -86,6 +89,7 @@ impl ApiCall {
             headers: HeaderMap::new(),
             body: None,
             timeout: None,
+            progress: None,
         }
     }
 
@@ -106,6 +110,11 @@ impl ApiCall {
 
     pub(crate) fn request_body(mut self, body: RequestBody) -> Self {
         self.body = Some(body);
+        self
+    }
+
+    pub(crate) fn progress(mut self, progress: Option<RequestProgress>) -> Self {
+        self.progress = progress;
         self
     }
 
@@ -141,6 +150,7 @@ impl BlobClient {
         }
         let timeout = call.timeout.unwrap_or(inner.timeout);
         let method = call.method;
+        let upload = call.progress;
         let (mut body, mut stream) = match call.body {
             Some(RequestBody::Stream(source)) => (None, Some(source)),
             other => (other, None),
@@ -170,6 +180,10 @@ impl BlobClient {
                     let token = first_token.take();
                     let inner = Arc::clone(&inner);
                     let progress = Progress::new();
+                    // A retry counts its body again from the start.
+                    if let Some(upload) = &upload {
+                        upload.restart();
+                    }
                     let total = if streamed {
                         idle::NO_TOTAL_TIMEOUT
                     } else {
@@ -194,6 +208,7 @@ impl BlobClient {
                                 Box::pin(futures_util::stream::iter([chunk])),
                                 Some(bytes.len() as u64),
                                 progress.clone(),
+                                upload.clone(),
                             );
                             request = request.body(body);
                             failed = Some(source_failed);
@@ -204,11 +219,12 @@ impl BlobClient {
                     };
                     if let Some(chunks) = stream.take() {
                         let (body, source_failed) =
-                            StreamBody::wrap(chunks, None, progress.clone());
+                            StreamBody::wrap(chunks, None, progress.clone(), upload.clone());
                         request = request.body(body);
                         failed = Some(source_failed);
                     }
                     let body_progress = progress.clone();
+                    let file_upload = upload.clone();
                     let attempt = async move {
                         if let Some((path, len)) = file {
                             let file = tokio::fs::File::open(&path)
@@ -228,6 +244,7 @@ impl BlobClient {
                                 read_chunks(file),
                                 Some(len),
                                 body_progress.clone(),
+                                file_upload,
                             );
                             request = request.body(body);
                             failed = Some(source_failed);
