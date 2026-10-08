@@ -44,7 +44,7 @@ const CONTENT_TYPE: HeaderName = HeaderName::from_static("x-content-type");
 const ADD_RANDOM_SUFFIX: HeaderName = HeaderName::from_static("x-add-random-suffix");
 const ALLOW_OVERWRITE: HeaderName = HeaderName::from_static("x-allow-overwrite");
 const CACHE_CONTROL_MAX_AGE: HeaderName = HeaderName::from_static("x-cache-control-max-age");
-const ACCESS: HeaderName = HeaderName::from_static("x-vercel-blob-access");
+pub(crate) const ACCESS: HeaderName = HeaderName::from_static("x-vercel-blob-access");
 
 /// Options shared by uploads and copies, sent as `x-*` headers.
 #[derive(Clone, Debug, Default)]

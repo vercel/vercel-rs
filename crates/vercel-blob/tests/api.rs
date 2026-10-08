@@ -308,7 +308,8 @@ async fn create_folder_appends_slash() {
     assert_eq!(req.param("pathname").as_deref(), Some("photos/"));
     assert_eq!(req.header("x-add-random-suffix"), Some("0"));
     assert_eq!(req.header("x-allow-overwrite"), Some("0"));
-    assert_eq!(req.header("x-vercel-blob-access"), None);
+    // As in `@vercel/blob` 2.8 and vercel-py: the access is always sent.
+    assert_eq!(req.header("x-vercel-blob-access"), Some("public"));
 }
 
 // @lat: [[tests#vercel-blob#Get streams private blobs with the token]]
@@ -1074,17 +1075,19 @@ fn chunks_of(data: &[u8], size: usize) -> Chunks {
     )
 }
 
-fn temp_file(name: &str, data: &[u8]) -> std::path::PathBuf {
-    let path = std::env::temp_dir().join(format!("vercel-blob-test-{}-{name}", std::process::id()));
+/// A file in a fresh directory, removed with it even when the test fails.
+fn temp_file(name: &str, data: &[u8]) -> (tempfile::TempDir, std::path::PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(name);
     std::fs::write(&path, data).unwrap();
-    path
+    (dir, path)
 }
 
 // @lat: [[tests#vercel-blob#Files upload in one replayable request by default]]
 #[tokio::test]
 async fn files_upload_in_one_replayable_request_by_default() {
     let data: Vec<u8> = (0..3 * MIB + 5).map(|i| (i % 249) as u8).collect();
-    let path = temp_file("single.bin", &data);
+    let (_dir, path) = temp_file("single.bin", &data);
     let server = MockServer::start([
         Reply::error(503, "service_unavailable", "busy"),
         Reply::json(200, put_response("big.bin")),
@@ -1130,7 +1133,6 @@ async fn files_upload_in_one_replayable_request_by_default() {
     assert_eq!(requests[1].header("x-mpu-action"), Some("upload"));
     assert!(requests[1].body == data, "one part holds the 3 MiB file");
     assert_eq!(requests[2].header("x-mpu-action"), Some("complete"));
-    std::fs::remove_file(&path).unwrap();
 
     let err = server
         .client()
@@ -1835,5 +1837,215 @@ async fn uploads_allow_time_for_storing_large_bodies() {
         started.elapsed() < Duration::from_secs(2),
         "{:?}",
         started.elapsed()
+    );
+}
+
+/// A client whose token has no store id: pathnames are resolved with `head`.
+fn client_without_store_id(server: &MockServer) -> BlobClient {
+    BlobClient::builder()
+        .token("token-without-store-id")
+        .api_url(server.api_url())
+        .http_client(server.pool_builder().build().unwrap())
+        .retry(vercel_blob::RetryPolicy::none())
+        .build()
+        .unwrap()
+}
+
+// @lat: [[tests#vercel-blob#Resolved URLs must be blob hosts]]
+#[tokio::test]
+async fn resolved_urls_must_be_blob_hosts() {
+    // `.invalid` never resolves: nothing can leave the machine either way.
+    let foreign = "https://blob.invalid/a.txt";
+    let server = MockServer::start([
+        Reply::json(200, head_response(foreign, "a.txt")),
+        Reply::json(200, head_response(foreign, "a.txt")),
+    ])
+    .await;
+    let client = client_without_store_id(&server);
+    for request in [
+        client.get("a.txt").access(Access::Private),
+        client.get("a.txt"),
+    ] {
+        let err = request.send().await.unwrap_err();
+        assert!(matches!(err, Error::InvalidInput(_)), "{err:?}");
+    }
+    assert_eq!(
+        server.requests().len(),
+        2,
+        "only the head lookups were sent"
+    );
+}
+
+// @lat: [[tests#vercel-blob#Files that grow at a chunk boundary fail]]
+#[tokio::test]
+async fn files_that_grow_at_a_chunk_boundary_fail() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("data.bin");
+    // Exactly one read chunk, so the grown file's first read ends right at
+    // the declared length.
+    std::fs::write(&path, vec![1u8; 1 << 20]).unwrap();
+    let file = path.clone();
+    let server = MockServer::start([
+        Reply::with(move |_| {
+            std::fs::write(&file, vec![2u8; 2 << 20]).unwrap();
+            Reply::error(500, "internal_server_error", "try again")
+        }),
+        Reply::json(200, put_response("a.bin")),
+    ])
+    .await;
+    let err = server
+        .client()
+        .put_file("a.bin", &path)
+        .send()
+        .await
+        .unwrap_err();
+    assert!(matches!(err, Error::Body(_)), "{err:?}");
+    assert!(err.to_string().contains("changed size"), "{err}");
+}
+
+// @lat: [[tests#vercel-blob#File uploads get the storage allowance]]
+#[tokio::test]
+async fn file_uploads_get_the_storage_allowance() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("big.bin");
+    std::fs::write(&path, vec![0u8; 16 << 20]).unwrap(); // earns 2 s once sent
+    let server = MockServer::start([Reply::After(
+        Duration::from_millis(1500),
+        Box::new(Reply::json(200, put_response("big.bin"))),
+    )])
+    .await;
+    let client = client_with_timeout(&server, Duration::from_millis(500));
+    client.put_file("big.bin", &path).send().await.unwrap();
+    assert_eq!(server.requests().len(), 1, "no retry");
+}
+
+// @lat: [[tests#vercel-blob#Responses end the storage allowance]]
+#[tokio::test]
+async fn responses_end_the_storage_allowance() {
+    // A 16 MiB body earns 2 s, but once the response starts, only the
+    // timeout applies to it: a body that then stalls fails promptly.
+    let server = MockServer::start([Reply::Partial {
+        status: 200,
+        total: 100,
+        body: b"{".to_vec(),
+    }])
+    .await;
+    let client = client_with_timeout(&server, Duration::from_millis(500));
+    let big = futures_util::stream::iter([Ok::<_, std::io::Error>(vec![0u8; 16 << 20])]);
+    let started = std::time::Instant::now();
+    let err = tokio::time::timeout(
+        Duration::from_secs(10),
+        client.put_stream("a.bin", big).send(),
+    )
+    .await
+    .expect("stalled response hung")
+    .unwrap_err();
+    assert!(err.is_timeout(), "{err:?}");
+    assert!(
+        started.elapsed() < Duration::from_millis(1500),
+        "{:?}",
+        started.elapsed()
+    );
+}
+
+// @lat: [[tests#vercel-blob#Multipart parts are bounded by inactivity]]
+#[tokio::test]
+async fn multipart_parts_are_bounded_by_inactivity() {
+    // One 8 MiB part earns 1 s once sent; the server answers after 1.2 s,
+    // longer than the 500 ms timeout alone.
+    let server = MockServer::start([
+        Reply::json(200, json!({ "uploadId": "u1", "key": "k1" })),
+        Reply::After(
+            Duration::from_millis(1200),
+            Box::new(Reply::json(200, json!({ "etag": "etag-1" }))),
+        ),
+        Reply::json(200, put_response("big.bin")),
+    ])
+    .await;
+    let client = client_with_timeout(&server, Duration::from_millis(500));
+    client
+        .put("big.bin", vec![0u8; 8 << 20])
+        .multipart(true)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(server.requests().len(), 3, "no part was retried");
+}
+
+// @lat: [[tests#vercel-blob#Stalled multipart sources time out]]
+#[tokio::test]
+async fn stalled_multipart_sources_time_out() {
+    use futures_util::StreamExt as _;
+    let server = MockServer::start([
+        Reply::json(200, json!({ "uploadId": "u1", "key": "k1" })),
+        Reply::json(200, json!({ "etag": "etag-1" })),
+    ])
+    .await;
+    let client = client_with_timeout(&server, Duration::from_millis(300));
+    let before_first_part = futures_util::stream::pending::<std::io::Result<Vec<u8>>>().boxed();
+    let after_first_part = futures_util::stream::iter([Ok(vec![0u8; 8 << 20])])
+        .chain(futures_util::stream::pending())
+        .boxed();
+    for source in [before_first_part, after_first_part] {
+        let started = std::time::Instant::now();
+        let err = tokio::time::timeout(
+            Duration::from_secs(5),
+            client.put_stream("a.bin", source).multipart(true).send(),
+        )
+        .await
+        .expect("stalled source hung the upload")
+        .unwrap_err();
+        assert!(err.is_timeout(), "{err:?}");
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "{:?}",
+            started.elapsed()
+        );
+    }
+}
+
+// @lat: [[tests#vercel-blob#Multipart files check the part limit first]]
+#[cfg(unix)] // a sparse file; elsewhere it could allocate 78 GiB
+#[tokio::test]
+async fn multipart_files_check_the_part_limit_first() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("huge.bin");
+    let file = std::fs::File::create(&path).unwrap();
+    let part = u64::try_from(BlobClient::MULTIPART_PART_SIZE).unwrap();
+    file.set_len(10_000 * part + 1).unwrap();
+    let server = MockServer::start([]).await;
+    let err = server
+        .client()
+        .put_file("huge.bin", &path)
+        .multipart(true)
+        .send()
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("10,000 parts"), "{err}");
+    assert!(server.requests().is_empty(), "nothing was sent");
+}
+
+// @lat: [[tests#vercel-blob#Folders send their access]]
+#[tokio::test]
+async fn folders_send_their_access() {
+    let folder = json!({ "pathname": "docs/", "url": "https://store123.public.blob.vercel-storage.com/docs/" });
+    let server =
+        MockServer::start([Reply::json(200, folder.clone()), Reply::json(200, folder)]).await;
+    let client = server.client();
+    client.create_folder("docs").send().await.unwrap();
+    client
+        .create_folder("docs")
+        .access(Access::Private)
+        .send()
+        .await
+        .unwrap();
+    let access: Vec<_> = server
+        .requests()
+        .iter()
+        .map(|r| r.header("x-vercel-blob-access").map(str::to_owned))
+        .collect();
+    assert_eq!(
+        access,
+        [Some("public".to_owned()), Some("private".to_owned())]
     );
 }

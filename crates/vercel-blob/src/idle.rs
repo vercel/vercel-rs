@@ -8,8 +8,14 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
+use std::pin::Pin;
+use std::task::{Context, Poll};
+
+use bytes::Bytes;
+use futures_core::Stream;
 use tokio::time::Instant;
 
+use crate::upload::Source;
 use crate::{Error, Result};
 
 /// reqwest's total timeout can only be replaced, not removed (a pool may set
@@ -46,18 +52,20 @@ impl Progress {
         }
     }
 
-    /// Records progress now.
+    /// Records progress now. Any progress after the body was sent (the
+    /// response arriving) ends the storage allowance.
     pub(crate) fn touch(&self) {
         let elapsed = u64::try_from(self.start.elapsed().as_millis()).unwrap_or(u64::MAX);
         self.state.last.store(elapsed, Ordering::Relaxed);
+        self.state.allowance.store(0, Ordering::Relaxed);
     }
 
     /// Records that the whole `len`-byte body was sent: the service now stores
     /// it before answering, which takes time proportional to its size.
     pub(crate) fn sent(&self, len: u64) {
         let allowance = len.saturating_mul(1000) / STORE_BYTES_PER_SEC;
-        self.state.allowance.store(allowance, Ordering::Relaxed);
         self.touch();
+        self.state.allowance.store(allowance, Ordering::Relaxed);
     }
 
     fn deadline(&self, idle: Duration) -> Instant {
@@ -95,4 +103,46 @@ pub(crate) async fn within<T>(
     tokio::time::timeout(timeout, fut)
         .await
         .unwrap_or(Err(Error::Timeout(timeout)))
+}
+
+/// Fails `source` with [`Error::Timeout`] when it keeps a poll waiting longer
+/// than `idle` for its next item. The timer runs only while waiting, so time
+/// the consumer spends between polls never counts.
+pub(crate) fn stalls(source: Source, idle: Duration) -> Source {
+    struct Stalls {
+        source: Source,
+        idle: Duration,
+        waiting: Option<Pin<Box<tokio::time::Sleep>>>,
+    }
+
+    impl Stream for Stalls {
+        type Item = Result<Bytes>;
+
+        fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+            let this = self.get_mut();
+            match this.source.as_mut().poll_next(cx) {
+                Poll::Ready(item) => {
+                    this.waiting = None;
+                    Poll::Ready(item)
+                }
+                Poll::Pending => {
+                    let idle = this.idle;
+                    let waiting = this
+                        .waiting
+                        .get_or_insert_with(|| Box::pin(tokio::time::sleep(idle)));
+                    if waiting.as_mut().poll(cx).is_ready() {
+                        this.waiting = None;
+                        return Poll::Ready(Some(Err(Error::Timeout(idle))));
+                    }
+                    Poll::Pending
+                }
+            }
+        }
+    }
+
+    Box::pin(Stalls {
+        source,
+        idle,
+        waiting: None,
+    })
 }

@@ -28,8 +28,8 @@ Each blocking client starts one background thread running a `current_thread` run
 - Works from plain threads, `spawn_blocking` and even inside async code (the caller waits, but the work runs on the client's thread, so nothing deadlocks). It never panics, including when the last clone is dropped inside a runtime.
 - An earlier design ran `block_on` on the caller's thread and returned an error inside async contexts. Dropped: tokio has no public, panic-free way to tell an async worker from a `spawn_blocking` thread (`Handle::try_current` and `task::try_id` cannot), so it rejected `spawn_blocking`, the recommended escape hatch.
 - The client builds its own pool (optionally from a caller's `reqwest::ClientBuilder`), never an injected `Client`, because pooled connections are driven by the runtime that opened them.
-- Downloads implement `std::io::Read` (a zero-length read returns at once, without network I/O); after a failed read, later reads and `chunk()` fail too instead of reporting a truncated end. `bytes()` fills one buffer (reserved from `Content-Length`, capped at 64 MiB). `list().pages()` is an `Iterator`.
-- `put_reader` takes any `io::Read`; each read runs on the client runtime's blocking pool, the reader moved into the task and back, so a sync reader never blocks the runtime thread. Values cross to the runtime thread by move, so all futures are `Send + 'static`.
+- Downloads implement `std::io::Read` (a zero-length read returns at once, without network I/O); after a failed read, or a runtime call that was cancelled or panicked, later reads and `chunk()` fail too instead of reporting a truncated end. `bytes()` fills one buffer (reserved from `Content-Length`, capped at 64 MiB). `list().pages()` is an `Iterator`.
+- `put_reader` takes any `io::Read`; each read runs on the client runtime's blocking pool, the reader and one reused 1 MiB buffer moved into the task and back (each chunk copies only the bytes read), so a sync reader never blocks the runtime thread. Values cross to the runtime thread by move, so all futures are `Send + 'static`.
 
 ## Axum Compatibility
 

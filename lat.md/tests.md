@@ -238,6 +238,50 @@ A stream upload and downloads (`bytes`, `save_to`) that pause less than the time
 
 Once a 16 MiB stream body is sent, the wait for the response may exceed the timeout by the size allowance (the service stores bodies before answering); a small body against a server that never answers still times out promptly.
 
+### Resolved URLs must be blob hosts
+
+A get by pathname whose `head` answer names a host outside Vercel Blob fails with `InvalidInput` before any download, private or public, so the token never reaches it.
+
+### Files that grow at a chunk boundary fail
+
+A 1 MiB file (one read chunk) that grows between attempts fails with `Error::Body` instead of uploading its first 1 MiB under the old length.
+
+### File uploads get the storage allowance
+
+A 16 MiB `put_file` whose response comes 1.5 s after the body, with a 500 ms timeout, succeeds without a retry: known-length bodies earn the allowance too.
+
+### Responses end the storage allowance
+
+After a 16 MiB upload, a response whose body stalls fails after about the timeout, not the timeout plus the 2 s allowance.
+
+### Multipart parts are bounded by inactivity
+
+An 8 MiB part answered 1.2 s after its body, with a 500 ms timeout, succeeds without a retry, like single-request uploads.
+
+### Stalled multipart sources time out
+
+A multipart stream source that stalls before its first part, or after one, fails promptly with a timeout instead of waiting forever.
+
+### Multipart files check the part limit first
+
+A sparse file needing 10,001 parts is refused with the part-limit error before any request (Unix only, where sparse files cost no disk).
+
+### Bodies go out in small frames
+
+`StreamBody` hands a large chunk to the connection in 64 KiB frames, so progress follows the network rather than the source's chunks.
+
+### Known lengths hold the last frame until the end
+
+A known-length body keeps its final frame until the source ends, releases it then, and fails with the size-change error if the source yields more.
+
+### Blocking reads stay failed after a failed call
+
+A blocking download whose runtime call panics fails later reads too, rather than returning `Ok(0)` as if the blob had ended.
+
+### Folders send their access
+
+`create_folder` sends `x-vercel-blob-access: public` by default and `private` when set, since a private store refuses public folders.
+
 ### URL schemes are case-insensitive
 
 `HTTPS://…` is a URL, not a pathname: `get` fetches the blob it names.

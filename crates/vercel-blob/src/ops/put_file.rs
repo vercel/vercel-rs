@@ -54,6 +54,8 @@ impl PutFileRequest {
             )));
         }
         if self.multipart {
+            // The size is known: refuse before uploading anything.
+            crate::multipart::check_part_count(metadata.len())?;
             let file = tokio::fs::File::open(&self.path)
                 .await
                 .map_err(read_error)?;

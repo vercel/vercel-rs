@@ -61,7 +61,10 @@ impl PutStreamRequest {
     pub async fn send(self) -> Result<PutBlob> {
         pathname::validate(&self.pathname)?;
         if self.multipart {
-            let parts = upload::parts(self.chunks);
+            // Between part requests nothing else would notice a stalled
+            // source, so its reads get the same inactivity bound.
+            let idle = self.timeout.unwrap_or(self.client.inner.timeout);
+            let parts = upload::parts(crate::idle::stalls(self.chunks, idle));
             return upload::upload_parts(
                 &self.client,
                 self.pathname,

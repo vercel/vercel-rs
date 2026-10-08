@@ -319,6 +319,12 @@ impl BlobClientBuilder {
     /// Timeout for each request (default [`BlobClient::DEFAULT_TIMEOUT`]).
     /// Applied per request, so it also governs injected pools. Operations can
     /// override it.
+    ///
+    /// Requests without a body (head, list, ...) must finish within
+    /// it. Uploads and downloads are bounded by inactivity instead: each pause
+    /// while sending or receiving, and the wait for the response, so a steady
+    /// large transfer may take longer. After an upload body is sent, the wait
+    /// also allows 1 s per 8 MiB, the time the service takes to store it.
     pub fn timeout(mut self, timeout: Duration) -> Self {
         self.timeout = Some(timeout);
         self

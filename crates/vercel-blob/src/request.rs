@@ -15,7 +15,7 @@ use vercel_core::RetryPolicy;
 
 use crate::client::{BlobClient, Inner};
 use crate::idle::{self, Progress};
-use crate::upload::{Source, StreamBody, read_chunks, source_failure};
+use crate::upload::{Source, StreamBody, changed_size, read_chunks, source_failure};
 use crate::{Body, Error, Result, pathname};
 
 /// Largest successful API response buffered (list pages are well below this).
@@ -145,9 +145,15 @@ impl BlobClient {
             Some(RequestBody::Stream(source)) => (None, Some(source)),
             other => (other, None),
         };
-        // Streamed bodies are bounded by inactivity, not total time, so a
-        // steady upload may take longer than the timeout (see `idle`).
-        let streamed = stream.is_some() || matches!(body, Some(RequestBody::File { .. }));
+        // Requests with a body are bounded by inactivity, not total time, so
+        // a steady upload (a part on a slow link, a large file) may take
+        // longer than the timeout (see `idle`).
+        let streamed = stream.is_some()
+            || match &body {
+                Some(RequestBody::Bytes(bytes)) => !bytes.is_empty(),
+                Some(RequestBody::File { .. }) => true,
+                Some(RequestBody::Stream(_)) | None => false,
+            };
         // A stream cannot be replayed: one attempt only.
         let policy = if stream.is_some() {
             RetryPolicy::none()
@@ -175,15 +181,27 @@ impl BlobClient {
                         .timeout(total)
                         .headers(headers.clone())
                         .header(REQUEST_ATTEMPT, attempt);
+                    let mut failed = None;
                     let file = match &mut body {
-                        Some(RequestBody::Bytes(bytes)) => {
+                        Some(RequestBody::Bytes(bytes)) if bytes.is_empty() => {
                             request = request.body(bytes.to_reqwest());
+                            None
+                        }
+                        Some(RequestBody::Bytes(bytes)) => {
+                            // Zero-copy: the body is cut into frames as it is sent.
+                            let chunk = Ok(bytes.as_bytes().clone());
+                            let (body, source_failed) = StreamBody::wrap(
+                                Box::pin(futures_util::stream::iter([chunk])),
+                                Some(bytes.len() as u64),
+                                progress.clone(),
+                            );
+                            request = request.body(body);
+                            failed = Some(source_failed);
                             None
                         }
                         Some(RequestBody::File { path, len }) => Some((path.clone(), *len)),
                         Some(RequestBody::Stream(_)) | None => None,
                     };
-                    let mut failed = None;
                     if let Some(chunks) = stream.take() {
                         let (body, source_failed) =
                             StreamBody::wrap(chunks, None, progress.clone());
@@ -196,6 +214,16 @@ impl BlobClient {
                             let file = tokio::fs::File::open(&path)
                                 .await
                                 .map_err(|err| Error::Body(Box::new(err)))?;
+                            // A file that changed size since `len` was read fails
+                            // before anything is sent (the body checks the rest).
+                            let now = file
+                                .metadata()
+                                .await
+                                .map_err(|err| Error::Body(Box::new(err)))?
+                                .len();
+                            if now != len {
+                                return Err(changed_size(len));
+                            }
                             let (body, source_failed) = StreamBody::wrap(
                                 read_chunks(file),
                                 Some(len),

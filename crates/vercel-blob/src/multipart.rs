@@ -123,6 +123,14 @@ impl fmt::Debug for MultipartUpload {
     }
 }
 
+/// Refuses a body of `len` bytes that needs more than [`MAX_PARTS`] parts.
+pub(crate) fn check_part_count(len: u64) -> Result<()> {
+    if len.div_ceil(PART_SIZE as u64) > u64::from(MAX_PARTS) {
+        return Err(Error::invalid_input("body needs more than 10,000 parts"));
+    }
+    Ok(())
+}
+
 /// Uploads an in-memory body in zero-copy [`PART_SIZE`] slices,
 /// [`CONCURRENCY`] at a time, then completes the upload.
 pub(crate) async fn upload_body(
@@ -133,9 +141,7 @@ pub(crate) async fn upload_body(
     timeout: Option<Duration>,
 ) -> Result<PutBlob> {
     let bytes = body.as_bytes().clone();
-    if bytes.len().div_ceil(PART_SIZE) > MAX_PARTS as usize {
-        return Err(Error::invalid_input("body needs more than 10,000 parts"));
-    }
+    check_part_count(bytes.len() as u64)?;
     crate::upload::upload_parts(
         client,
         pathname,

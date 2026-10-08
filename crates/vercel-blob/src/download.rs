@@ -235,7 +235,7 @@ pub struct BodyStream {
 }
 
 impl BodyStream {
-    fn new(body: reqwest::Body, idle: Duration) -> Self {
+    pub(crate) fn new(body: reqwest::Body, idle: Duration) -> Self {
         Self {
             body,
             idle,

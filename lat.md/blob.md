@@ -32,10 +32,12 @@ The API URL is parsed once: a trailing `/` is dropped from its path, operation s
 
 ### Timeouts
 
-API calls, in-memory puts and multipart parts are bounded in total. Streamed transfers are bounded by inactivity, so a steady upload or download can take longer than the timeout.
+Requests without a body (head, list, ...) are bounded in total. Requests with a body, and downloads, are bounded by inactivity, so a steady upload or download can take longer than the timeout.
 
-- Single-request `put_file`/`put_stream`: [[crates/vercel-blob/src/idle.rs#watch]] fails with `Error::Timeout` once no body chunk has been handed to the connection, and no response has arrived, for the timeout (retryable for files, like reqwest timeouts).
-- The service stores a body before answering, silently and in time proportional to its size (measured live: ~1.1 s after 24 MiB, 3.3 s after 96 MiB, 6 s after 192 MiB). So once the whole body is sent, the wait for the response may take the timeout plus 1 s per 8 MiB sent (a 4x margin); a small body against a server that never answers still fails after about the timeout.
+- Uploads in one request (`put`, `put_file`, `put_stream`) and each multipart part or completion: [[crates/vercel-blob/src/idle.rs#watch]] fails with `Error::Timeout` once no body frame has been handed to the connection, and no response has arrived, for the timeout (retryable for replayable bodies, like reqwest timeouts). Bodies go out in frames of at most 64 KiB, even in-memory ones, so progress follows the network: eight parallel 8 MiB parts on a slow link no longer fail every attempt.
+- The service stores a body before answering, silently and in time proportional to its size (measured live: ~1.1 s after 24 MiB, 3.3 s after 96 MiB, 6 s after 192 MiB). So once the whole body is sent, the wait for the response may take the timeout plus 1 s per 8 MiB sent (a 4x margin). The response arriving ends the allowance; a small body against a server that never answers still fails after about the timeout.
+- hyper stops polling a known-length body once its `Content-Length` is written, so `StreamBody` holds the final frame until the source confirms its end; only then does the body count as sent. A source that grew fails as `Error::Body` instead of being cut short.
+- Multipart sources (`put_stream`/`put_reader` with `.multipart(true)`) are read between part requests, so their reads are bounded by inactivity too: a source that stalls fails with `Error::Timeout`. A blocking reader stuck in `read` cannot be interrupted; the upload fails and the read finishes in the background.
 - Downloads: the wait for the response headers, then each wait for the next body chunk (`BodyStream`, `bytes`, `chunk`, `save_to`), is bounded. The timer runs only while waiting on the network, so a slow consumer never trips it. Measured live, headers arrive within 0.3 s regardless of size and chunk gaps stay under 0.2 s, even for a 192 MiB cold download taking 37 s.
 - Each request has its own timeout: a get by pathname whose token lacks a store id bounds its `head` lookup and its download separately.
 
@@ -59,7 +61,7 @@ Requests go to `https://vercel.com/api/blob`, overridable with `VERCEL_BLOB_API_
 - Pathnames are literal: a URL is built by escaping each `/`-separated segment like `encodeURIComponent`, as the service does, so `a%20b.txt` and `a\b.txt` address themselves and our URLs equal the service's byte for byte (verified live). `.` and `..` segments are rejected, since URL parsers normalise them away.
 - The reverse holds too: `GetBlob::pathname` is the URL path percent-decoded, matching `PutBlob`/`HeadBlob` however the blob was targeted.
 - Access is inferred from a URL's host (`<store>.private.blob…` sends the token), `Public` for pathnames, and an explicit `access` wins.
-- A URL argument must point at `*.blob.vercel-storage.com` (as in `@vercel/blob`), so the token is never sent elsewhere, and a private download must be `https`: an `http://` blob URL, given or resolved by `head`, is refused before the token is attached.
+- A URL argument, and a URL resolved by `head` for a pathname, must point at `*.blob.vercel-storage.com` (as in `@vercel/blob` for arguments), so the token is never sent elsewhere, and a private download must be `https`: an `http://` blob URL, given or resolved by `head`, is refused before the token is attached.
 - `use_cache(false)` adds `cache=0` for private blobs only: the CDN rejects it on public stores with `400`, as found in live testing (vercel-py sends it anyway). The CDN also caches misses, so a read right after uploading a previously requested pathname needs it.
 - `if_none_match` turns a match into a `304` result with an empty body; `404` is the not-found error.
 - The body is streamed (`bytes`, `chunk`, or a `Stream`), and downloads are not retried, matching the other SDKs.
@@ -71,7 +73,7 @@ Requests go to `https://vercel.com/api/blob`, overridable with `VERCEL_BLOB_API_
 
 Uploads default to public access, no random suffix and no overwrite; the `x-add-random-suffix`, `x-allow-overwrite` and `x-vercel-blob-access` headers are always sent.
 
-`create_folder` appends a trailing `/` and sends only the suffix and overwrite headers. `delete` posts `{"urls": [...]}` and ignores the response body. `list` follows `cursor` only while `hasMore` is true.
+`create_folder` appends a trailing `/` and sends the access (default public, as in `@vercel/blob` 2.8, whose `createFolder` takes `access`), suffix and overwrite headers; a private store refuses public folders (verified live), so `.access(Access::Private)` is needed there. `delete` posts `{"urls": [...]}` and ignores the response body. `list` follows `cursor` only while `hasMore` is true.
 
 Pathnames are validated before every write: non-empty, at most 950 characters, no `//` (as the other SDKs), plus no `.`/`..` segments and no control characters.
 
@@ -107,7 +109,7 @@ Multipart is always opt-in, as in `@vercel/blob`; vercel-py's `upload_file` swit
 - One engine serves every source ([[crates/vercel-blob/src/upload.rs#upload_parts]]): in-memory bodies as zero-copy slices, files and streams regrouped into 8 MiB parts. The next part is read only when a slot frees, so memory stays near (8 + 1) × 8 MiB whatever the size.
 
 - Protocol: `POST /mpu?pathname=` with the put headers on every call plus `x-mpu-action` `create` → `{uploadId, key}`; `upload` with `x-mpu-key` (URI-encoded), `x-mpu-upload-id`, `x-mpu-part-number` → `{etag}`; `complete` with a JSON list of `{partNumber, etag}` sorted by number → the put result.
-- Parts are 1..=10000, at least 5 MiB except the last; slices are zero-copy `Bytes`. Empty parts are refused locally (the service answers `Missing x-content-length header`), and `.multipart(true)` with an empty body sends an ordinary put, so the mode never changes what is accepted (`@vercel/blob` rejects empty multipart bodies instead).
+- Parts are 1..=10000, at least 5 MiB except the last; bodies of known size (in memory, files) over the limit are refused before anything is sent; slices are zero-copy `Bytes`. Empty parts are refused locally (the service answers `Missing x-content-length header`), and `.multipart(true)` with an empty body sends an ordinary put, so the mode never changes what is accepted (`@vercel/blob` rejects empty multipart bodies instead).
 - Lifecycle: nothing exists until `complete` succeeds. The service has no abort action (only create, upload, complete), so an abandoned or cancelled upload creates no blob and its parts cannot be listed or removed. `resume_multipart_upload(pathname, upload_id, key)` rebuilds the handle from persisted ids, with the creation options, to finish later or in another process.
 - Concurrency follows [[runtime#Runtime Compatibility Rules]]: `futures-util::try_buffer_unordered` polls the source and in-flight parts together in the caller's task (no spawning); the first source or part failure cancels the rest and abandons the upload. The 10,000-part limit remains checked before starting an excess part.
 
@@ -149,7 +151,7 @@ VERCEL_BLOB_LIVE_PUBLIC_TOKEN=... VERCEL_BLOB_LIVE_PRIVATE_TOKEN=... \
   cargo test -p vercel-blob --test live -- --ignored --test-threads 1
 ```
 
-Every example is also run against real stores before it changes; `sync` mirrors a directory (concurrent uploads, prune, byte-for-byte verification) and `list` checks that a run left nothing behind. `sync` is private-only: verification needs uncached reads, and the CDN ignores `use_cache(false)` for public blobs, so a public read right after an overwrite may return the old bytes.
+Every example is also run against real stores before it changes; `sync` mirrors a directory (concurrent uploads, prune, byte-for-byte verification) and `list` checks that a run left nothing behind. `sync` skips folder markers (`dir/`), so `--prune` never deletes them, and is private-only: verification needs uncached reads, and the CDN ignores `use_cache(false)` for public blobs, so a public read right after an overwrite may return the old bytes.
 
 ## Implementation Status
 

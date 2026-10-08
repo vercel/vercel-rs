@@ -54,21 +54,14 @@ pub(crate) async fn upload_parts(
     let parts = drive_bounded(
         source,
         |number, bytes| {
-            let mut request = upload.upload_part(number, bytes);
-            if let Some(timeout) = timeout {
-                request = request.timeout(timeout);
-            }
-            Box::pin(request.send())
+            // Parts and completion inherit the upload's timeout.
+            Box::pin(upload.upload_part(number, bytes).send())
         },
         CONCURRENCY,
     )
     .await?;
 
-    let mut complete = upload.complete(parts);
-    if let Some(timeout) = timeout {
-        complete = complete.timeout(timeout);
-    }
-    complete.send().await
+    upload.complete(parts).send().await
 }
 
 /// Pulls items from `source` while fewer than `limit` futures are in flight,
@@ -93,6 +86,10 @@ pub(crate) async fn drive_bounded<T, R>(
         .await
 }
 
+/// The most bytes handed to the connection at once, so progress follows the
+/// network rather than the size of the source's chunks.
+const FRAME: usize = 64 * 1024;
+
 /// A streaming request body. reqwest requires `Sync`; `SyncWrapper` provides
 /// it by permitting only `&mut` access (which `poll_frame` has), so no lock is
 /// needed. A known length becomes the `Content-Length`; otherwise the body is
@@ -103,13 +100,21 @@ pub(crate) async fn drive_bounded<T, R>(
 /// through a oneshot to the request (an atomic hand-off, no lock) and reqwest
 /// only sees [`SourceFailed`]; see [`source_failure`].
 ///
-/// Each chunk handed to the connection counts as [`Progress`]. A body of known
-/// length fails if its source yields more or fewer bytes (a file that changed
-/// size), rather than sending other content under the declared length.
+/// Bytes go out in frames of at most [`FRAME`], each counting as
+/// [`Progress`]. A body of known length must yield exactly that many bytes.
+/// hyper stops polling such a body once the declared length is written, so
+/// its final frame is held back until the source confirms its end: a file
+/// that grew fails rather than being cut short, and only then does the body
+/// count as sent (which starts the storage allowance).
 pub(crate) struct StreamBody {
     inner: sync_wrapper::SyncWrapper<Inner>,
     len: Option<u64>,
+    /// Bytes handed to the connection.
     sent: u64,
+    /// The unsent rest of the current chunk.
+    pending: Bytes,
+    /// The source has ended.
+    ended: bool,
     progress: Progress,
 }
 
@@ -124,6 +129,8 @@ struct Inner {
 #[error("the upload source failed")]
 pub(crate) struct SourceFailed;
 
+type Frame = Poll<Option<std::result::Result<http_body::Frame<Bytes>, SourceFailed>>>;
+
 impl StreamBody {
     /// The request body, and where its source's error (if any) arrives.
     pub(crate) fn wrap(
@@ -131,6 +138,15 @@ impl StreamBody {
         len: Option<u64>,
         progress: Progress,
     ) -> (reqwest::Body, tokio::sync::oneshot::Receiver<Error>) {
+        let (body, failed) = Self::new(chunks, len, progress);
+        (reqwest::Body::wrap(body), failed)
+    }
+
+    fn new(
+        chunks: Source,
+        len: Option<u64>,
+        progress: Progress,
+    ) -> (Self, tokio::sync::oneshot::Receiver<Error>) {
         let (failure, failed) = tokio::sync::oneshot::channel();
         let body = Self {
             inner: sync_wrapper::SyncWrapper::new(Inner {
@@ -139,26 +155,50 @@ impl StreamBody {
             }),
             len,
             sent: 0,
+            pending: Bytes::new(),
+            ended: false,
             progress,
         };
-        (reqwest::Body::wrap(body), failed)
+        (body, failed)
     }
-}
 
-impl Inner {
     /// Hands `err` to the request and tells reqwest the body failed.
-    fn fail(
-        &mut self,
-        err: Error,
-    ) -> Poll<Option<std::result::Result<http_body::Frame<Bytes>, SourceFailed>>> {
-        if let Some(failure) = self.failure.take() {
+    fn fail(&mut self, err: Error) -> Frame {
+        if let Some(failure) = self.inner.get_mut().failure.take() {
             let _ = failure.send(err);
         }
         Poll::Ready(Some(Err(SourceFailed)))
     }
+
+    /// Reads the source's next chunk into `pending` (which is empty, or holds
+    /// a known-length body's final bytes), or notes its end.
+    fn poll_source(&mut self, cx: &mut Context<'_>) -> Poll<Result<()>> {
+        loop {
+            match self.inner.get_mut().chunks.as_mut().poll_next(cx) {
+                Poll::Ready(Some(Ok(chunk))) if chunk.is_empty() => {}
+                Poll::Ready(Some(Ok(chunk))) => {
+                    let received = self.sent + (self.pending.len() + chunk.len()) as u64;
+                    if let Some(len) = self.len
+                        && received > len
+                    {
+                        return Poll::Ready(Err(changed_size(len)));
+                    }
+                    self.pending = chunk;
+                    return Poll::Ready(Ok(()));
+                }
+                Poll::Ready(Some(Err(err))) => return Poll::Ready(Err(err)),
+                Poll::Ready(None) => {
+                    self.ended = true;
+                    return Poll::Ready(Ok(()));
+                }
+                Poll::Pending => return Poll::Pending,
+            }
+        }
+    }
 }
 
-fn changed_size(len: u64) -> Error {
+/// The error for a file that changed size between being measured and sent.
+pub(crate) fn changed_size(len: u64) -> Error {
     Error::Body(Box::new(std::io::Error::other(format!(
         "the file changed size during the upload (expected {len} bytes)"
     ))))
@@ -180,32 +220,43 @@ impl http_body::Body for StreamBody {
     type Data = Bytes;
     type Error = SourceFailed;
 
-    fn poll_frame(
-        self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-    ) -> Poll<Option<std::result::Result<http_body::Frame<Bytes>, SourceFailed>>> {
+    fn poll_frame(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Frame {
         let this = self.get_mut();
-        let inner = this.inner.get_mut();
-        match inner.chunks.as_mut().poll_next(cx) {
-            Poll::Ready(Some(Ok(chunk))) => {
-                this.sent += chunk.len() as u64;
-                if let Some(len) = this.len
-                    && this.sent > len
-                {
-                    return inner.fail(changed_size(len));
-                }
-                this.progress.touch();
-                Poll::Ready(Some(Ok(http_body::Frame::data(chunk))))
-            }
-            Poll::Ready(Some(Err(err))) => inner.fail(err),
-            Poll::Ready(None) => match this.len {
-                Some(len) if this.sent != len => inner.fail(changed_size(len)),
-                _ => {
+        loop {
+            if this.pending.is_empty() {
+                if this.ended {
+                    if let Some(len) = this.len
+                        && this.sent != len
+                    {
+                        return this.fail(changed_size(len));
+                    }
                     this.progress.sent(this.sent);
-                    Poll::Ready(None)
+                    return Poll::Ready(None);
                 }
-            },
-            Poll::Pending => Poll::Pending,
+                match this.poll_source(cx) {
+                    Poll::Ready(Ok(())) => continue,
+                    Poll::Ready(Err(err)) => return this.fail(err),
+                    Poll::Pending => return Poll::Pending,
+                }
+            }
+            let n = this.pending.len().min(FRAME);
+            let last = this.len == Some(this.sent + n as u64);
+            if last && !this.ended {
+                // hyper will not poll again: confirm the end first.
+                match this.poll_source(cx) {
+                    Poll::Ready(Ok(())) => continue,
+                    Poll::Ready(Err(err)) => return this.fail(err),
+                    Poll::Pending => return Poll::Pending,
+                }
+            }
+            let frame = this.pending.split_to(n);
+            this.sent += n as u64;
+            if last {
+                this.progress.sent(this.sent);
+            } else {
+                this.progress.touch();
+            }
+            return Poll::Ready(Some(Ok(http_body::Frame::data(frame))));
         }
     }
 
@@ -306,6 +357,61 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;
+
+    fn poll(body: &mut StreamBody) -> Frame {
+        let mut cx = Context::from_waker(std::task::Waker::noop());
+        http_body::Body::poll_frame(Pin::new(body), &mut cx)
+    }
+
+    /// The size of a data frame; panics on anything else.
+    fn frame_len(frame: Frame) -> usize {
+        match frame {
+            Poll::Ready(Some(Ok(frame))) => frame.into_data().unwrap().len(),
+            other => panic!(
+                "expected a data frame, got {:?}",
+                other.map(|f| f.map(|r| r.is_ok()))
+            ),
+        }
+    }
+
+    fn source(chunks: Vec<Bytes>) -> Source {
+        Box::pin(stream::iter(chunks.into_iter().map(Ok)))
+    }
+
+    // @lat: [[tests#vercel-blob#Bodies go out in small frames]]
+    #[test]
+    fn bodies_go_out_in_small_frames() {
+        let chunk = Bytes::from(vec![0u8; 3 * FRAME + 8]);
+        let (mut body, _) = StreamBody::new(source(vec![chunk]), None, Progress::new());
+        let frames: Vec<usize> = (0..4).map(|_| frame_len(poll(&mut body))).collect();
+        assert_eq!(frames, [FRAME, FRAME, FRAME, 8]);
+        assert!(matches!(poll(&mut body), Poll::Ready(None)));
+    }
+
+    // @lat: [[tests#vercel-blob#Known lengths hold the last frame until the end]]
+    #[test]
+    fn known_lengths_hold_the_last_frame_until_the_end() {
+        let exact = || Bytes::from(vec![0u8; 1024]);
+        // The source has not said it ended: the final bytes wait.
+        let waiting = Box::pin(stream::iter([Ok(exact())]).chain(stream::pending()));
+        let (mut body, _) = StreamBody::new(waiting, Some(1024), Progress::new());
+        assert!(poll(&mut body).is_pending());
+
+        // It ended: the final frame goes, and hyper need not poll again.
+        let (mut body, _) = StreamBody::new(source(vec![exact()]), Some(1024), Progress::new());
+        assert_eq!(frame_len(poll(&mut body)), 1024);
+
+        // It grew right at the declared length: the body fails instead of
+        // stopping there.
+        let grown = source(vec![exact(), Bytes::from_static(b"!")]);
+        let (mut body, mut failed) = StreamBody::new(grown, Some(1024), Progress::new());
+        assert!(matches!(
+            poll(&mut body),
+            Poll::Ready(Some(Err(SourceFailed)))
+        ));
+        let err = failed.try_recv().unwrap();
+        assert!(err.to_string().contains("changed size"), "{err}");
+    }
 
     /// A stream over a fixed list of items.
     fn items<T: Send + Unpin + 'static>(

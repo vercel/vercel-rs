@@ -492,10 +492,18 @@ impl GetBlob {
         let Some((mut body, rt)) = self.body.take() else {
             return Ok(None);
         };
-        let (body, chunk) = rt.run(async move {
+        let run = rt.run(async move {
             let chunk = body.next().await;
             (body, chunk)
-        })?;
+        });
+        // A failed run (cancelled or panicked) lost the body with it.
+        let (body, chunk) = match run {
+            Ok(done) => done,
+            Err(err) => {
+                self.failed = true;
+                return Err(err);
+            }
+        };
         match chunk {
             Some(Ok(chunk)) => {
                 self.body = Some((body, rt));
@@ -624,10 +632,11 @@ impl fmt::Debug for MultipartUpload {
 /// runtime's blocking pool, with the reader moved into the task and back:
 /// exclusive ownership instead of a lock.
 fn read_source<R: io::Read + Send + 'static>(reader: R) -> crate::upload::Source {
-    type Read<R> = tokio::task::JoinHandle<(R, io::Result<Bytes>)>;
+    type Read<R> = tokio::task::JoinHandle<((R, Vec<u8>), io::Result<Bytes>)>;
 
     struct BlockingReads<R> {
-        reader: Option<R>,
+        /// The reader and its scratch buffer, moved to each read and back.
+        reader: Option<(R, Vec<u8>)>,
         pending: Option<Read<R>>,
     }
 
@@ -645,16 +654,16 @@ fn read_source<R: io::Read + Send + 'static>(reader: R) -> crate::upload::Source
             let this = &mut *self;
             loop {
                 if this.pending.is_none() {
-                    let Some(mut reader) = this.reader.take() else {
+                    let Some((mut reader, mut buf)) = this.reader.take() else {
                         return Poll::Ready(None); // finished or failed
                     };
                     this.pending = Some(tokio::task::spawn_blocking(move || {
-                        let mut buf = vec![0; crate::upload::READ_CHUNK];
-                        let read = reader.read(&mut buf).map(|n| {
-                            buf.truncate(n);
-                            Bytes::from(buf)
-                        });
-                        (reader, read)
+                        // One zeroed buffer for every read; each chunk copies only
+                        // what was read, so a short read keeps no spare capacity.
+                        let read = reader
+                            .read(&mut buf)
+                            .map(|n| Bytes::copy_from_slice(buf.get(..n).unwrap_or_default()));
+                        ((reader, buf), read)
                     }));
                 }
                 let Some(pending) = this.pending.as_mut() else {
@@ -685,7 +694,49 @@ fn read_source<R: io::Read + Send + 'static>(reader: R) -> crate::upload::Source
     }
 
     Box::pin(BlockingReads {
-        reader: Some(reader),
+        reader: Some((reader, vec![0; crate::upload::READ_CHUNK])),
         pending: None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::panic)] // a panicking body is the point
+
+    use super::*;
+
+    /// A body whose first poll panics, failing the runtime call reading it.
+    struct Panics;
+
+    impl http_body::Body for Panics {
+        type Data = Bytes;
+        type Error = io::Error;
+
+        fn poll_frame(
+            self: Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<Option<std::result::Result<http_body::Frame<Bytes>, io::Error>>>
+        {
+            panic!("the body failed");
+        }
+    }
+
+    // @lat: [[tests#vercel-blob#Blocking reads stay failed after a failed call]]
+    #[test]
+    fn blocking_reads_stay_failed_after_a_failed_call() {
+        let url = "https://store.public.blob.vercel-storage.com/a.txt";
+        let meta = crate::GetBlob::from_response(url, http::Response::new(Bytes::new())).unwrap();
+        let body = BodyStream::new(reqwest::Body::wrap(Panics), Duration::from_secs(5));
+        let mut download = GetBlob {
+            meta,
+            body: Some((body, Rt::start().unwrap())),
+            buffered: Bytes::new(),
+            failed: false,
+        };
+        let mut buf = [0u8; 8];
+        assert!(io::Read::read(&mut download, &mut buf).is_err());
+        // The body went down with the call: a later read must not report a
+        // clean end of the blob.
+        assert!(io::Read::read(&mut download, &mut buf).is_err());
+    }
 }

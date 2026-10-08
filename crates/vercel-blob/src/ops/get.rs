@@ -65,8 +65,9 @@ impl GetRequest {
         self
     }
 
-    /// Overrides the client's timeout. It covers the whole download,
-    /// including reading the body, so raise it for large blobs.
+    /// Overrides the client's timeout. It bounds the wait for the response
+    /// and then each wait for more of the body, not the whole download, so a
+    /// large blob that keeps arriving needs no longer timeout.
     pub fn timeout(mut self, timeout: Duration) -> Self {
         self.timeout = Some(timeout);
         self
@@ -115,6 +116,13 @@ impl GetRequest {
                         let head = head.send().await?;
                         let url = Url::parse(&head.url)
                             .map_err(|_| Error::invalid_input("invalid blob URL"))?;
+                        // Like a URL argument, the service's answer must name a
+                        // Blob store before any token can be sent to it.
+                        if !pathname::is_blob_host(&url) {
+                            return Err(Error::invalid_input(
+                                "the blob's URL does not point to a Vercel Blob store",
+                            ));
+                        }
                         // `resolved` predates the lookup; the download resolves anew.
                         (url, head.pathname, head.download_url)
                     }

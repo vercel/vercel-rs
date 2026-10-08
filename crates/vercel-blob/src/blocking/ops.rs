@@ -109,6 +109,8 @@ blocking_request! {
     #[derive(Clone, Debug)]
     /// Creates a folder entry; see [`crate::ops::CreateFolderRequest`].
     CreateFolderRequest(crate::ops::CreateFolderRequest) -> Folder, wrap = |folder, _| folder;
+    /// The store's access level (default public).
+    fn access(access: Access);
     /// Succeeds even if the folder already exists.
     fn allow_overwrite(allow_overwrite: bool);
     /// Overrides the client's request timeout.
@@ -125,7 +127,8 @@ blocking_request! {
     fn use_cache(use_cache: bool);
     /// Sends `If-None-Match`.
     fn if_none_match(etag: impl Into<String>);
-    /// Overrides the client's timeout for the whole download.
+    /// Overrides the client's timeout: the longest wait for the response or
+    /// for more of the body, not for the whole download.
     fn timeout(timeout: Duration);
 }
 

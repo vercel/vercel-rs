@@ -117,7 +117,7 @@ async fn read_stored(
     Ok(download.bytes().await?.to_vec())
 }
 
-/// Remote blobs under `prefix`, keyed by their path relative to it.
+/// Remote files under `prefix`, keyed by their path relative to it.
 async fn remote_blobs(
     client: &BlobClient,
     prefix: &str,
@@ -125,7 +125,12 @@ async fn remote_blobs(
     let mut blobs = BTreeMap::new();
     let mut pages = client.list().prefix(prefix).pages();
     while let Some(page) = pages.next_page().await {
-        for blob in page?.blobs {
+        // Folder markers (`dir/`) are not files: never upload or prune them.
+        for blob in page?
+            .blobs
+            .into_iter()
+            .filter(|b| !b.pathname.ends_with('/'))
+        {
             let name = blob
                 .pathname
                 .strip_prefix(prefix)
