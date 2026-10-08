@@ -142,7 +142,9 @@ pub use error::{Error, Result};
 pub use multipart::MultipartUpload;
 pub use pages::ListPages;
 pub use progress::UploadProgress;
-pub use types::{Access, Folder, HeadBlob, ListBlob, ListMode, ListPage, Part, PutBlob};
+pub use types::{
+    Access, Folder, HeadBlob, HeadBlobHeaders, ListBlob, ListMode, ListPage, Part, PutBlob,
+};
 
 /// URLs accepted by [`BlobRef`] (re-exported from `url` via reqwest).
 pub use reqwest::Url;

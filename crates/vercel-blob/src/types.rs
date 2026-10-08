@@ -1,7 +1,7 @@
 //! Options and response types.
 
 use std::fmt;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::SystemTime;
 
 use serde::Deserialize;
 
@@ -86,8 +86,15 @@ pub struct PutBlob {
     pub etag: Option<String>,
 }
 
-/// Blob metadata returned by [`head`](crate::BlobClient::head). Build one
-/// from [`Default`] like [`PutBlob`].
+/// Blob metadata returned by [`head`](crate::BlobClient::head).
+///
+/// Use [`HeadBlob::new`] to construct one with explicit metadata, for example
+/// in a test double. There is no `Default`: an unknown size or upload time
+/// must not silently become zero or the Unix epoch.
+///
+/// ```compile_fail
+/// let head = vercel_blob::HeadBlob::default();
+/// ```
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
@@ -115,6 +122,13 @@ pub struct HeadBlob {
 }
 
 /// One blob in a [`ListPage`].
+///
+/// Use [`ListBlob::new`] to construct one with explicit metadata. Like
+/// [`HeadBlob`], this type has no `Default`.
+///
+/// ```compile_fail
+/// let blob = vercel_blob::ListBlob::default();
+/// ```
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
@@ -155,35 +169,113 @@ pub struct ListPage {
     pub folders: Vec<String>,
 }
 
-macro_rules! default_with_epoch {
-    ($($ty:ident { $($field:ident),* }),*) => {$(
-        impl Default for $ty {
-            /// Empty strings, zero size and `uploaded_at` at the Unix epoch.
-            fn default() -> Self {
-                Self { uploaded_at: UNIX_EPOCH, $($field: Default::default()),* }
-            }
-        }
-    )*};
+/// Stored content headers required when constructing a [`HeadBlob`].
+///
+/// These are grouped to keep its constructor's argument list short; they do
+/// not convert or normalize another Blob response type.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct HeadBlobHeaders {
+    /// The stored content type.
+    pub content_type: String,
+    /// The stored `Content-Disposition`.
+    pub content_disposition: String,
+    /// The stored `Cache-Control`.
+    pub cache_control: String,
 }
-default_with_epoch!(
-    HeadBlob {
-        url,
-        download_url,
-        pathname,
-        size,
-        content_type,
-        content_disposition,
-        cache_control,
-        etag
-    },
-    ListBlob {
-        url,
-        download_url,
-        pathname,
-        size,
-        etag
+
+impl HeadBlobHeaders {
+    /// Supplies all stored content headers without inventing missing values.
+    pub fn new(
+        content_type: impl Into<String>,
+        content_disposition: impl Into<String>,
+        cache_control: impl Into<String>,
+    ) -> Self {
+        Self {
+            content_type: content_type.into(),
+            content_disposition: content_disposition.into(),
+            cache_control: cache_control.into(),
+        }
     }
-);
+}
+
+impl HeadBlob {
+    /// Constructs metadata with every required field supplied by the caller.
+    ///
+    /// A zero size is valid for an empty blob, but must be chosen explicitly.
+    /// `etag` starts as `None`; assign it when an ETag is known.
+    ///
+    /// ```
+    /// use std::time::{Duration, UNIX_EPOCH};
+    /// use vercel_blob::{HeadBlob, HeadBlobHeaders};
+    ///
+    /// let head = HeadBlob::new(
+    ///     "https://store.public.blob.vercel-storage.com/a.txt",
+    ///     "https://store.public.blob.vercel-storage.com/a.txt?download=1",
+    ///     "a.txt",
+    ///     5,
+    ///     UNIX_EPOCH + Duration::from_secs(1_705_314_600),
+    ///     HeadBlobHeaders::new("text/plain", "inline", "max-age=60"),
+    /// );
+    /// assert_eq!(head.size, 5);
+    /// ```
+    pub fn new(
+        url: impl Into<String>,
+        download_url: impl Into<String>,
+        pathname: impl Into<String>,
+        size: u64,
+        uploaded_at: SystemTime,
+        headers: HeadBlobHeaders,
+    ) -> Self {
+        Self {
+            url: url.into(),
+            download_url: download_url.into(),
+            pathname: pathname.into(),
+            size,
+            uploaded_at,
+            content_type: headers.content_type,
+            content_disposition: headers.content_disposition,
+            cache_control: headers.cache_control,
+            etag: None,
+        }
+    }
+}
+
+impl ListBlob {
+    /// Constructs a list item with every required field supplied by the caller.
+    ///
+    /// `etag` starts as `None`; assign it when an ETag is known. No size or
+    /// upload timestamp is inferred from another result type.
+    ///
+    /// ```
+    /// use std::time::{Duration, UNIX_EPOCH};
+    ///
+    /// let blob = vercel_blob::ListBlob::new(
+    ///     "https://store.public.blob.vercel-storage.com/a.txt",
+    ///     "https://store.public.blob.vercel-storage.com/a.txt?download=1",
+    ///     "a.txt",
+    ///     5,
+    ///     UNIX_EPOCH + Duration::from_secs(1_705_314_600),
+    /// );
+    /// assert_eq!(blob.pathname, "a.txt");
+    /// ```
+    pub fn new(
+        url: impl Into<String>,
+        download_url: impl Into<String>,
+        pathname: impl Into<String>,
+        size: u64,
+        uploaded_at: SystemTime,
+    ) -> Self {
+        Self {
+            url: url.into(),
+            download_url: download_url.into(),
+            pathname: pathname.into(),
+            size,
+            uploaded_at,
+            etag: None,
+        }
+    }
+}
 
 impl ListPage {
     /// The cursor for the next page, or `None` on the last page.
@@ -248,6 +340,45 @@ mod tests {
             head.uploaded_at,
             UNIX_EPOCH + Duration::from_secs(1_705_314_600)
         );
+    }
+
+    // @lat: [[tests#vercel-blob#Metadata responses reject missing required fields]]
+    #[test]
+    fn metadata_responses_reject_missing_required_fields() {
+        let payload = serde_json::json!({
+            "url": "https://s.public.blob.vercel-storage.com/a.txt",
+            "downloadUrl": "https://s.public.blob.vercel-storage.com/a.txt?download=1",
+            "pathname": "a.txt",
+            "size": 0,
+            "uploadedAt": "2024-01-15T10:30:00.000Z",
+            "contentType": "text/plain",
+            "contentDisposition": "inline",
+            "cacheControl": "max-age=60"
+        });
+        let head: HeadBlob = serde_json::from_value(payload.clone()).unwrap();
+        let listed: ListBlob = serde_json::from_value(payload.clone()).unwrap();
+        // Zero is real data for an empty blob, not a substitute for missing size.
+        assert_eq!(head.size, 0);
+        assert_eq!(listed.size, 0);
+        assert_eq!(head.uploaded_at, listed.uploaded_at);
+        assert_ne!(head.uploaded_at, UNIX_EPOCH);
+
+        for field in ["url", "downloadUrl", "pathname", "size", "uploadedAt"] {
+            let mut incomplete = payload.clone();
+            incomplete.as_object_mut().unwrap().remove(field);
+            assert!(serde_json::from_value::<HeadBlob>(incomplete.clone()).is_err());
+            assert!(serde_json::from_value::<ListBlob>(incomplete).is_err());
+        }
+        let mut list_payload = payload.clone();
+        for field in ["contentType", "contentDisposition", "cacheControl"] {
+            let mut incomplete = payload.clone();
+            incomplete.as_object_mut().unwrap().remove(field);
+            assert!(serde_json::from_value::<HeadBlob>(incomplete).is_err());
+            list_payload.as_object_mut().unwrap().remove(field);
+        }
+        // List results omit head-only metadata; they remain a distinct shape.
+        assert!(serde_json::from_value::<ListBlob>(list_payload.clone()).is_ok());
+        assert!(serde_json::from_value::<HeadBlob>(list_payload).is_err());
     }
 
     #[test]

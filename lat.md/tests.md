@@ -152,7 +152,11 @@ Request builders implement `IntoFuture`, so `.send()` is optional, and the await
 
 ### Result types are constructible for test doubles
 
-Code outside the crate can build `PutBlob`, `HeadBlob` and `Part` from `Default` or constructors, so applications can fake the SDK in their own tests.
+External code constructs `HeadBlob` and `ListBlob` with explicit fields and preserves their size/time, URLs and content metadata. ETags remain optional and results still target BlobRef; other test-double construction stays available.
+
+### Metadata responses reject missing required fields
+
+Head and list JSON must supply URL, download URL, pathname, size and upload time. Head additionally requires its content headers; list omits them. A supplied zero size is valid, but absent data never becomes zero or the epoch.
 
 ### Multipart uploads split, retry and order parts
 

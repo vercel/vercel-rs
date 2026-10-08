@@ -8,7 +8,8 @@ use std::time::{Duration, UNIX_EPOCH};
 use serde_json::json;
 use support::{MockServer, Reply, TOKEN, head_response, put_response};
 use vercel_blob::{
-    Access, BlobClient, BlobRef, Error, HeadBlob, ListMode, Part, PutBlob, UploadProgress,
+    Access, BlobClient, BlobRef, Error, HeadBlob, HeadBlobHeaders, ListBlob, ListMode, Part,
+    PutBlob, UploadProgress,
 };
 
 // @lat: [[tests#vercel-blob#Put sends the Blob wire format]]
@@ -682,11 +683,42 @@ fn result_types_are_constructible_for_test_doubles() {
     let mut put = PutBlob::default();
     put.url = "https://store.public.blob.vercel-storage.com/a.txt".into();
     put.pathname = "a.txt".into();
-    let mut head = HeadBlob::default();
-    head.size = 5;
-    assert_eq!(head.uploaded_at, std::time::UNIX_EPOCH);
+    let url = "https://store.public.blob.vercel-storage.com/a.txt";
+    let download_url = "https://store.public.blob.vercel-storage.com/a.txt?download=1";
+    let uploaded_at = UNIX_EPOCH + Duration::from_secs(1_705_314_600);
+    let mut head = HeadBlob::new(
+        url,
+        download_url,
+        "a.txt",
+        5,
+        uploaded_at,
+        HeadBlobHeaders::new("text/plain", "inline", "max-age=60"),
+    );
+    assert_eq!(head.url, url);
+    assert_eq!(head.download_url, download_url);
+    assert_eq!(head.pathname, "a.txt");
+    assert_eq!(head.size, 5);
+    assert_eq!(head.uploaded_at, uploaded_at);
+    assert_eq!(head.content_type, "text/plain");
+    assert_eq!(head.content_disposition, "inline");
+    assert_eq!(head.cache_control, "max-age=60");
+    assert_eq!(head.etag, None);
+    head.etag = Some("head-etag".into());
+
+    let mut listed = ListBlob::new(url, download_url, "a.txt", 7, uploaded_at);
+    assert_eq!(listed.url, url);
+    assert_eq!(listed.download_url, download_url);
+    assert_eq!(listed.pathname, "a.txt");
+    assert_eq!(listed.size, 7);
+    assert_eq!(listed.uploaded_at, uploaded_at);
+    assert_eq!(listed.etag, None);
+    listed.etag = Some("list-etag".into());
+    assert_eq!(head.etag.as_deref(), Some("head-etag"));
+    assert_eq!(listed.etag.as_deref(), Some("list-etag"));
     assert_eq!(Part::new(1, "e").etag, "e");
     assert_eq!(BlobRef::from(&put).to_string(), put.url);
+    assert_eq!(BlobRef::from(&head).to_string(), url);
+    assert_eq!(BlobRef::from(&listed).to_string(), url);
 }
 
 const MIB: usize = 1024 * 1024;
