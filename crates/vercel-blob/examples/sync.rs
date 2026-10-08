@@ -18,9 +18,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
-use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 use vercel_blob::{Access, BlobClient, ListBlob};
 
@@ -48,15 +46,20 @@ async fn main() -> Result<(), Error> {
 
     // 2. Bring each file up to date: skip it if the stored bytes already
     //    match, otherwise upload it and read it back.
-    let limit = Arc::new(Semaphore::new(CONCURRENCY));
     let mut tasks: JoinSet<Result<bool, Error>> = JoinSet::new();
+    let mut uploaded = 0;
     for (name, path) in &local {
+        // At most CONCURRENCY files at once: wait for one before the next.
+        if tasks.len() >= CONCURRENCY
+            && let Some(result) = tasks.join_next().await
+            && result??
+        {
+            uploaded += 1;
+        }
         let (client, path) = (client.clone(), path.clone());
         let pathname = format!("{prefix}{name}");
         let remote_size = remote.get(name).map(|blob| blob.size);
-        let permit = limit.clone().acquire_owned().await?;
         tasks.spawn(async move {
-            let _permit = permit; // released when this file is done
             let bytes = tokio::fs::read(&path).await?;
             if remote_size == Some(bytes.len() as u64)
                 && read_stored(&client, &pathname, access).await? == bytes
@@ -76,7 +79,6 @@ async fn main() -> Result<(), Error> {
             Ok(true)
         });
     }
-    let mut uploaded = 0;
     while let Some(result) = tasks.join_next().await {
         if result?? {
             uploaded += 1;
