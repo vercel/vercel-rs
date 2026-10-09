@@ -29,12 +29,18 @@
 //! completes (the work runs on the client's own thread) but holds up the
 //! caller's executor thread while it waits.
 //!
+//! Callbacks and token providers may run on a blocking client's runtime
+//! thread. Blocking SDK calls from there fail immediately with a
+//! configuration error instead of waiting forever for that same thread. Queue
+//! follow-up work outside the callback, or use the async client in async code.
+//!
 //! The client builds its own connection pool, so pooled connections never
 //! outlive the runtime that drives them. The runtime thread exits when the
 //! last clone of the client (and of anything it returned) is dropped.
 
 pub mod ops;
 
+use std::cell::Cell;
 use std::fmt;
 use std::future::Future;
 use std::io;
@@ -258,6 +264,11 @@ impl fmt::Debug for Rt {
     }
 }
 
+thread_local! {
+    /// Set on every blocking client runtime thread.
+    static ON_BLOCKING_RUNTIME: Cell<bool> = const { Cell::new(false) };
+}
+
 fn runtime_error(message: impl fmt::Display) -> Error {
     Error::Core(vercel_core::Error::config(format!(
         "blocking client runtime: {message}"
@@ -271,6 +282,7 @@ impl Rt {
         std::thread::Builder::new()
             .name("vercel-blob-blocking".into())
             .spawn(move || {
+                ON_BLOCKING_RUNTIME.with(|flag| flag.set(true));
                 let runtime = match tokio::runtime::Builder::new_current_thread()
                     .enable_all()
                     .build()
@@ -301,6 +313,13 @@ impl Rt {
         &self,
         future: impl Future<Output = T> + Send + 'static,
     ) -> Result<T> {
+        // Any SDK runtime thread could be needed to make progress for the
+        // waiting call, including in cycles between different clients.
+        if ON_BLOCKING_RUNTIME.with(Cell::get) {
+            return Err(runtime_error(
+                "cannot make a blocking SDK call from a blocking client callback or token provider; queue the call outside it",
+            ));
+        }
         let (tx, rx) = mpsc::sync_channel(1);
         drop(self.0.handle.spawn(async move {
             let _ = tx.send(future.await);

@@ -67,7 +67,9 @@ impl GetRequest {
 
     /// Overrides the client's timeout. It bounds the wait for the response
     /// and then each wait for more of the body, not the whole download, so a
-    /// large blob that keeps arriving needs no longer timeout.
+    /// large blob that keeps arriving needs no longer timeout. A pathname
+    /// lookup for a token without a store id is a separate `head` request
+    /// with the same duration; see [timeout scopes](crate::BlobClientBuilder::timeout).
     pub fn timeout(mut self, timeout: Duration) -> Self {
         self.timeout = Some(timeout);
         self

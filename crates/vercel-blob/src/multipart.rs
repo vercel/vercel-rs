@@ -48,10 +48,11 @@ pub(crate) const PART_NUMBER: HeaderName = HeaderName::from_static("x-mpu-part-n
 ///   listed or deleted through the API, and what happens to them is up to the
 ///   service.
 /// - **Resuming:** the handle is plain data. Persist [`pathname`](Self::pathname),
-///   [`upload_id`](Self::upload_id), [`key`](Self::key) and every returned
-///   [`Part`]; later (even in another process) rebuild the handle with
-///   [`BlobClient::resume_multipart_upload`], upload the missing parts and
-///   complete with all of them.
+///   [`upload_id`](Self::upload_id), [`key`](Self::key), every returned
+///   [`Part`] and the creation options (access, content type, random suffix,
+///   overwrite and cache max age). Later, even in another process, rebuild the
+///   handle with [`BlobClient::resume_multipart_upload`], set the same options,
+///   upload missing parts and complete with all of them.
 /// - Misuse such as completing twice or uploading after completion is not
 ///   prevented statically; the service rejects it.
 #[derive(Clone)]

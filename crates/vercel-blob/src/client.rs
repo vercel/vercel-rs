@@ -230,9 +230,9 @@ impl BlobClient {
     }
 
     /// Rebuilds the handle of an upload started earlier (possibly in another
-    /// process) from its persisted ids, to upload the remaining parts and
-    /// complete it. See [`MultipartUpload`](crate::MultipartUpload)'s
-    /// lifecycle notes.
+    /// process) from its persisted ids and creation options, to upload the
+    /// remaining parts and complete it. See
+    /// [`MultipartUpload`](crate::MultipartUpload)'s lifecycle notes.
     ///
     /// ```no_run
     /// # async fn run(client: vercel_blob::BlobClient, saved: Vec<(u32, String)>) -> vercel_blob::Result<()> {
@@ -316,15 +316,44 @@ impl BlobClientBuilder {
         self
     }
 
-    /// Timeout for each request (default [`BlobClient::DEFAULT_TIMEOUT`]).
-    /// Applied per request, so it also governs injected pools. Operations can
-    /// override it.
+    /// Timeout for each HTTP request attempt (default
+    /// [`BlobClient::DEFAULT_TIMEOUT`]). Applied per request, so it also governs
+    /// injected pools. Operations can override it.
     ///
-    /// Requests without a body (head, list, ...) must finish within
-    /// it. Uploads and downloads are bounded by inactivity instead: each pause
-    /// while sending or receiving, and the wait for the response, so a steady
-    /// large transfer may take longer. After an upload body is sent, the wait
-    /// also allows 1 s per 8 MiB, the time the service takes to store it.
+    /// This is **not** a deadline for the whole `send()`: retries, backoff,
+    /// preliminary lookups and multipart steps can add time. To cap an entire
+    /// operation, wrap its future in `tokio::time::timeout` (or a blocking
+    /// call in your own deadline). Cancelling locally does not prove that the
+    /// service did not complete the request.
+    ///
+    /// ```no_run
+    /// # async fn run(client: vercel_blob::BlobClient) -> Result<(), Box<dyn std::error::Error>> {
+    /// use std::time::Duration;
+    ///
+    /// let head = tokio::time::timeout(Duration::from_secs(10), client.head("a.txt")).await??;
+    /// # drop(head); Ok(()) }
+    /// ```
+    ///
+    /// # Timeout scopes
+    ///
+    /// - **Retries:** every API attempt gets a fresh timeout. Backoff and later
+    ///   attempts are additional time.
+    /// - **Requests without a body** (`head`, `list`, `create_folder`, `copy`
+    ///   and multipart creation) must finish each attempt within it.
+    /// - **Requests with a body** (`put`, `put_file`, `put_stream`, parts,
+    ///   multipart completion and `delete`) are bounded by inactivity: sending
+    ///   bytes restarts the timer, so a steady attempt can take longer. Once the
+    ///   full upload body is sent, the wait may also allow 1 s per 8 MiB for
+    ///   storage; any response ends that allowance.
+    /// - **Multipart uploads** time creation, each part and completion
+    ///   separately; there is no shared deadline. Streamed sources also fail when
+    ///   waiting for their next chunk exceeds the timeout.
+    /// - **Downloads** bound the wait for response headers and then each wait for
+    ///   more body. Pathname lookups in `get` (for tokens without a store id) and
+    ///   `copy` use a separate `head` request with the same duration.
+    ///
+    /// A larger value permits longer stalls; it does not limit how long a
+    /// continuously progressing transfer may take.
     pub fn timeout(mut self, timeout: Duration) -> Self {
         self.timeout = Some(timeout);
         self

@@ -1958,29 +1958,44 @@ async fn resolved_urls_must_be_blob_hosts() {
 #[tokio::test]
 async fn responses_end_the_storage_allowance() {
     // A 16 MiB body earns 2 s, but once the response starts, only the
-    // timeout applies to it: a body that then stalls fails promptly.
-    let server = MockServer::start([Reply::Partial {
-        status: 200,
-        total: 100,
-        body: b"{".to_vec(),
-    }])
-    .await;
-    let client = client_with_timeout(&server, Duration::from_millis(500));
-    let big = futures_util::stream::iter([Ok::<_, std::io::Error>(vec![0u8; 16 << 20])]);
-    let started = std::time::Instant::now();
-    let err = tokio::time::timeout(
-        Duration::from_secs(10),
-        client.put_stream("a.bin", big).send(),
-    )
-    .await
-    .expect("stalled response hung")
-    .unwrap_err();
-    assert!(err.is_timeout(), "{err:?}");
-    assert!(
-        started.elapsed() < Duration::from_millis(1500),
-        "{:?}",
-        started.elapsed()
-    );
+    // timeout applies to it: a body that then stalls fails promptly. The
+    // delayed case proves the active timer is shortened after the allowance.
+    for (delay, min, max) in [
+        (Duration::ZERO, Duration::ZERO, Duration::from_millis(1500)),
+        (
+            Duration::from_millis(800),
+            Duration::from_millis(1200),
+            Duration::from_millis(1900),
+        ),
+    ] {
+        let stalled = Reply::Partial {
+            status: 200,
+            total: 100,
+            body: b"{".to_vec(),
+        };
+        let reply = if delay.is_zero() {
+            stalled
+        } else {
+            Reply::After(delay, Box::new(stalled))
+        };
+        let server = MockServer::start([reply]).await;
+        let client = client_with_timeout(&server, Duration::from_millis(500));
+        let big = futures_util::stream::iter([Ok::<_, std::io::Error>(vec![0u8; 16 << 20])]);
+        let started = std::time::Instant::now();
+        let err = tokio::time::timeout(
+            Duration::from_secs(10),
+            client.put_stream("a.bin", big).send(),
+        )
+        .await
+        .expect("stalled response hung")
+        .unwrap_err();
+        let elapsed = started.elapsed();
+        assert!(err.is_timeout(), "{delay:?}: {err:?}");
+        assert!(
+            (min..max).contains(&elapsed),
+            "{delay:?}: {elapsed:?}, expected {min:?}..{max:?}"
+        );
+    }
 }
 
 // @lat: [[tests#vercel-blob#Multipart parts are bounded by inactivity]]

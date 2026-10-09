@@ -370,3 +370,30 @@ fn blocking_uploads_report_progress() {
     assert_eq!(events.first(), Some(&(0, None)));
     assert_eq!(events.last(), Some(&(100 * 1024, Some(100 * 1024))));
 }
+
+// @lat: [[tests#vercel-blob#Blocking callbacks cannot reenter the runtime]]
+#[test]
+fn blocking_callbacks_cannot_reenter_the_runtime() {
+    let (_rt, server) = server([Reply::json(200, put_response("a.txt"))]);
+    let client = server.blocking_client();
+    let same_client = client.clone();
+    let (results, received) = std::sync::mpsc::channel();
+    client
+        .put("a.txt", "hello")
+        .on_progress(move |_| {
+            // The callback runs on the runtime this nested call would need.
+            let result = same_client.head("").send();
+            results.send(result.map(drop)).unwrap();
+        })
+        .send()
+        .unwrap();
+    let err = received
+        .recv_timeout(std::time::Duration::from_secs(1))
+        .expect("nested call returned promptly")
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("cannot make a blocking SDK call"),
+        "{err}"
+    );
+    assert_eq!(server.requests().len(), 1, "nested call sent nothing");
+}

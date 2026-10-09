@@ -5,7 +5,7 @@ Rust SDK for [Vercel Blob](https://vercel.com/docs/vercel-blob): object storage 
 - Async on tokio, with an optional synchronous API (feature `blocking`).
 - Same behaviour as Vercel's other Blob SDKs (endpoints, headers, retries, error codes); idiomatic Rust interface.
 - Streams uploads and downloads without buffering them whole: files, any byte stream, multipart, atomic saves to disk.
-- Portable: pure-Rust TLS that trusts the host certificate store, no system libraries, static musl builds.
+- Portable: rustls TLS that trusts the host certificate store, no system libraries, static musl builds.
 
 ```sh
 cargo add vercel-blob

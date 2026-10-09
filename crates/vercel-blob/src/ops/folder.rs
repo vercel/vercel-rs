@@ -41,7 +41,9 @@ impl CreateFolderRequest {
         self
     }
 
-    /// Overrides the client's request timeout for this operation.
+    /// Overrides the client's timeout for each request attempt. Retries and
+    /// backoff can make `send()` take longer; see
+    /// [timeout scopes](crate::BlobClientBuilder::timeout).
     pub fn timeout(mut self, timeout: Duration) -> Self {
         self.timeout = Some(timeout);
         self

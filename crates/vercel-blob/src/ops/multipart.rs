@@ -153,7 +153,9 @@ impl UploadPartRequest {
         self
     }
 
-    /// Overrides the upload's (or else the client's) timeout for this part.
+    /// Overrides the upload's (or else the client's) timeout for this part's
+    /// attempts. Sending bytes restarts the inactivity timer; see
+    /// [timeout scopes](crate::BlobClientBuilder::timeout).
     pub fn timeout(mut self, timeout: Duration) -> Self {
         self.timeout = Some(timeout);
         self
@@ -203,7 +205,9 @@ impl CompleteMultipartUploadRequest {
         }
     }
 
-    /// Overrides the client's request timeout for this operation.
+    /// Overrides the upload's (or else the client's) timeout for completion
+    /// attempts. The JSON body makes it an inactivity limit; see
+    /// [timeout scopes](crate::BlobClientBuilder::timeout).
     pub fn timeout(mut self, timeout: Duration) -> Self {
         self.timeout = Some(timeout);
         self

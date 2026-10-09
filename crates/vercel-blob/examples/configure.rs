@@ -31,7 +31,8 @@ async fn main() -> vercel_blob::Result<()> {
         .retry(RetryPolicy::new(2))
         .build()?;
 
-    // A client for big transfers: long timeout, same pool.
+    // A client tolerating longer stalls, same pool. Progressing transfers can
+    // already outlast the timeout; this is not a total transfer budget.
     let bulk = BlobClient::builder()
         .token(secret.clone())
         .http_client(pool)

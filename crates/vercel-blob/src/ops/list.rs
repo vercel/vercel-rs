@@ -56,7 +56,9 @@ impl ListRequest {
         self
     }
 
-    /// Overrides the client's request timeout for each page request.
+    /// Overrides the client's timeout for each page request attempt. Retries,
+    /// backoff and later pages are additional time; see
+    /// [timeout scopes](crate::BlobClientBuilder::timeout).
     pub fn timeout(mut self, timeout: Duration) -> Self {
         self.timeout = Some(timeout);
         self

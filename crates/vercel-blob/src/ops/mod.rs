@@ -133,8 +133,10 @@ macro_rules! put_option_setters {
             /// (the service default is one month).
             fn cache_control_max_age(max_age: std::time::Duration) => options.cache_control_max_age = Some(max_age));
         crate::ops::put_option_setters!(@setter $mode;
-            /// Overrides the client's request timeout. For a resumed upload,
-            /// this is the default for its part and completion requests.
+            /// Overrides the client's per-request timeout for this operation. For
+            /// a resumed upload, it is the default for later part and completion
+            /// requests. See [timeout scopes](crate::BlobClientBuilder::timeout)
+            /// for retries, inactivity, multipart and lookup behavior.
             fn timeout(timeout: std::time::Duration) => timeout = Some(timeout));
     };
     (@setter direct; $(#[$doc:meta])* fn $setter:ident($arg:ident: $ty:ty)

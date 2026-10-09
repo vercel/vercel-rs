@@ -23,7 +23,9 @@ impl DeleteRequest {
         }
     }
 
-    /// Overrides the client's request timeout for this operation.
+    /// Overrides the client's timeout for each request attempt. The JSON body
+    /// makes it an inactivity limit, and retries are additional time; see
+    /// [timeout scopes](crate::BlobClientBuilder::timeout).
     pub fn timeout(mut self, timeout: Duration) -> Self {
         self.timeout = Some(timeout);
         self

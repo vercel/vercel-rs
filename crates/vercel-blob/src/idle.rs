@@ -69,9 +69,20 @@ impl Progress {
     }
 
     fn deadline(&self, idle: Duration) -> Instant {
+        self.wake_at(idle, None)
+    }
+
+    /// When `watch` should next look at the deadline. While the storage
+    /// allowance is active, a response can shorten the deadline without
+    /// waking the timer; rechecking within `idle` catches that exactly in time.
+    fn wake_at(&self, idle: Duration, now: Option<Instant>) -> Instant {
         let last = self.state.last.load(Ordering::Relaxed);
         let allowance = self.state.allowance.load(Ordering::Relaxed);
-        self.start + Duration::from_millis(last.saturating_add(allowance)) + idle
+        let deadline = self.start + Duration::from_millis(last.saturating_add(allowance)) + idle;
+        match now {
+            Some(now) if allowance > 0 => deadline.min(now + idle),
+            _ => deadline,
+        }
     }
 }
 
@@ -84,11 +95,12 @@ pub(crate) async fn watch<T>(
 ) -> Result<T> {
     let mut fut = std::pin::pin!(fut);
     loop {
-        let deadline = progress.deadline(idle);
-        if let Ok(result) = tokio::time::timeout_at(deadline, &mut fut).await {
+        let wake = progress.wake_at(idle, Some(Instant::now()));
+        if let Ok(result) = tokio::time::timeout_at(wake, &mut fut).await {
             return result;
         }
-        // Progress since the deadline was computed moves it on.
+        // Progress may have moved the deadline later, or a response may have
+        // ended the storage allowance and moved it earlier.
         if progress.deadline(idle) <= Instant::now() {
             return Err(Error::Timeout(idle));
         }

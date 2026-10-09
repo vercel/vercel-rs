@@ -250,7 +250,7 @@ A get by pathname whose `head` answer names a host outside Vercel Blob fails wit
 
 ### Responses end the storage allowance
 
-After a 16 MiB upload, a response whose body stalls fails after about the timeout, not the timeout plus the 2 s allowance.
+After a 16 MiB upload, a response whose body stalls fails after about the timeout, not the timeout plus the 2 s allowance. The case with headers delayed 800 ms checks that the active timer is shortened after the response arrives.
 
 ### Multipart parts are bounded by inactivity
 
@@ -291,6 +291,10 @@ Parallel parts, one retried after sending its whole body, report from `{0, total
 ### Blocking uploads report progress
 
 A blocking `put_reader` reports from `{0, None}` to `{len, Some(len)}`.
+
+### Blocking callbacks cannot reenter the runtime
+
+A blocking progress callback that calls a clone of the same client receives an immediate configuration error. The nested request sends nothing, and the outer upload still completes instead of deadlocking.
 
 ### URL schemes are case-insensitive
 

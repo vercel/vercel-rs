@@ -81,9 +81,9 @@
 //! Results carry a `download_url` that makes browsers save the file;
 //! [`download_url()`] builds one from a stored URL.
 //!
-//! Timeouts bound inactivity for uploads and downloads (each pause, and the
-//! wait for a response), so a steady large transfer can outlast them; see
-//! [`BlobClientBuilder::timeout`].
+//! Timeouts apply to each HTTP request attempt, not a whole operation. Uploads
+//! and downloads are bounded by inactivity, so a steady large transfer can
+//! outlast them; see [`BlobClientBuilder::timeout`].
 //!
 //! # Configuration
 //!

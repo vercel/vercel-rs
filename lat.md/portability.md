@@ -19,7 +19,7 @@ Prefer pure-Rust crates over C libraries; never link a system dynamic library.
 
 ## TLS
 
-TLS uses rustls, configured by vercel-core, and trusts the host's certificate store first so the SDK works behind enterprise TLS-terminating proxies.
+TLS uses rustls, configured by vercel-core, and trusts the host's certificate store first so the SDK works behind enterprise TLS-terminating proxies. Its crypto providers statically build C/assembly.
 
 [[crates/vercel-core/src/tls.rs#configure]] hands reqwest a preconfigured `ClientConfig`. Crypto provider precedence: an app-installed process default, then aws-lc-rs (default), then `ring` (opt-in). We never install a global provider.
 

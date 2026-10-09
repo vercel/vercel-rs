@@ -62,7 +62,8 @@ blocking_request! {
     #[derive(Clone, Debug)]
     /// Fetches blob metadata; see [`crate::ops::HeadRequest`].
     HeadRequest(crate::ops::HeadRequest) -> HeadBlob, wrap = |head, _| head;
-    /// Overrides the client's request timeout.
+    /// Overrides the client's per-attempt timeout; see
+    /// [`crate::ops::HeadRequest::timeout`].
     fn timeout(timeout: Duration);
 }
 
@@ -78,7 +79,8 @@ blocking_request! {
     fn cursor(cursor: impl Into<String>);
     /// Flat or folder-style listing.
     fn mode(mode: ListMode);
-    /// Overrides the client's request timeout for each page.
+    /// Overrides the client's per-page attempt timeout; see
+    /// [`crate::ops::ListRequest::timeout`].
     fn timeout(timeout: Duration);
 }
 
@@ -96,7 +98,8 @@ blocking_request! {
     #[derive(Clone, Debug)]
     /// Deletes blobs; see [`crate::ops::DeleteRequest`].
     DeleteRequest(crate::ops::DeleteRequest) -> (), wrap = |(), _| ();
-    /// Overrides the client's request timeout.
+    /// Overrides the client's per-attempt inactivity timeout; see
+    /// [`crate::ops::DeleteRequest::timeout`].
     fn timeout(timeout: Duration);
 }
 
@@ -115,7 +118,8 @@ blocking_request! {
     fn access(access: Access);
     /// Succeeds even if the folder already exists.
     fn allow_overwrite(allow_overwrite: bool);
-    /// Overrides the client's request timeout.
+    /// Overrides the client's per-attempt timeout; see
+    /// [`crate::ops::CreateFolderRequest::timeout`].
     fn timeout(timeout: Duration);
 }
 
@@ -129,8 +133,8 @@ blocking_request! {
     fn use_cache(use_cache: bool);
     /// Sends `If-None-Match`.
     fn if_none_match(etag: impl Into<String>);
-    /// Overrides the client's timeout: the longest wait for the response or
-    /// for more of the body, not for the whole download.
+    /// Overrides the client's response and body-chunk wait; see
+    /// [`crate::ops::GetRequest::timeout`] for lookup behavior.
     fn timeout(timeout: Duration);
 }
 
@@ -147,7 +151,8 @@ blocking_request! {
     #[derive(Clone, Debug)]
     /// Uploads one part; see [`crate::ops::UploadPartRequest`].
     UploadPartRequest(crate::ops::UploadPartRequest) -> Part, wrap = |part, _| part;
-    /// Overrides the client's request timeout for this part.
+    /// Overrides this part's per-attempt inactivity timeout; see
+    /// [`crate::ops::UploadPartRequest::timeout`].
     fn timeout(timeout: Duration);
 }
 
@@ -157,7 +162,8 @@ blocking_request! {
     /// [`crate::ops::CompleteMultipartUploadRequest`].
     CompleteMultipartUploadRequest(crate::ops::CompleteMultipartUploadRequest) -> PutBlob,
         wrap = |put, _| put;
-    /// Overrides the client's request timeout.
+    /// Overrides the completion's per-attempt inactivity timeout; see
+    /// [`crate::ops::CompleteMultipartUploadRequest::timeout`].
     fn timeout(timeout: Duration);
 }
 
@@ -205,7 +211,8 @@ blocking_request! {
     #[derive(Debug)]
     /// Uploads everything a reader yields; see
     /// [`crate::ops::PutStreamRequest`]. One request that is not retried,
-    /// unless [`multipart`](Self::multipart) is set.
+    /// unless [`multipart`](Self::multipart) is set. Waiting for the next read
+    /// can time out; a `read()` already in progress may finish afterward.
     PutReaderRequest(crate::ops::PutStreamRequest) -> PutBlob, wrap = |put, _| put;
     options = forward;
     /// Uploads in parts so a failed part can be retried.
