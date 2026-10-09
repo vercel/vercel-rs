@@ -61,7 +61,7 @@ CI runs third-party code with access to our repository, so workflows are hardene
 
 ## Documentation
 
-Every public item is documented and non-trivial APIs carry compiling examples, so docs.rs is the primary reference for users.
+Every public item is documented and non-trivial APIs carry compiling examples, so docs.rs is the primary reference for users. Public docs must accurately describe the behaviour callers can rely on without consulting internal design notes.
 
 `missing_docs` plus `RUSTDOCFLAGS="-D warnings"` in CI keep docs complete and intra-doc links valid. Examples that need the network are `no_run`, so they still compile.
 
