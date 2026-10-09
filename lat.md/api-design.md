@@ -31,11 +31,24 @@ Follow the Rust API Guidelines and the conventions of popular Rust SDKs: google-
 - **No locks in library code**: no `Mutex`/`RwLock`. Share immutable state with `Arc`, move owned values between tasks (the blocking reader adapter moves its reader into each read and back), satisfy `Sync` bounds through exclusive access, e.g. `sync_wrapper::SyncWrapper` for streaming request bodies (reqwest requires `Sync`; `poll_frame` already has `&mut`), and hand values between tasks with lock-free channels (a `tokio::sync::oneshot` carries upload-source errors past reqwest).
 - **Context**: pass values explicitly (e.g. `&http::HeaderMap`). Use `tokio::task_local!` only when explicit passing is impossible.
 - **Evolution**: public structs that may grow are `#[non_exhaustive]` with constructors or setters. All public types implement `Debug`, plus `Clone`/`PartialEq` where meaningful.
-  - Result types remain constructible for test doubles without inventing metadata. `HeadBlob` and `ListBlob` have explicit constructors requiring every non-optional field, not `Default`: an unknown size or upload time must not become zero or the Unix epoch. `HeadBlobHeaders` groups head-only content fields to avoid a long constructor signature; the three response shapes remain separate. Types wrapping a live response have constructors from `http::Response` (`GetBlob::from_response`, and the blocking `GetBlob`, served from memory).
+  - Entity results use explicit construction rather than invented required metadata; meaningful collection/configuration defaults remain allowed. See [[api-design#Response Construction]] for the distinction. Live response wrappers use `http::Response` constructors (`GetBlob::from_response` and its blocking counterpart).
   - Every result that names a blob, downloads included, converts into `BlobRef`, so it can be passed to the next operation.
   - No escape hatches that cannot be used safely: the blocking client does not expose its inner async client, whose pool is bound to a runtime callers cannot reach.
 - **Exports**: the crate root holds every type users name (clients, builders of clients, inputs, results, streams, errors); `ops` holds only request builders; `blocking` mirrors the root with the same names. Constants are associated consts on the client (`BlobClient::DEFAULT_TIMEOUT`), not loose crate-level items.
 - **Naming**: Rust conventions (`snake_case`, `into_`/`as_`/`to_` prefixes, no `get_` prefixes on getters). Use Vercel's domain terms (blob, pathname, store) rather than another SDK's spelling.
+
+## Response Construction
+
+Entity results require explicit identity and metadata, while neutral collections and documented configuration can retain meaningful defaults. Construction and response decoding are separate contracts.
+
+- [[crates/vercel-blob/src/types.rs#PutBlob#new]] requires URL, download URL, pathname, content type and content disposition. Its optional ETag starts as `None`; size and upload time are not invented or added to this response shape.
+- [[crates/vercel-blob/src/types.rs#HeadBlob#new]] and [[crates/vercel-blob/src/types.rs#ListBlob#new]] require their actual identity, size and upload time. [[crates/vercel-blob/src/types.rs#HeadBlobHeaders]] groups head-only content properties without coercing another response type into head metadata.
+- [[crates/vercel-blob/src/types.rs#Folder#new]] requires pathname and URL. [[crates/vercel-blob/src/types.rs#Part#new]] requires the recorded part number and ETag; there is no default nonexistent part zero.
+- These five entity types do not implement `Default`. Explicit inputs replace placeholder construction, not the JSON wire format. Constructors store the supplied values; they do not add URL, pathname or part-number validation.
+- `ListPage::default()` remains an empty final collection: no blobs or folders, no cursor, and `has_more = false`. `Body::default()` remains an empty input body. Builder, access/list-mode, retry and TLS defaults remain documented policy choices, not fabricated resource facts.
+- Optional ETags remain absent when unknown. Download metadata getters retain `Option` for unavailable headers. Existing serde missing-field rules, pagination behavior and I/O handling are unchanged by the constructor audit.
+
+[[tests#vercel-blob#Result types are constructible for test doubles]] covers explicit field preservation and the retained empty-page default. Compile-fail doctests guard against reintroducing entity `Default` implementations; [[tests#vercel-blob#Metadata responses reject missing required fields]] covers strict head/list decoding.
 
 ## Connection Pools And Timeouts
 
@@ -69,7 +82,7 @@ Intentional interface differences from other-language Vercel SDKs, so future wor
 | Keyword or option-object arguments | Builders ending in `.send().await` | Discoverable and type-checked; AWS/GCP style |
 | Exception or error-class hierarchies | One `#[non_exhaustive]` error enum per crate | Exhaustive `match`, cheap `?` |
 | Untyped dict/JSON results | Typed structs | Compile-time guarantees |
-| Test doubles made by filling absent metadata with zero/epoch | Explicit `HeadBlob::new` and `ListBlob::new` inputs; only optional ETag starts absent | Zero is a real empty blob size, not a stand-in for unknown data |
+| Test doubles made by inventing required response fields | Explicit entity-result constructors; optional ETag starts absent | Unknown facts are not zero/epoch, empty identities or part zero; neutral collections and configuration retain useful defaults |
 | Retry policy objects with callbacks | `RetryPolicy::run(operation, classify)`: a generic loop (`backon` inside) plus a per-service classifier returning `RetryDecision` | Zero-cost generics, no boxed closures; per-service rules stay local |
 | Async token callables | [[crates/vercel-core/src/token.rs#TokenProvider]] trait plus `token::from_fn` | Object-safe, no `async-trait` |
 | Process-wide default session | No global state: each SDK client owns a pool; consumers share one by injecting a `reqwest::Client` | No hidden globals, no cross-runtime pool hazards, consumer controls lifetime |

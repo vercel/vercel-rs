@@ -59,15 +59,14 @@ impl ListMode {
 /// The result of an upload ([`put`](crate::BlobClient::put),
 /// [`copy`](crate::BlobClient::copy)).
 ///
-/// Fields are public to read; `#[non_exhaustive]` lets new ones be added. To
-/// build one (e.g. for a test double), start from [`Default`]:
+/// Fields are public to read; `#[non_exhaustive]` lets new ones be added.
+/// Use [`PutBlob::new`] to supply the metadata explicitly, including in test
+/// doubles. There is no `Default` that invents empty URLs or content headers.
 ///
+/// ```compile_fail
+/// let put = vercel_blob::PutBlob::default();
 /// ```
-/// let mut put = vercel_blob::PutBlob::default();
-/// put.pathname = "a.txt".into();
-/// put.url = "https://store.public.blob.vercel-storage.com/a.txt".into();
-/// ```
-#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct PutBlob {
@@ -184,6 +183,40 @@ pub struct HeadBlobHeaders {
     pub cache_control: String,
 }
 
+impl PutBlob {
+    /// Constructs an upload result with every required field supplied.
+    ///
+    /// `etag` starts as `None`; assign it when known. Neither size nor upload
+    /// time is inferred from this result: those belong to other response types.
+    ///
+    /// ```
+    /// let put = vercel_blob::PutBlob::new(
+    ///     "https://store.public.blob.vercel-storage.com/a.txt",
+    ///     "https://store.public.blob.vercel-storage.com/a.txt?download=1",
+    ///     "a.txt",
+    ///     "text/plain",
+    ///     "inline",
+    /// );
+    /// assert_eq!(put.pathname, "a.txt");
+    /// ```
+    pub fn new(
+        url: impl Into<String>,
+        download_url: impl Into<String>,
+        pathname: impl Into<String>,
+        content_type: impl Into<String>,
+        content_disposition: impl Into<String>,
+    ) -> Self {
+        Self {
+            url: url.into(),
+            download_url: download_url.into(),
+            pathname: pathname.into(),
+            content_type: content_type.into(),
+            content_disposition: content_disposition.into(),
+            etag: None,
+        }
+    }
+}
+
 impl HeadBlobHeaders {
     /// Supplies all stored content headers without inventing missing values.
     pub fn new(
@@ -287,7 +320,13 @@ impl ListPage {
 }
 
 /// The result of [`create_folder`](crate::BlobClient::create_folder).
-#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+///
+/// [`Folder::new`] requires the returned pathname and URL explicitly.
+///
+/// ```compile_fail
+/// let folder = vercel_blob::Folder::default();
+/// ```
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct Folder {
@@ -297,9 +336,26 @@ pub struct Folder {
     pub url: String,
 }
 
+impl Folder {
+    /// Constructs a folder result with its actual pathname (ending in `/`)
+    /// and URL; neither is synthesized from missing data.
+    pub fn new(pathname: impl Into<String>, url: impl Into<String>) -> Self {
+        Self {
+            pathname: pathname.into(),
+            url: url.into(),
+        }
+    }
+}
+
 /// An uploaded part of a multipart upload, passed to
 /// [`MultipartUpload::complete`](crate::MultipartUpload::complete).
-#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+///
+/// Use [`Part::new`]; there is no default part numbered zero with an empty ETag.
+///
+/// ```compile_fail
+/// let part = vercel_blob::Part::default();
+/// ```
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub struct Part {
     /// The part's position, starting at 1.

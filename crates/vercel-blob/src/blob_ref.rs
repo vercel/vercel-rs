@@ -285,10 +285,13 @@ mod tests {
 
     #[test]
     fn converts_results() {
-        let put = PutBlob {
-            url: "https://s.public.blob.vercel-storage.com/a.txt".into(),
-            ..PutBlob::default()
-        };
+        let put = PutBlob::new(
+            "https://s.public.blob.vercel-storage.com/a.txt",
+            "https://s.public.blob.vercel-storage.com/a.txt?download=1",
+            "a.txt",
+            "text/plain",
+            "inline",
+        );
         assert_eq!(BlobRef::from(&put).to_string(), put.url);
         assert_eq!(BlobRef::from(&put).wire_value().unwrap(), put.url);
     }

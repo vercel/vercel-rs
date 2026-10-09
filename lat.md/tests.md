@@ -152,7 +152,9 @@ Request builders implement `IntoFuture`, so `.send()` is optional, and the await
 
 ### Result types are constructible for test doubles
 
-External code constructs `HeadBlob` and `ListBlob` with explicit fields and preserves their size/time, URLs and content metadata. ETags remain optional and results still target BlobRef; other test-double construction stays available.
+External callers construct PutBlob, HeadBlob, ListBlob, Folder and Part with explicit fields. Constructors preserve supplied metadata, optional ETags and BlobRef targets; ListPage retains a valid empty default.
+
+The integration test checks all upload fields, head/list size and timestamp, head-only content properties, folder identity, part ETag and result-to-BlobRef conversions. It also verifies empty page contents, folders, pagination state and next cursor. Compile-fail doctests reject `Default` construction for the five entity types; this does not change response deserialization.
 
 ### Metadata responses reject missing required fields
 

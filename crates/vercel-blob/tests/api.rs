@@ -8,8 +8,8 @@ use std::time::{Duration, UNIX_EPOCH};
 use serde_json::json;
 use support::{MockServer, Reply, TOKEN, head_response, put_response};
 use vercel_blob::{
-    Access, BlobClient, BlobRef, Error, HeadBlob, HeadBlobHeaders, ListBlob, ListMode, Part,
-    PutBlob, UploadProgress,
+    Access, BlobClient, BlobRef, Error, Folder, HeadBlob, HeadBlobHeaders, ListBlob, ListMode,
+    ListPage, Part, PutBlob, UploadProgress,
 };
 
 // @lat: [[tests#vercel-blob#Put sends the Blob wire format]]
@@ -680,11 +680,15 @@ async fn builders_can_be_awaited_directly() {
 // @lat: [[tests#vercel-blob#Result types are constructible for test doubles]]
 #[test]
 fn result_types_are_constructible_for_test_doubles() {
-    let mut put = PutBlob::default();
-    put.url = "https://store.public.blob.vercel-storage.com/a.txt".into();
-    put.pathname = "a.txt".into();
     let url = "https://store.public.blob.vercel-storage.com/a.txt";
     let download_url = "https://store.public.blob.vercel-storage.com/a.txt?download=1";
+    let put = PutBlob::new(url, download_url, "a.txt", "text/plain", "inline");
+    assert_eq!(put.url, url);
+    assert_eq!(put.download_url, download_url);
+    assert_eq!(put.pathname, "a.txt");
+    assert_eq!(put.content_type, "text/plain");
+    assert_eq!(put.content_disposition, "inline");
+    assert_eq!(put.etag, None);
     let uploaded_at = UNIX_EPOCH + Duration::from_secs(1_705_314_600);
     let mut head = HeadBlob::new(
         url,
@@ -715,7 +719,22 @@ fn result_types_are_constructible_for_test_doubles() {
     listed.etag = Some("list-etag".into());
     assert_eq!(head.etag.as_deref(), Some("head-etag"));
     assert_eq!(listed.etag.as_deref(), Some("list-etag"));
+    let folder = Folder::new(
+        "docs/",
+        "https://store.public.blob.vercel-storage.com/docs/",
+    );
+    assert_eq!(folder.pathname, "docs/");
+    assert_eq!(
+        folder.url,
+        "https://store.public.blob.vercel-storage.com/docs/"
+    );
     assert_eq!(Part::new(1, "e").etag, "e");
+    // An empty page is a meaningful collection value, not a made-up blob.
+    let empty_page = ListPage::default();
+    assert!(empty_page.blobs.is_empty());
+    assert!(empty_page.folders.is_empty());
+    assert!(!empty_page.has_more);
+    assert_eq!(empty_page.next_cursor(), None);
     assert_eq!(BlobRef::from(&put).to_string(), put.url);
     assert_eq!(BlobRef::from(&head).to_string(), url);
     assert_eq!(BlobRef::from(&listed).to_string(), url);
