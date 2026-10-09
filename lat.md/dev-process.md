@@ -20,7 +20,8 @@ Every change follows the same loop, so the knowledge graph and the code never dr
 1. Find the relevant design sections with `lat search` / `lat section` before writing code.
 2. When touching existing code, review it against [[api-design]] and [[standards]] and fix violations you find, not just the change at hand.
 3. Update `lat.md/` for any change in behaviour, design or tests, and record intentional interface differences in [[api-design#Deviation Log]].
-4. Run [[dev-process#Commands]] before handing work back.
+4. Run [[dev-process#Commands]].
+5. Before handing back a completed task, self-review the complete change using [[review]]. Fix discovered gaps, rerun affected checks and review the fixes and their effects.
 
 ## Commands
 
@@ -87,7 +88,7 @@ Tests prove behaviour on every supported platform and feature combination; key b
 - Key behaviours get a spec in [[tests]] and exactly one `// @lat:` comment at the covering test.
 - Network tests are `#[ignore = "requires network"]`.
 - Feature-dependent assertions pick the expected value with `cfg!(feature = "...")`; every feature combination CI lints is also tested.
-- Tests guarding against hangs wrap the call in `tokio::time::timeout`, so a regression fails fast instead of blocking CI.
+- Tests guarding against async waits use `tokio::time::timeout`. If the operation can block the runtime thread (e.g. blocking callback reentry), use an independent watchdog such as a child process with a parent-enforced deadline; a timer on the blocked runtime cannot fire.
 - Timing tests use the paused clock (`#[tokio::test(start_paused = true)]`) with inclusive bounds, since tokio rounds sleeps up to whole milliseconds. Stress-run new timing tests hundreds of times; a flaky test is a failing test.
 - Never mutate the process environment (`set_var` is `unsafe`, which is forbidden): spawn the test binary as a child with the variables set, as `honours_ssl_cert_file` does.
 - Prefer socket-free tests where possible (e.g. `reqwest::Body::wrap`), so they also run in sandboxes that forbid listening sockets.
