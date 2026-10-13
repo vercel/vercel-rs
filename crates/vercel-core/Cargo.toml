@@ -8,11 +8,11 @@ license.workspace = true
 repository.workspace = true
 homepage.workspace = true
 authors.workspace = true
-keywords.workspace = true
+keywords = ["vercel", "sdk", "http", "tls", "retry"]
 categories.workspace = true
 
 [features]
-default = ["rustls-aws-lc-rs", "native-roots", "webpki-roots"]
+default = ["rustls-aws-lc-rs", "native-roots", "webpki-roots", "compression"]
 
 # --- TLS crypto provider -----------------------------------------------------
 # Default: rustls + aws-lc-rs, the same provider reqwest and rustls default to.
@@ -43,6 +43,17 @@ native-roots = ["dep:rustls-native-certs", "dep:rustls-platform-verifier"]
 # Bundled Mozilla roots. With `native-roots` they are only a fallback for hosts
 # without a CA store (e.g. `FROM scratch`); without it they are used exclusively.
 webpki-roots = ["dep:webpki-roots"]
+
+# --- Response compression ----------------------------------------------------
+# Transparent decoding of compressed responses: pools send `Accept-Encoding`
+# and decode gzip/deflate/brotli bodies. Pure-Rust backends (miniz_oxide,
+# brotli-decompressor); about +0.3 s on a cold build. zstd is not offered: its
+# only backend is C (zstd-sys). Note: cargo unifies features, so this also
+# turns on decoding for the application's own reqwest clients.
+compression = ["gzip", "deflate", "brotli"]
+gzip = ["reqwest/gzip"]
+deflate = ["reqwest/deflate"]
+brotli = ["reqwest/brotli"]
 
 # --- Optional protocol features ---------------------------------------------
 # HTTP/2 negotiation (adds `h2`). HTTP/1.1 is enough for Vercel APIs.
@@ -82,4 +93,5 @@ tokio-rustls.workspace = true
 workspace = true
 
 [package.metadata.docs.rs]
-features = ["rustls-aws-lc-rs", "native-roots", "webpki-roots", "http2"]
+features = ["rustls-aws-lc-rs", "native-roots", "webpki-roots", "compression", "http2"]
+rustdoc-args = ["--cfg", "docsrs"]

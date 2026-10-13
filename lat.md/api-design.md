@@ -14,10 +14,12 @@ Free to differ: names, module layout, call shapes, types, and how options, error
 
 Follow the Rust API Guidelines and the conventions of popular Rust SDKs: google-cloud-rust, the AWS SDK, octocrab, async-stripe.
 
-- **Construction**: `Client::builder()...build()?` and `Client::from_env()?`. No constructors with long positional or optional argument lists.
+- **Construction**: `BlobClient::builder()...build()?` and `BlobClient::from_env()?`. Client types carry a `Client` suffix (`BlobClient`), so a bare noun like `Blob` never means a client. No constructors with long positional or optional argument lists.
 - **Sharing**: clients are `Clone + Send + Sync` (an `Arc` inside), so they fit in `axum::extract::State`.
 - **Operations**: request builders with chained setters, finished by `.send().await`. Required inputs are method arguments; optional inputs are setters.
-- **Types over strings**: enums for closed sets (e.g. `Access::Public`), newtypes for secrets ([[crates/vercel-core/src/token.rs#Token]]), typed structs for responses. No untyped maps in public results. A raw-JSON escape hatch is allowed only alongside the typed API.
+  - `.send()` is the convention of reqwest, the AWS SDK, octocrab and google-cloud-storage (checked on docs.rs) and is what the [[runtime#Blocking API]] mirrors. Builders also implement `IntoFuture` (as twilight-http does), so `.send()` may be omitted in async code.
+  - The `IntoFuture` future is boxed (`BoxFuture<'static, _>`) so it is nameable and `Send + 'static`; one allocation per call.
+- **Types over strings**: enums for closed sets (e.g. `Access::Public`), newtypes for secrets ([[crates/vercel-core/src/token.rs#Token]]), typed structs for responses, [[crates/vercel-blob/src/blob_ref.rs#BlobRef]] for "URL or pathname" (results convert into it). Derive what the input already says (access from a blob URL's host) instead of making callers repeat it. No untyped maps in public results. A raw-JSON escape hatch is allowed only alongside the typed API.
 - **Errors**: one `#[non_exhaustive]` enum per crate (`thiserror`, `Send + Sync + 'static`, with a `Result<T>` alias), with predicates like `is_not_found()`. No exception-style hierarchies or stringly error codes.
 - **Ownership**: accept `impl Into<String>`, `impl Into<Bytes>`, `AsRef<Path>`; return owned data or zero-copy `Bytes`; clients are cheap `Arc` clones.
 - **Async**: returned futures are `Send + 'static` (given `'static` inputs) and never borrow `self` (e.g. [[crates/vercel-core/src/retry.rs#RetryPolicy#run]], `TokenProvider::token`), so they can be spawned and held freely.
@@ -26,9 +28,27 @@ Follow the Rust API Guidelines and the conventions of popular Rust SDKs: google-
 - **Sync**: one async implementation. Blocking variants live in a `blocking` module with the same names. Never `_async`/`_sync` suffixes or parallel `aio` modules; see [[runtime#Blocking API]].
 - **Public types**: `bytes::Bytes`, `http` 1.x, `futures_core::Stream`; keep tokio types out of public signatures. Secrets use redacting types ([[standards#Secrets Handling]]).
 - **Pagination and streaming**: async streams or explicit page iterators, not callbacks.
+- **No locks in library code**: no `Mutex`/`RwLock`. Share immutable state with `Arc`, move owned values between tasks (the blocking reader adapter moves its reader into each read and back), satisfy `Sync` bounds through exclusive access, e.g. `sync_wrapper::SyncWrapper` for streaming request bodies (reqwest requires `Sync`; `poll_frame` already has `&mut`), and hand values between tasks with lock-free channels (a `tokio::sync::oneshot` carries upload-source errors past reqwest).
 - **Context**: pass values explicitly (e.g. `&http::HeaderMap`). Use `tokio::task_local!` only when explicit passing is impossible.
 - **Evolution**: public structs that may grow are `#[non_exhaustive]` with constructors or setters. All public types implement `Debug`, plus `Clone`/`PartialEq` where meaningful.
+  - Entity results use explicit construction rather than invented required metadata; meaningful collection/configuration defaults remain allowed. See [[api-design#Response Construction]] for the distinction. Live response wrappers use `http::Response` constructors (`GetBlob::from_response` and its blocking counterpart).
+  - Every result that names a blob, downloads included, converts into `BlobRef`, so it can be passed to the next operation.
+  - No escape hatches that cannot be used safely: the blocking client does not expose its inner async client, whose pool is bound to a runtime callers cannot reach.
+- **Exports**: the crate root holds every type users name (clients, builders of clients, inputs, results, streams, errors); `ops` holds only request builders; `blocking` mirrors the root with the same names. Constants are associated consts on the client (`BlobClient::DEFAULT_TIMEOUT`), not loose crate-level items.
 - **Naming**: Rust conventions (`snake_case`, `into_`/`as_`/`to_` prefixes, no `get_` prefixes on getters). Use Vercel's domain terms (blob, pathname, store) rather than another SDK's spelling.
+
+## Response Construction
+
+Entity results require explicit identity and metadata, while neutral collections and documented configuration can retain meaningful defaults. Construction and response decoding are separate contracts.
+
+- [[crates/vercel-blob/src/types.rs#PutBlob#new]] requires URL, download URL, pathname, content type and content disposition. Its optional ETag starts as `None`; size and upload time are not invented or added to this response shape.
+- [[crates/vercel-blob/src/types.rs#HeadBlob#new]] and [[crates/vercel-blob/src/types.rs#ListBlob#new]] require their actual identity, size and upload time. [[crates/vercel-blob/src/types.rs#HeadBlobHeaders]] groups head-only content properties without coercing another response type into head metadata.
+- [[crates/vercel-blob/src/types.rs#Folder#new]] requires pathname and URL. [[crates/vercel-blob/src/types.rs#Part#new]] requires the recorded part number and ETag; there is no default nonexistent part zero.
+- These five entity types do not implement `Default`. Explicit inputs replace placeholder construction, not the JSON wire format. Constructors store the supplied values; they do not add URL, pathname or part-number validation.
+- `ListPage::default()` remains an empty final collection: no blobs or folders, no cursor, and `has_more = false`. `Body::default()` remains an empty input body. Builder, access/list-mode, retry and TLS defaults remain documented policy choices, not fabricated resource facts.
+- Optional ETags remain absent when unknown. Download metadata getters retain `Option` for unavailable headers. Existing serde missing-field rules, pagination behavior and I/O handling are unchanged by the constructor audit.
+
+[[tests#vercel-blob#Result types are constructible for test doubles]] covers explicit field preservation and the retained empty-page default. Compile-fail doctests guard against reintroducing entity `Default` implementations; [[tests#vercel-blob#Metadata responses reject missing required fields]] covers strict head/list decoding.
 
 ## Connection Pools And Timeouts
 
@@ -36,12 +56,12 @@ The SDK owns no global state. Consumers decide pool sharing and can override tim
 
 - **Pools**: each SDK client builds its own `reqwest::Client` (a connection pool) at construction unless one is injected via `.http_client(..)`. Sharing a pool, or an app-wide singleton, is the consumer's choice. [[crates/vercel-core/src/http.rs#builder]] makes building a pool with SDK defaults one line.
 - **Timeouts**, most specific wins:
-  1. per operation, e.g. `blob.put(..).timeout(d)`;
-  2. per SDK client, `Blob::builder().timeout(d)`;
+  1. per operation, e.g. `client.put(..).timeout(d)`;
+  2. per SDK client, `BlobClient::builder().timeout(d)`;
   3. the pool's own default ([[crates/vercel-core/src/http.rs#DEFAULT_TIMEOUT]], or whatever the consumer configured).
 
   Levels 1 and 2 are applied with reqwest's per-request timeout, which replaces the pool default in both directions. That is why overrides work on injected and shared pools ([[tests#vercel-core#Per-request timeout overrides pool timeout]]).
-- reqwest cannot unset a pool timeout, only replace it. Long streaming transfers therefore use generous per-request timeouts or idle-based `read_timeout`, decided per operation.
+- reqwest cannot unset a pool timeout, only replace it. Requests with a body and downloads replace it with a year-long ceiling and are bounded by inactivity instead ([[blob#Client Configuration#Timeouts]]); bodiless requests keep a total timeout.
 - SDK code applies timeouts per request with `RequestBuilder::timeout`, never by rebuilding the pool, and never adds process-wide clients, pools, caches or `static` mutable state.
 
 ## Retries
@@ -62,8 +82,26 @@ Intentional interface differences from other-language Vercel SDKs, so future wor
 | Keyword or option-object arguments | Builders ending in `.send().await` | Discoverable and type-checked; AWS/GCP style |
 | Exception or error-class hierarchies | One `#[non_exhaustive]` error enum per crate | Exhaustive `match`, cheap `?` |
 | Untyped dict/JSON results | Typed structs | Compile-time guarantees |
+| Test doubles made by inventing required response fields | Explicit entity-result constructors; optional ETag starts absent | Unknown facts are not zero/epoch, empty identities or part zero; neutral collections and configuration retain useful defaults |
 | Retry policy objects with callbacks | `RetryPolicy::run(operation, classify)`: a generic loop (`backon` inside) plus a per-service classifier returning `RetryDecision` | Zero-cost generics, no boxed closures; per-service rules stay local |
 | Async token callables | [[crates/vercel-core/src/token.rs#TokenProvider]] trait plus `token::from_fn` | Object-safe, no `async-trait` |
 | Process-wide default session | No global state: each SDK client owns a pool; consumers share one by injecting a `reqwest::Client` | No hidden globals, no cross-runtime pool hazards, consumer controls lifetime |
 | Agent detection reading an environ mapping | `detect_agent_name()` plus `detect_agent_name_from(get)` | Testable without mutating the process env |
 | Implicit platform TLS defaults | Explicit [[crates/vercel-core/src/tls.rs#TlsConfig]], host store first | Enterprise proxies, static binaries ([[portability#TLS]]) |
+| Module functions (`put()`, `head()`) with per-call tokens | A `BlobClient` value; one token per client | Shared pool and config, fits axum `State` |
+| `urlOrPathname: string` | `impl Into<BlobRef>`: strings, `Url`, results | No string guessing at call sites; pass results straight back |
+| `get` requires `access` | Inferred from the URL host, `Public` for pathnames, overridable | The URL already says it |
+| Any pathname the service stores | Writes and targets refuse `.`/`..` segments; writes refuse control characters | Such blobs cannot be read, and dot segments make operations hit a different blob ([[blob#API Endpoint#Defaults]]) |
+| Empty `multipart: true` body rejected | Sent as an ordinary put | The upload mode never changes what is accepted |
+| vercel-py `upload_file` switches to multipart above 5 MiB | `put_file` is one streamed request unless `.multipart(true)` | Multipart is always opt-in, as in `@vercel/blob`; streaming keeps memory flat either way |
+| Blob token looked up lazily on each call | `BlobClientBuilder::build` reads the env token once and fails early | Misconfiguration surfaces at startup, not mid-request |
+| Blob error classes per code, transport errors as "unknown" | One variant per code carrying `ApiError`; transport stays `Error::Http` | Exhaustive `match` with full context |
+| `datetime` fields | `std::time::SystemTime` | No pre-1.0 date crate in public signatures |
+| `get` buffers the body into the result | `GetBlob` streams: `bytes()`, `chunk()`, `into_stream()` | No hidden buffering; plugs into axum |
+| `iter_objects` generators | `ListRequest::pages()`: a `Stream` plus `next_page()` | Usable with or without stream combinators |
+| `delete` returns a count | `delete(..).send()` returns `()` | The count was just the input length |
+| API URL + `/delete` by string concatenation | suffix appended to the URL's path; a configured query is kept | Concatenation put the suffix into the query of a query-bearing API URL |
+| `onUploadProgress` reports `total = loaded` for streams | `UploadProgress::total` is `Option<u64>`, `None` until a stream ends | The type says the size is unknown |
+| Multipart progress throttled to 150 ms | Every 64 KiB frame reports; callers filter | No timer per upload; filtering is one line |
+| `getDownloadUrl` accepts any URL | `download_url` refuses pathnames and non-Blob hosts | Mistakes fail loudly instead of producing a dead link |
+| `get(.., { headers })` raw escape hatch | Not offered | Documented as rarely needed and able to override auth; typed setters instead |

@@ -69,3 +69,311 @@ With `SSL_CERT_FILE` pointing at the private CA, the default client trusts it: r
 ### Verifies public TLS with default roots
 
 A default client completes a verified handshake with vercel.com. CI runs it in a `scratch` image with no CA files, proving the bundled-roots fallback.
+
+## vercel-blob
+
+Wire-level behaviour of the Blob client against a scripted local server, so parity with the other Blob SDKs is checked on the actual requests.
+
+The server answers the API over HTTP and the blob hosts over HTTPS with a throwaway CA, which clients trust through `TlsConfig` like a corporate root.
+
+### Put sends the Blob wire format
+
+A put is `PUT <api>?pathname=` with the body, bearer token, `x-api-version: 12`, `x-vercel-blob-store-id`, a `<storeId>:...` request id, attempt `0` and every `x-*` option header, and decodes the typed result.
+
+### Retries transient failures with one request id
+
+`internal_server_error`, code-less 5xx, dropped connections and `service_unavailable` are retried; every attempt resends the body with the same request id and an incrementing attempt header.
+
+### Does not retry client errors
+
+`forbidden`, `rate_limited` (exposing `Retry-After`) and unrecognised codes are returned after a single request, mapped to their error variants.
+
+### List pages follow the cursor
+
+`pages()` sends the prefix, limit and mode on every request, passes each page's cursor to the next, and ends after the page whose `hasMore` is false.
+
+### Get streams private blobs with the token
+
+A get by private URL sends the bearer token (inferred from the host, no setter) and `cache=0`, exposes header metadata (content type, size, ETag, `Last-Modified`) and streams the full body.
+
+### Decodes compressed responses
+
+With `compression`, requests advertise gzip, deflate and br, and gzip-encoded API and download responses decode transparently; a download's `size()` is then `None`.
+
+### Pathnames that cannot be read back are rejected
+
+Write validation refuses `.`/`..` segments and control characters (C0, DEL, C1) and accepts names that read back live: dots inside names, escaped `%2e`, zero-width and BOM characters, trailing `/`.
+
+### Targets never resolve to a different blob
+
+`BlobRef` refuses dot segments in pathnames and raw URL strings before parsing, which would otherwise rewrite `dir/../file.txt` to another blob.
+
+Covered forms: `%2e`, backslashes (also right after the host), and dots split by tabs or newlines. A property test checks that no accepted URL loses a segment when parsed.
+
+### Unreadable pathnames are rejected before any write
+
+Put (both modes), copy targets, folders and multipart creation refuse dot segments and control characters, and `head`/`delete` refuse dot-segment targets, all without sending a request.
+
+### Empty bodies upload the same in both modes
+
+`.multipart(true)` with an empty body sends one ordinary `PUT` and starts no session; an empty manual part is refused locally.
+
+### Resumed uploads send the persisted ids and options
+
+A handle rebuilt with `resume_multipart_upload` sends the stored upload id, encoded key and put options with each part and the completion, and accepts parts recorded earlier.
+
+### Pathnames map to URLs literally
+
+Blob URLs escape each pathname segment like `encodeURIComponent`, so literal `%`, `\`, `?`, `#`, `+` and non-ASCII round-trip through `pathname_of`, nothing leaks into the query or fragment, and dot segments are rejected.
+
+### Downloads report decoded pathnames
+
+A download by URL (or `GetBlob::from_response`) reports the percent-decoded pathname while requesting the encoded path.
+
+### Downloads resolve tokens when they are used
+
+With a rotating provider and no store id, a get by pathname sends the token resolved after its `head` lookup, not the one from before it; public URL downloads never resolve a token.
+
+### Get timeouts cover the metadata lookup
+
+When the token has no store id, `get(..).timeout(..)` also bounds the `head` lookup it needs, instead of the client's default timeout.
+
+### Get infers access from the URL
+
+A `*.private.blob.vercel-storage.com` URL is fetched with the token and a public one without; an explicit `access` overrides the URL.
+
+### BlobRef targets results, URLs and pathnames
+
+Results (`&PutBlob`), URL strings and `BlobRef::pathname` all target the right blob in `head` and `delete`; malformed URLs fail before any request.
+
+### Builders can be awaited directly
+
+Request builders implement `IntoFuture`, so `.send()` is optional, and the awaited future stays `Send + 'static`.
+
+### Result types are constructible for test doubles
+
+External callers construct PutBlob, HeadBlob, ListBlob, Folder and Part with explicit fields. Constructors preserve supplied metadata, optional ETags and BlobRef targets; ListPage retains a valid empty default.
+
+The integration test checks all upload fields, head/list size and timestamp, head-only content properties, folder identity, part ETag and result-to-BlobRef conversions. It also verifies empty page contents, folders, pagination state and next cursor. Compile-fail doctests reject `Default` construction for the five entity types; this does not change response deserialization.
+
+### Metadata responses reject missing required fields
+
+Head and list JSON must supply URL, download URL, pathname, size and upload time. Head additionally requires its content headers; list omits them. A supplied zero size is valid, but absent data never becomes zero or the epoch.
+
+### Multipart uploads split, retry and order parts
+
+`put(..).multipart(true)` creates an upload, sends 8 MiB slices with the multipart headers (URI-encoded key), retries only a failed part, and completes with parts sorted by number.
+
+### Multipart concurrency is bounded without spawning
+
+The driver bounds parts in flight, numbers from 1, polls source and parts together, and stops at either error even while the source is pending. Zero concurrency means one; part 10,001 is refused before starting.
+
+### Blocking client mirrors the async API
+
+The blocking client runs put, head, get (as `io::Read`), paginated list, multipart and delete with the same builders and a synchronous `send()`.
+
+### Empty reads return without waiting
+
+`read(&mut [])` on a blocking download returns `Ok(0)` without network I/O, even while the body is stalled, and leaves the body intact for later reads.
+
+### Files upload in one replayable request by default
+
+`put_file` sends one `PUT` with the file's exact `Content-Length`, and a retry resends the whole file; with `.multipart(true)` it reads the file into parts. A missing file is `Error::Body`.
+
+### Streams upload in one request unless multipart
+
+`put_stream` sends one chunked `PUT` that is not retried; with `.multipart(true)` chunks are regrouped into 8 MiB parts, only a failed part is retried, and an empty stream is an ordinary put.
+
+### Downloads save to disk atomically
+
+`save_to` writes the whole download to the target; a download that fails midway leaves an existing file intact and no temporary file behind.
+
+### Buffered blocking saves share atomic persistence
+
+A blocking test double replaces a complete target with its existing permissions; failed persistence preserves directories and neighboring files with no temporary file leaked. No runtime is needed.
+
+### Saved downloads preserve destination permissions
+
+On Unix, new downloads are owner-only and replacement keeps an existing regular file's permission bits, including restrictive or shared modes. Replacing a symlink leaves its referent intact and uses owner-only permissions.
+
+### Partial downloads stay owner-only
+
+On Unix, bytes written during a stalled download remain owner-only even when replacing a shared destination. Cancelling removes the partial file and preserves the original contents and permissions.
+
+### Blocking saves preserve destination permissions
+
+On Unix, both streamed blocking downloads and buffered test doubles create owner-only new files and preserve existing restrictive or shared destination permissions.
+
+### RFC3339 parsing preserves accepted forms
+
+Replacing the date parser retains lowercase and space separators, offsets including negative zero hours, pre-epoch fractions, nanosecond truncation and leap-second carry, without exposing a date crate publicly.
+
+### HTTP metadata accepts all date formats
+
+Last-Modified timestamps accept IMF-fixdate, RFC850 and asctime plus the existing RFC 3339 fallback, so valid HTTP metadata is not silently lost.
+
+### Mock requests use standard HTTP framing
+
+The hyper-backed mock decodes chunk extensions and trailers into the exact request body and retains the request method, target and headers used by wire-level assertions.
+
+### Concurrent saves never corrupt the target
+
+Two `save_to` calls to one target, interleaved so one renames while the other is still writing, each produce a complete file: the target ends as the last finished download, with no temporary files left.
+
+### Saves accept long destination names
+
+`save_to` a 240-byte file name succeeds and leaves only the target: the temporary name derived from it still fits a 255-byte name limit. On Windows the name is shorter, keeping the whole path within `MAX_PATH`.
+
+### API URLs keep their query
+
+With an API URL like `.../api/blob/?tenant=t`, put, delete and multipart create go to `/api/blob`, `/api/blob/delete` and `/api/blob/mpu`, each keeping `tenant=t`.
+
+### Not modified saves keep the target
+
+`save_to` on a `304` answer to `if_none_match` returns `0` and leaves the existing file's bytes as they were, with no temporary file.
+
+### Files that change size fail without retries
+
+A `put_file` whose file grows or shrinks between attempts, including growing from exactly one read chunk, fails with `Error::Body` naming the size change, instead of sending other bytes under the declared length or retrying until the budget runs out.
+
+### Timeouts bound inactivity in streamed transfers
+
+A stream upload and downloads (`bytes`, `save_to`) that pause less than the timeout but take longer than it in total succeed; a stalled stream still fails promptly with a timeout.
+
+### Uploads allow time for storing large bodies
+
+Once a 16 MiB stream or file body is sent, the wait for the response may exceed the timeout by the size allowance (the service stores bodies before answering), with no retry; a small body against a server that never answers still times out promptly.
+
+### Resolved URLs must be blob hosts
+
+A get by pathname whose `head` answer names a host outside Vercel Blob fails with `InvalidInput` before any download, private or public, so the token never reaches it.
+
+### Responses end the storage allowance
+
+After a 16 MiB upload, a response whose body stalls fails after about the timeout, not the timeout plus the 2 s allowance. The case with headers delayed 800 ms checks that the active timer is shortened after the response arrives.
+
+### Multipart parts are bounded by inactivity
+
+An 8 MiB part answered 1.2 s after its body, with a 500 ms timeout, succeeds without a retry, like single-request uploads.
+
+### Stalled multipart sources time out
+
+A multipart stream source that stalls before its first part, or after one, fails promptly with a timeout instead of waiting forever.
+
+### Multipart files check the part limit first
+
+A sparse file needing 10,001 parts is refused with the part-limit error before any request (Unix only, where sparse files cost no disk).
+
+### Bodies go out in small frames
+
+`StreamBody` hands a large chunk to the connection in 64 KiB frames, so progress follows the network rather than the source's chunks.
+
+### Known lengths hold the last frame until the end
+
+A known-length body keeps its final frame until the source ends, releases it then, and fails with the size-change error if the source yields more.
+
+### Blocking reads stay failed after a failed call
+
+A blocking download whose runtime call panics fails later reads too, rather than returning `Ok(0)` as if the blob had ended.
+
+### Upload progress follows the body
+
+In-memory, file and stream uploads report `{0, total}`, one event per 64 KiB frame, nothing at 100% before the response, then `{total, total}`; a retry counts again from the start, and a stream's total is `None` until it ends.
+
+### Multipart progress sums its parts
+
+Parallel parts, one retried after sending its whole body, report from `{0, total}` to a single final `{total, total}` without ever exceeding the total.
+
+### Download URLs come from blob URLs
+
+`download_url` adds `download=1` keeping other parameters, is idempotent, matches a result's `download_url`, and refuses pathnames, foreign hosts and invalid URLs; a download URL works as a `get` and `head` target.
+
+### Blocking uploads report progress
+
+A blocking `put_reader` reports from `{0, None}` to `{len, Some(len)}`.
+
+### Blocking callbacks cannot reenter the runtime
+
+A blocking progress callback that calls a clone of the same client receives an immediate configuration error. The nested request sends nothing, and the outer upload still completes instead of deadlocking.
+
+### URL schemes are case-insensitive
+
+`HTTPS://…` is a URL, not a pathname: `get` fetches the blob it names.
+
+### Blocking reads stay failed after an error
+
+After a blocking download's read fails mid-body, a later `read` and `chunk` fail too, rather than returning `Ok(0)` as if the blob had ended.
+
+### Blocking not modified saves keep the target
+
+The blocking `save_to` on a `304` returns `0` and leaves the existing file untouched.
+
+### Credentials never travel over plain HTTP
+
+A private download from an `http://` blob URL, whether given by the caller (access inferred or explicit) or resolved by `head`, fails before any request carries the token.
+
+### Cancelled saves leave no temporary file
+
+A `save_to` dropped midway by an outer timeout removes its temporary file: nothing is left in the target directory.
+
+### Upload source failures are not retried
+
+A stream that fails mid-request yields `Error::Body` with the source's message, not a retryable transport error, and the request is not retried.
+
+### Large chunks become parts without copying
+
+A chunk larger than a part is cut into zero-copy parts (they point into the chunk's memory); only a part topped up from a smaller chunk is assembled by copying.
+
+### Blocking file and reader uploads
+
+The blocking client uploads files and any `io::Read` in one request or in parts (reads on the blocking pool), and saves downloads to disk.
+
+### Blocking calls work from any thread without panicking
+
+Blocking calls complete from a plain thread, from inside a `current_thread` runtime and from `spawn_blocking`, and dropping the client inside a runtime does not panic.
+
+### Operation futures are Send and 'static
+
+A `send()` future can be passed to `tokio::spawn` after the client that created it is dropped, as axum handlers and background tasks need.
+
+### Reads configuration from the environment
+
+`BlobClient::from_env` picks up the token, API URL, retry count, API version override and `x-content-length` switch from the environment, and fails with a clear error when no token is set.
+
+### Public store round trip
+
+Against the live service: put (duplicate rejected, overwrite, random suffix), head by URL and pathname, get with ETag and `304`, copy, folders, paginated and folded list, then delete until head and get report not found.
+
+### Private store requires the token
+
+Against the live service: a private upload is readable with the store token and refused without it.
+
+### Invalid token is rejected without retries
+
+Against the live service: a token with the right store id but a wrong secret fails fast with the forbidden error and is not retried.
+
+### Multipart upload round trip
+
+Against the live service: an automatic two-part upload of incompressible data reads back byte for byte, and manual parts completed out of order assemble correctly.
+
+### Blocking round trip
+
+Against the live service: the blocking client uploads, reads (via `io::Read`), lists and deletes a private blob.
+
+### Literal pathnames round trip
+
+Against the live service, unusual pathnames read back by pathname and by URL, with the service's exact URL and the original pathname.
+
+Names: `a%20b.txt`, `a b.txt`, `back\slash.txt`, `q?x=1#frag.txt`, `plus+sign.txt`, `trailing.`, `space .txt`, non-ASCII names, and an empty body.
+
+### Empty multipart uploads preserve put semantics
+
+Against the live service: an empty body uploaded with `.multipart(true)` succeeds like an ordinary put, reads back empty and is deleted.
+
+### Sync replaces edits that preserve file size
+
+Two live private sync runs change `hello` to `jello` without changing the file size. The second run must succeed and store the new bytes; the probe cleans up the remote object and local directory before checking results.
+
+### File and stream uploads round trip
+
+Against the live service: a file and a stream, each in one request and in parts, read back byte for byte through `save_to`.

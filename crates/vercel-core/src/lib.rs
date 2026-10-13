@@ -21,6 +21,7 @@
 //! | `rustls-ring` | | rustls with `ring`, for targets aws-lc-rs does not support |
 //! | `native-roots` | yes | trust the host certificate store |
 //! | `webpki-roots` | yes | bundled Mozilla roots (fallback when the host store is empty) |
+//! | `compression` | yes | decode gzip, deflate and brotli responses (`gzip`, `deflate`, `brotli` individually); pure Rust |
 //! | `http2` | | HTTP/2 negotiation |
 //! | `hickory-dns` | | pure-Rust DNS resolver |
 //! | `system-proxy` | | macOS/Windows system proxy settings |
@@ -28,6 +29,7 @@
 //! No feature links a system dynamic library, so applications can ship fully
 //! static binaries (e.g. `x86_64-unknown-linux-musl`). The default build needs
 //! only a C compiler; no cmake, Go or NASM.
+#![cfg_attr(docsrs, feature(doc_cfg))]
 
 pub mod agent;
 pub mod env;

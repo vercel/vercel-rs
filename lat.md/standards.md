@@ -41,7 +41,7 @@ Zeroization protects the long-lived copy a client holds (core dumps, swap, heap 
 
 Logs and errors routinely flow to third-party observability tools, so secrets must never reach them.
 
-Credentials go out only via `bearer_auth` or a `HeaderValue` marked `set_sensitive(true)`: reqwest redacts them in `Debug` and strips them on cross-host redirects, which must never be re-attached. Secrets never appear in URLs, error messages, `tracing` fields or panics; log the `x-vercel-id` request id instead. Types holding credentials hand-write `Debug`.
+Credentials go out only over HTTPS for data-derived URLs (a private blob download refuses `http://`; only an explicitly configured API URL may be plain HTTP), and only via `bearer_auth` or a `HeaderValue` marked `set_sensitive(true)`: reqwest redacts them in `Debug` and strips them on cross-host redirects, which must never be re-attached. Secrets never appear in URLs, error messages, `tracing` fields or panics; log the `x-vercel-id` request id instead. Types holding credentials hand-write `Debug`.
 
 ## Input Validation
 
@@ -64,6 +64,8 @@ CI runs third-party code with access to our repository, so workflows are hardene
 Every public item is documented and non-trivial APIs carry compiling examples, so docs.rs is the primary reference for users.
 
 `missing_docs` plus `RUSTDOCFLAGS="-D warnings"` in CI keep docs complete and intra-doc links valid. Examples that need the network are `no_run`, so they still compile.
+
+Each published crate has a README for crates.io; those with code are compiled as doctests (`#[doc = include_str!("../README.md")]` under `cfg(doctest)`), so they cannot go stale. docs.rs builds with `--cfg docsrs` and `doc_cfg`, labelling feature-gated items such as `blocking`. Crate docs link examples on GitHub, since repository paths mean nothing on docs.rs.
 
 ## Commits And Branches
 

@@ -19,11 +19,25 @@ categories = ["api-bindings", "web-programming"]
 [workspace.dependencies]
 # --- internal crates -------------------------------------------------------
 vercel-core = { path = "crates/vercel-core", version = "0.1.0", default-features = false }
+vercel-blob = { path = "crates/vercel-blob", version = "0.1.0", default-features = false }
 
 # --- third party (pure Rust, musl-friendly) ---------------------------------
 # Retry loop + exponential backoff with jitter (deps: fastrand, tokio timer).
 backon = { version = "1.6", default-features = false, features = ["std", "tokio-sleep"] }
+bytes = { version = "1", default-features = false, features = ["std"] }
+# Request ids (already in the graph via backon).
+fastrand = { version = "2", default-features = false, features = ["std"] }
+# The public `Stream` trait (already in the graph via hyper).
+futures-core = { version = "0.3", default-features = false, features = ["std"] }
+# Already built with `alloc` by reqwest: stream adapters and bounded concurrency.
+futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
 http = { version = "1.3", default-features = false, features = ["std"] }
+# Standards-compliant HTTP dates, with no dependencies.
+httpdate = { version = "1", default-features = false }
+# Streams response bodies frame by frame (already in the graph via reqwest).
+http-body = { version = "1", default-features = false }
+# encodeURIComponent for the multipart key header (already in the graph via url).
+percent-encoding = { version = "2", default-features = false, features = ["std"] }
 # No default features: HTTP/1.1 only, no native-tls; TLS chosen by vercel-core.
 reqwest = { version = "0.13", default-features = false }
 # rustls; the crypto provider (aws-lc-rs by default, ring opt-in) is chosen by
@@ -35,19 +49,32 @@ rustls-native-certs = { version = "0.8", default-features = false }
 rustls-platform-verifier = { version = "0.7", default-features = false }
 # Secret storage: zeroize-on-drop + redaction (RustCrypto, pure Rust, forbid(unsafe)).
 secrecy = { version = "0.10", default-features = false }
+# Typed response decoding in service crates (vercel-core stays derive-free).
+serde = { version = "1.0", default-features = false, features = ["std", "derive"] }
 serde_json = { version = "1.0", default-features = false, features = ["std"] }
+# Makes streaming upload bodies `Sync` (as reqwest requires) through exclusive
+# `&mut` access instead of a lock; already in the graph via reqwest and tower.
+sync_wrapper = { version = "1", default-features = false }
+# Exclusive creation, drop cleanup and atomic persistence across platforms.
+tempfile = { version = "3", default-features = false }
 thiserror = { version = "2.0", default-features = false, features = ["std"] }
+time = { version = "0.3", default-features = false, features = ["std"] }
 tracing = { version = "0.1", default-features = false, features = ["std"] }
 tokio = { version = "1.44", default-features = false }
+# ReaderStream; already built with `io` by response compression.
+tokio-util = { version = "0.7", default-features = false, features = ["io"] }
 # Fallback trust anchors: bundled Mozilla roots, used only when the host store is
 # empty (e.g. `FROM scratch` images without a CA bundle).
 webpki-roots = { version = "1.0", default-features = false }
 
 # --- dev only --------------------------------------------------------------
-bytes = { version = "1", default-features = false }
-http-body = { version = "1", default-features = false }
+# gzip encoder for compressed-response tests (pure-Rust miniz_oxide backend).
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+# Test HTTP framing uses the same parser as reqwest; raw fault replies remain.
+http-body-util = { version = "0.1", default-features = false }
+hyper = { version = "1", default-features = false, features = ["http1", "server"] }
+hyper-util = { version = "0.1", default-features = false, features = ["tokio"] }
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
-time = { version = "0.3", default-features = false, features = ["std"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["aws-lc-rs", "tls12"] }
 
 
@@ -57,6 +84,8 @@ missing_docs = "warn"
 rust_2018_idioms = { level = "warn", priority = -1 }
 unreachable_pub = "warn"
 unsafe_code = "forbid"
+# docs.rs builds with `--cfg docsrs` to label feature-gated items.
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(docsrs)"] }
 
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }

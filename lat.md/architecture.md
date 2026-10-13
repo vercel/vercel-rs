@@ -21,8 +21,8 @@ vercel-rs/
 └── crates/
     ├── vercel-core/      # shared plumbing
     ├── vercel-blob/      # Blob SDK (async + `blocking` feature)
-    │   ├── tests/        # wiremock-based integration tests
-    │   └── examples/     # axum proxy, sync script, multipart
+    │   ├── tests/        # wire-level tests against a scripted local server
+    │   └── examples/     # one small runnable program per feature area
     └── vercel/           # facade, re-exports behind features
 ```
 
@@ -38,7 +38,7 @@ Shared plumbing: HTTP client construction, TLS selection, retry/backoff, redacte
 
 It owns the [[portability#TLS]] decisions so every service crate inherits the same portable defaults. It must stay small: no service-specific logic, no serde derive, and only tokio's timer (for retry sleeps).
 
-- `http`: [[crates/vercel-core/src/http.rs#builder]] and [[crates/vercel-core/src/http.rs#build_client]] create connection pools with SDK defaults (TLS, 60 s total request timeout, 10 s connect timeout); see [[api-design#Connection Pools And Timeouts]]. `user_agent` appends the detected coding agent.
+- `http`: [[crates/vercel-core/src/http.rs#builder]] and [[crates/vercel-core/src/http.rs#build_client]] create connection pools with SDK defaults (TLS, response decompression with the `compression` feature, 60 s total request timeout, 10 s connect timeout); see [[api-design#Connection Pools And Timeouts]]. `user_agent` appends the detected coding agent.
 - `tls`: [[crates/vercel-core/src/tls.rs#TlsConfig]] (host roots, extra roots, fallback).
 - `retry`: [[crates/vercel-core/src/retry.rs#RetryPolicy#run]] drives retries with capped exponential backoff and 0–100% jitter. It is built on `backon`, which stays out of the public API. Services pass only a classifier returning a [[crates/vercel-core/src/retry.rs#RetryDecision]] (stop / retry / retry after a server delay). reqwest's built-in protocol-level retries stay enabled underneath.
 - `token`: [[crates/vercel-core/src/token.rs#Token]] (zeroized on drop, redacted `Debug`; see [[standards#Secrets Handling]]) and [[crates/vercel-core/src/token.rs#TokenProvider]], resolved before every attempt.
@@ -48,17 +48,37 @@ It owns the [[portability#TLS]] decisions so every service crate inherits the sa
 
 vercel-core holds no global state: there is no process-wide pool. A component with its own runtime (the blocking facade) builds its own pool so pooled connections never outlive their runtime.
 
+vercel-blob's transfer plumbing (`idle` timeouts, `progress`, `StreamBody`, capped body reads) is service-agnostic by design but stays in vercel-blob. It uses Blob's error variants and Blob-specific limits (the storage allowance), so moving it now would grow core's public API for one consumer. It moves to core, with its own error type, when a second service crate streams bodies.
+
 ### vercel-blob
 
 The Vercel Blob SDK. Async-first on tokio with an opt-in `blocking` wrapper; behaviour follows [[blob]].
 
-Planned modules: `client` (client + builder), `body` (upload bodies), `ops/` (put, get, head, list, delete, copy, create_folder, upload_file, download_file), `multipart`, `types`, `error`, `blocking`.
+Modules:
+
+- `client`: [[crates/vercel-blob/src/client.rs#BlobClient]] and [[crates/vercel-blob/src/client.rs#BlobClientBuilder]]; non-secret env settings are read once at build ([[blob#Client Configuration]]).
+- `request`: the one path every API call takes: headers, request id, retries through [[crates/vercel-core/src/retry.rs#RetryPolicy#run]], bounded body reads, JSON decoding.
+- `ops/`: only request builders, one per operation (put, head, list, delete, copy, create_folder, get, multipart create/upload/complete), each with `send()` and `IntoFuture`. One setter schema generates async upload setters and blocking forwards, including resumed uploads.
+- `blob_ref` ([[crates/vercel-blob/src/blob_ref.rs#BlobRef]]), `download` (`GetBlob`, `BodyStream`, `save_to`), `pages` (`ListPages`), `multipart` (`MultipartUpload`).
+- `upload`: the shared multipart engine (source-driven bounded driver, part regrouping, file and stream sources) and `StreamBody`, the lock-free streaming request body.
+- `blocking/` (feature `blocking`): the synchronous mirror on a per-client runtime thread ([[runtime#Blocking API]]).
+- `error`: [[crates/vercel-blob/src/error.rs#Error]], one variant per Blob error code ([[blob#Errors]]).
+- `types`, `body`, `pathname` (validation, blob URLs; `http(s)://` recognised case-insensitively), `timefmt` (`time` and `httpdate` parsing behind `SystemTime`), `idle` (inactivity timeouts for streamed transfers), `progress` (`UploadProgress` and the lock-free counters behind `on_progress`).
+- Wire-level tests use hyper for HTTP request framing and ordinary responses over plain HTTP or the existing throwaway-CA TLS listener; only deliberate dropped, stalled and partial responses use raw sockets.
+
+Examples, one per feature area so each stays short: `quickstart`, `upload_options`, `list`, `private`, `files`, `multipart`, `configure`, `blocking` (needs the `blocking` feature) and `sync`, a complete concurrent program. The crate docs index them.
+
+- Each runs against a real store with `BLOB_READ_WRITE_TOKEN` under `examples/<name>/` and deletes what it creates, remote and local. Examples that read back use a fresh pathname per run (`add_random_suffix`): the CDN can serve stale misses for a deleted and re-created pathname. Local temporary files are created exclusively (`create_new`) under per-run names.
+- They follow library lint rules (no `unwrap`), propagating errors with `?` from `main`, and use only existing dev-dependencies.
+- An axum example stays planned: axum would be built by every `cargo test` ([[build-speed#Crate Splitting]]).
+
+Still planned: see [[blob#Implementation Status]].
 
 ### vercel facade
 
 The `vercel` crate re-exports service crates behind cargo features (`blob` today), so users can depend on one crate and pick services.
 
-It contains no logic of its own.
+It contains no logic of its own: `vercel::blob` is `vercel_blob` and `vercel::core` is `vercel_core`. `blob-blocking` enables the blocking API; TLS, compression and protocol features are forwarded to vercel-core.
 
 ## Interface Shape
 
