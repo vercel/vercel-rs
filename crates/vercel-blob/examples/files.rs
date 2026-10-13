@@ -2,7 +2,7 @@
 //! download to disk, never holding a whole blob in memory.
 //!
 //! ```sh
-//! BLOB_READ_WRITE_TOKEN=vercel_blob_rw_... cargo run -p vercel-blob --example files -- [file]
+//! BLOB_READ_WRITE_TOKEN=vercel_blob_rw_... cargo run -p vercel-blob-rs --example files -- [file]
 //! ```
 //!
 //! Without a file argument, a 12 MiB sample file is generated.

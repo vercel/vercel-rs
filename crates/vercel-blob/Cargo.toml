@@ -1,5 +1,8 @@
 [package]
-name = "vercel-blob"
+# Published as `vercel-blob-rs` while the `vercel-blob` crates.io name is
+# unavailable; the library keeps the `vercel_blob` import path, so taking the
+# final name later changes only manifests. See lat.md/releases.md.
+name = "vercel-blob-rs"
 description = "Vercel Blob object storage SDK: async on tokio, portable static builds"
 version.workspace = true
 edition.workspace = true
@@ -10,6 +13,9 @@ homepage.workspace = true
 authors.workspace = true
 keywords.workspace = true
 categories.workspace = true
+
+[lib]
+name = "vercel_blob"
 
 [features]
 default = ["rustls-aws-lc-rs", "native-roots", "webpki-roots", "compression"]

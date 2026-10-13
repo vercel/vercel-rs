@@ -1,7 +1,7 @@
 //! List a store page by page, flat or folder by folder.
 //!
 //! ```sh
-//! BLOB_READ_WRITE_TOKEN=vercel_blob_rw_... cargo run -p vercel-blob --example list -- [prefix] [--folded]
+//! BLOB_READ_WRITE_TOKEN=vercel_blob_rw_... cargo run -p vercel-blob-rs --example list -- [prefix] [--folded]
 //! ```
 
 use vercel_blob::{BlobClient, ListMode};

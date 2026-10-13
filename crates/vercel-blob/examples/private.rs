@@ -4,7 +4,7 @@
 //! Needs the token of a store created with private access:
 //!
 //! ```sh
-//! BLOB_READ_WRITE_TOKEN=vercel_blob_rw_... cargo run -p vercel-blob --example private
+//! BLOB_READ_WRITE_TOKEN=vercel_blob_rw_... cargo run -p vercel-blob-rs --example private
 //! ```
 
 use tokio::io::AsyncWriteExt;

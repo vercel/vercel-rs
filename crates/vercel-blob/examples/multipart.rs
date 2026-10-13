@@ -4,7 +4,7 @@
 //! For files and streams, see the `files` example (`put_file`, `put_stream`).
 //!
 //! ```sh
-//! BLOB_READ_WRITE_TOKEN=vercel_blob_rw_... cargo run -p vercel-blob --example multipart
+//! BLOB_READ_WRITE_TOKEN=vercel_blob_rw_... cargo run -p vercel-blob-rs --example multipart
 //! ```
 
 use vercel_blob::{BlobClient, Part};

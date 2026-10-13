@@ -16,7 +16,11 @@ Publishing remains opt-in until maintainers configure credentials, branch protec
 
 The repository variable `RELEASE_ENABLED` controls automation. Preparation uses a dedicated bot token so generated PRs trigger CI; publication alone receives the crates.io credential from the `crates-io` environment. The built-in workflow token is read-only.
 
-The occupied `vercel_blob` name also collides with `vercel-blob`. Resolve naming/ownership before enabling automation. The tool uses registry data during preparation, so transferred historical versions need explicit review rather than a claim that they belong to this SDK.
+### Interim Blob Package Name
+
+The Blob SDK publishes as `vercel-blob-rs`, because another project owns `vercel_blob`, and Cargo treats hyphens and underscores in crate names as the same name.
+
+Its `[lib] name = "vercel_blob"` keeps the import path, docs and examples unchanged, so moving to `vercel-blob` after a transfer only edits the package name and dependency keys. Release-plz reads registry data during preparation, so transferred historical versions need explicit review rather than a claim that they belong to this SDK.
 
 ## Developer Flow
 

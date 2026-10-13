@@ -2000,12 +2000,12 @@ dependencies = [
 name = "vercel"
 version = "0.1.0-alpha.1"
 dependencies = [
- "vercel-blob",
+ "vercel-blob-rs",
  "vercel-core",
 ]
 
 [[package]]
-name = "vercel-blob"
+name = "vercel-blob-rs"
 version = "0.1.0-alpha.1"
 dependencies = [
  "bytes",
