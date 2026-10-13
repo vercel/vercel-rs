@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+    types: [opened, synchronize, reopened, edited, ready_for_review]
   workflow_dispatch:
 
 permissions:
@@ -21,6 +22,88 @@ env:
 # token, and the `zizmor` job audits this file on every change.
 
 jobs:
+  pr-policy-tests:
+    name: PR policy tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Test the migration-note and release-review checks
+        run: node --test scripts/pr-policy.test.js
+
+  release-policy:
+    name: release policy
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: read # semantic title validation; no PR writes or secrets
+    steps:
+      - name: Validate Conventional Commit PR title
+        if: github.event_name == 'pull_request'
+        uses: amannn/action-semantic-pull-request@48f256284bd46cdaab1048c3721360e808335d50 # v6.1.1
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+      - name: Require migration notes and explicit release review
+        if: github.event_name == 'pull_request'
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const pr = context.payload.pull_request;
+            const body = (pr.body || '').replace(/\r\n/g, '\n').replace(/<!--[\s\S]*?-->/g, '');
+            const section = heading => {
+              const parts = body.split(`## ${heading}\n`);
+              return parts.length > 1 ? parts.at(-1).split(/\n## /)[0].trim() : '';
+            };
+            if (pr.title.split(':')[0].endsWith('!')) {
+              const note = section('Breaking changes & migration');
+              if (!note || /^(none|n\/a|no breaking changes)[.!]?$/i.test(note)) {
+                core.setFailed('Breaking PRs require a migration note: affected API, old/new usage and required changes.');
+              }
+            }
+            if (pr.head.ref.startsWith('release-plz-') &&
+                !/^- \[[xX]\]/m.test(section('Maintainer review'))) {
+              core.setFailed('A maintainer must review the compatibility report/migration notes and check the release review checkbox.');
+            }
+
+  api-compatibility:
+    name: API compatibility
+    if: github.event_name == 'pull_request' && startsWith(github.head_ref, 'release-plz-')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Select the prior SDK baseline for stable version enforcement
+        id: baseline
+        run: |
+          # Tags come from this repository, not the foreign package occupying a name.
+          tags=$(git tag --list '*-v*' 'v[0-9]*' --sort=-creatordate)
+          baseline=$(printf '%s\n' "$tags" | grep -E -- '(^|-)v[0-9]+\.[0-9]+\.[0-9]+$' | head -n 1 || true)
+          if [ -z "$baseline" ]; then
+            baseline=$(printf '%s\n' "$tags" | head -n 1)
+          fi
+          alpha=$(cargo metadata --no-deps --format-version 1 --locked | \
+            jq 'any(.packages[]; .publish != [] and (.version | contains("-")))')
+          if [ -n "$baseline" ] && [ "$alpha" = "false" ]; then
+            echo "ref=$baseline" >> "$GITHUB_OUTPUT"
+          else
+            echo 'First publication/alpha: review the release-plz compatibility report.' >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Install pinned toolchain
+        if: steps.baseline.outputs.ref != ''
+        run: rustup toolchain install
+      - name: Install API compatibility checker
+        if: steps.baseline.outputs.ref != ''
+        uses: taiki-e/install-action@f7e5d7c961414b23f5b25b2da9294395d08513ad # v2.87.26
+        with:
+          tool: cargo-semver-checks@0.51.0
+      - name: Enforce the actual stable version bump
+        if: steps.baseline.outputs.ref != ''
+        env:
+          BASELINE: ${{ steps.baseline.outputs.ref }}
+        run: cargo semver-checks check-release --workspace --all-features --baseline-rev "$BASELINE"
+
   lint:
     name: fmt / clippy / docs
     runs-on: ubuntu-latest
