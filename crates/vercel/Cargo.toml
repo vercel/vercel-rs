@@ -2,7 +2,7 @@
 name = "vercel"
 # Not included in the initial published SDK.
 publish = false
-description = "Vercel SDK for Rust: one crate, services behind cargo features"
+description = "Experimental alpha Vercel SDK for Rust: one crate, services behind cargo features"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

@@ -3,13 +3,21 @@
 Rust SDK for [Vercel Blob](https://vercel.com/docs/vercel-blob): object storage for files and media.
 The package is `vercel-blob-rs`; the library is imported as `vercel_blob`.
 
+> **Experimental alpha.** This SDK is in early development and is published
+> only as alpha prereleases (`0.1.0-alpha.N`). Any release, including the next
+> alpha, may change the API or behaviour incompatibly, and it is not yet
+> recommended for production use. Cargo can update between alpha releases, so
+> pin an exact version (`=0.1.0-alpha.N`) and read the
+> [release notes](https://github.com/vercel/vercel-rs/releases) before
+> upgrading. Report problems in [GitHub issues](https://github.com/vercel/vercel-rs/issues).
+
 - Async on tokio, with an optional synchronous API (feature `blocking`).
 - Same behaviour as Vercel's other Blob SDKs (endpoints, headers, retries, error codes); idiomatic Rust interface.
 - Streams uploads and downloads without buffering them whole: files, any byte stream, multipart, atomic saves to disk.
 - Portable: rustls TLS that trusts the host certificate store, no system libraries, static musl builds.
 
 ```sh
-cargo add vercel-blob-rs
+cargo add vercel-blob-rs@0.1.0-alpha
 ```
 
 ```rust,no_run
