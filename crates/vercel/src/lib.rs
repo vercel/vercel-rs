@@ -3,6 +3,18 @@
 //! One dependency with each service behind a cargo feature, so builds only
 //! compile what they use. This crate only re-exports the service crates.
 //!
+//! <div class="warning">
+//!
+//! **Experimental alpha.** This SDK is in early development and is published
+//! only as alpha prereleases (`0.1.0-alpha.N`). Any release, including the next
+//! alpha, may change the API or behaviour incompatibly, and it is not yet
+//! recommended for production use. Cargo can update between alpha releases, so
+//! pin an exact version (`=0.1.0-alpha.N`) and read the
+//! [release notes](https://github.com/vercel/vercel-rs/releases) before
+//! upgrading. Report problems in [GitHub issues](https://github.com/vercel/vercel-rs/issues).
+//!
+//! </div>
+//!
 //! | Feature | Default | Service |
 //! |---|---|---|
 //! | `blob` | yes | [`blob`]: Vercel Blob object storage (`vercel-blob-rs`) |

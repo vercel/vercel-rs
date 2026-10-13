@@ -48,7 +48,7 @@ Promotion is rare enough to use the existing tool directly rather than maintain 
    git diff
    ```
 
-3. Review and commit the generated manifest, dependency, lockfile and changelog changes, then push to the existing PR. `git add -u` stages tracked changes; check `git status` for any newly generated changelogs too.
+3. Remove the experimental-alpha notice from every README, crate-root doc and Cargo `description`, and the `@0.1.0-alpha` install requirement; the `release_notice` test fails until you do. Review and commit these with the generated manifest, dependency, lockfile and changelog changes, then push to the existing PR. `git add -u` stages tracked changes; check `git status` for any newly generated changelogs too.
 4. Review the final migration notes/report, check the review item, and merge with green checks and maintainer approval. GitHub prerelease status follows the version automatically (`git_release_type = "auto"`).
 
 While frozen, new code on main waits for the next release. Closing promotion changes neither main nor the registry: the next preparation can generate an alpha candidate because main is still alpha. Remove `release-ready` only if you want tool-managed regeneration; release-plz may overwrite manual edits or replace the PR. Once promotion merges, subsequent versions remain stable because main's version is stable.

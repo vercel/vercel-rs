@@ -1,6 +1,6 @@
 [package]
 name = "vercel-core"
-description = "Shared HTTP, TLS, retry, credential and error plumbing for the Vercel Rust SDKs"
+description = "Experimental alpha: shared HTTP, TLS, retry, credential and error plumbing for the Vercel Rust SDKs"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

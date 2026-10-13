@@ -22,6 +22,16 @@ The Blob SDK publishes as `vercel-blob-rs`, because another project owns `vercel
 
 Its `[lib] name = "vercel_blob"` keeps the import path, docs and examples unchanged, so moving to `vercel-blob` after a transfer only edits the package name and dependency keys. Release-plz reads registry data during preparation, so transferred historical versions need explicit review rather than a claim that they belong to this SDK.
 
+## Experimental Notice
+
+Until stable promotion, every user-facing page states that the SDK is an experimental alpha, so users learn it before depending on it rather than from a breaking alpha update.
+
+- Each README (the crates.io page) and crate-root doc (docs.rs, inside a rustdoc `warning` block) opens with the same notice: alpha prereleases only, breaking changes in any release, not yet for production, pin an exact `=0.1.0-alpha.N` version.
+- Cargo `description`s start with "Experimental alpha" because crates.io search results show only the description and version.
+- Install instructions name the channel (`cargo add vercel-blob-rs@0.1.0-alpha`); the `-alpha.N` version suffix itself marks crates.io and GitHub releases as prereleases.
+
+[[tests#Release notices#Prerelease docs carry the experimental notice]] fails while the notice and the workspace version disagree, so stable promotion cannot ship the notice and alpha releases cannot drop it.
+
 ## Developer Flow
 
 Developers merge ordinary PRs; release-plz maintains a release candidate and a maintainer reviews its notes and merges it to authorize publication.
@@ -47,7 +57,7 @@ Release-plz integrates cargo-semver-checks while preparing versions. A stable re
 
 Stable promotion is an edit to the existing release PR using release-plz's set-version command, not a second channel configuration or an immediate upload.
 
-Add `release-ready` first and wait for any active preparation run to finish. On the release PR branch, run `release-plz set-version <stable version>`, review the manifests, lockfile and changelogs, commit and push. The tool preserves workspace inheritance and updates local requirements. Required checks and maintainer review must pass before merge.
+Add `release-ready` first and wait for any active preparation run to finish. On the release PR branch, run `release-plz set-version <stable version>`, remove the [[releases#Experimental Notice]] and the alpha install requirement, review the manifests, lockfile and changelogs, commit and push. The tool preserves workspace inheritance and updates local requirements. Required checks and maintainer review must pass before merge.
 
 Main stays alpha until this PR merges. Later code merges while the PR is frozen belong to the next release, not this promotion. Remove the freeze label only if the maintainer wants automatic regeneration, which may replace manual changes or the PR according to release-plz's native behavior.
 

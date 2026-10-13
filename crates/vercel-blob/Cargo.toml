@@ -3,7 +3,7 @@
 # unavailable; the library keeps the `vercel_blob` import path, so taking the
 # final name later changes only manifests. See lat.md/releases.md.
 name = "vercel-blob-rs"
-description = "Vercel Blob object storage SDK: async on tokio, portable static builds"
+description = "Experimental alpha Vercel Blob object storage SDK: async on tokio, portable static builds"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

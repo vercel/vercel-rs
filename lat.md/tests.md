@@ -377,3 +377,11 @@ Two live private sync runs change `hello` to `jello` without changing the file s
 ### File and stream uploads round trip
 
 Against the live service: a file and a stream, each in one request and in parts, read back byte for byte through `save_to`.
+
+## Release notices
+
+Guards that keep what users see on crates.io and docs.rs consistent with the release channel.
+
+### Prerelease docs carry the experimental notice
+
+While the shared workspace version is a prerelease, every README, crate-root doc and Cargo `description` says "experimental alpha"; on a stable version none of them may, so promotion must remove it ([[releases#Experimental Notice]]).
