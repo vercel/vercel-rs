@@ -35,7 +35,7 @@ Cargo profiles are tuned for iteration rather than debugger fidelity.
 
 ## CI And Release
 
-CI (`.github/workflows/ci.yml`) splits fast checks from slow ones and caches dependencies; releases are automated so shipping is cheap.
+CI (`.github/workflows/ci.yml`) splits fast checks from slow ones and caches dependencies; opt-in release automation keeps shipping cheap through reviewed release PRs.
 
 - Jobs:
   - `lint`: fmt, clippy over a feature matrix, rustdoc with `-D warnings`
@@ -44,6 +44,9 @@ CI (`.github/workflows/ci.yml`) splits fast checks from slow ones and caches dep
   - `musl`: runs `scripts/ci-musl.sh`
   - `lat`: `lat check`
   - `zizmor`: workflow security audit ([[standards#CI Supply Chain]])
+  - `pr-policy-tests`: Node tests of the actual inline body check ([[pr-policy-tests]])
+  - `release-policy`: action-semantic-pull-request titles, migration notes and release acknowledgment
+  - `api-compatibility`: cargo-semver-checks enforces stable release PR version bumps against a prior SDK tag
 - Caching: `Swatinem/rust-cache` caches dependencies, saved only from `main` so PRs don't evict it. The musl job caches its registry and target directory keyed on `Cargo.lock` and the toolchain pin.
 - Builds use the `ci` profile, with no incremental state and no debuginfo.
-- Planned: release-plz (release PRs from conventional commits) and `cargo-semver-checks`.
+- `.github/workflows/release.yml` uses the pinned official release-plz action for version/changelog PRs and dependency-ordered publication. Cargo is the version source; [[releases]] explains opt-in setup, frozen promotion edits and tool-native cancellation/retry without a custom state machine.

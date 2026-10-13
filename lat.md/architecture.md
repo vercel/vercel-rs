@@ -54,6 +54,8 @@ vercel-blob's transfer plumbing (`idle` timeouts, `progress`, `StreamBody`, capp
 
 The Vercel Blob SDK. Async-first on tokio with an opt-in `blocking` wrapper; behaviour follows [[blob]].
 
+It lives in `crates/vercel-blob` and is imported as `vercel_blob`, but its Cargo package is `vercel-blob-rs` until the registry name is available ([[releases#Repository Setup#Interim Blob Package Name]]); `cargo -p` and dependency keys use the package name.
+
 Modules:
 
 - `client`: [[crates/vercel-blob/src/client.rs#BlobClient]] and [[crates/vercel-blob/src/client.rs#BlobClientBuilder]]; non-secret env settings are read once at build ([[blob#Client Configuration]]).
@@ -77,6 +79,8 @@ Still planned: see [[blob#Implementation Status]].
 ### vercel facade
 
 The `vercel` crate re-exports service crates behind cargo features (`blob` today), so users can depend on one crate and pick services.
+
+It currently has `publish = false`: initial [[releases]] ship only vercel-core and vercel-blob (as `vercel-blob-rs`). The facade remains available inside the workspace until its publication is explicitly enabled.
 
 It contains no logic of its own: `vercel::blob` is `vercel_blob` and `vercel::core` is `vercel_core`. `blob-blocking` enables the blocking API; TLS, compression and protocol features are forwarded to vercel-core.
 

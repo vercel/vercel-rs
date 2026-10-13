@@ -1,12 +1,13 @@
 # Contributing
 
-Thanks for helping build the Vercel Rust SDKs. Project knowledge (design, conventions, test specs) lives in the [`lat.md/`](lat.md/) knowledge graph; [`lat.md/dev-process.md`](lat.md/dev-process.md) covers the workflow, the checks to run and the coding conventions.
+Thanks for helping build the Vercel Rust SDKs. Design, conventions and test specs live in [`lat.md/`](lat.md/); [`dev-process.md`](lat.md/dev-process.md) lists the checks and coding conventions.
 
 ## Setup
 
-- [rustup](https://rustup.rs). The pinned toolchain in `rust-toolchain.toml` installs itself.
-- Docker, for the musl/static-binary gate.
+- [rustup](https://rustup.rs): the pinned toolchain installs automatically.
+- Docker for the musl/static-binary gate.
 - [lat](https://www.npmjs.com/package/lat.md): `npm i -g lat.md`.
+- Node 20+ for the small workflow-policy tests (`node --test scripts/pr-policy.test.js`).
 
 No system libraries (OpenSSL etc.) are needed, and none may be added.
 
@@ -14,5 +15,66 @@ No system libraries (OpenSSL etc.) are needed, and none may be added.
 
 1. Branch from `main` (`feature/…`, `fix/…`, `docs/…`, …).
 2. Make focused changes with tests, update `lat.md/`, and run the checks in [`dev-process.md#Commands`](lat.md/dev-process.md#commands).
-3. Use [Conventional Commits](https://www.conventionalcommits.org) (`feat(blob): …`, `fix(core): …`; `!` for breaking changes).
-4. Open a PR; CI must be green.
+3. Use a [Conventional Commit](https://www.conventionalcommits.org) PR title (`feat(blob): …`, `fix(core): …`). Squash ordinary PRs with that title; working commits need not be conventional.
+4. **Breaking changes need `!` before the colon** (for example `feat(core)!: change retry configuration`) and a migration note under **Breaking changes & migration**: affected API/behavior, old/new usage and required user changes. Say if there is no direct replacement.
+5. Preserve that note in a `BREAKING CHANGE:` footer in the squash commit body so it reaches the generated changelog. CI validates title/note presence; reviewers check their accuracy.
+
+## Releases
+
+[Release-plz](https://release-plz.dev) handles versions, dependency requirements, changelogs, release PRs and publication. Cargo manifests are the only version/channel source of truth; `release-plz.toml` configures tool policy. No custom controller or state branch is needed.
+
+Your ordinary release flow is:
+
+1. Merge code PRs as usual. After successful main CI, the bot prepares or updates a release PR for changes to packaged files.
+2. Review the compatibility report and generated notes. Add missing migration instructions and check the **Maintainer review** checkbox, explicitly acknowledging any breaks.
+3. Approve the current head and merge the release PR after required checks pass. Use a **normal merge** for release PRs, as recommended by release-plz; ordinary code PRs remain squash-merged.
+4. Successful main CI runs the publisher on that commit. `release_always = false` prevents an ordinary code merge from publishing. The tool publishes dependencies first and creates its standard per-package tags/GitHub releases.
+
+The shared version starts at `0.1.0-alpha.1`; release-plz increments numeric alpha suffixes. `publish = false` keeps the facade unpublished, and new publishable workspace crates are discovered automatically. Exact internal requirement style is preserved by the tool, including on promotion.
+
+API analysis is integrated into release preparation. Stable release PRs also check their actual version bump against a prior SDK tag. Alpha APIs may change with migration notes and acknowledgment; stable releases require Cargo-compatible bumps. Tool errors are not permission to ignore a failed check, and behavioral changes still need human review.
+
+### Promoting to stable
+
+Promotion is rare enough to use the existing tool directly rather than maintain another promotion service:
+
+1. Add **`release-ready`** to the current bot PR. Wait for any running preparation job to finish; future automatic updates now leave the PR untouched.
+2. Check out that PR and use the pinned CLI to set the target (for example `0.1.0-alpha.N → 0.1.0`, not necessarily `1.0.0`):
+
+   ```bash
+   cargo install --locked release-plz --version 0.3.170
+   gh pr checkout <release-pr-number>
+   release-plz set-version 0.1.0
+   git diff
+   ```
+
+3. Review and commit the generated manifest, dependency, lockfile and changelog changes, then push to the existing PR. `git add -u` stages tracked changes; check `git status` for any newly generated changelogs too.
+4. Review the final migration notes/report, check the review item, and merge with green checks and maintainer approval. GitHub prerelease status follows the version automatically (`git_release_type = "auto"`).
+
+While frozen, new code on main waits for the next release. Closing promotion changes neither main nor the registry: the next preparation can generate an alpha candidate because main is still alpha. Remove `release-ready` only if you want tool-managed regeneration; release-plz may overwrite manual edits or replace the PR. Once promotion merges, subsequent versions remain stable because main's version is stable.
+
+### Cancellation and retries
+
+| Situation | Simple action |
+|---|---|
+| Close an unmerged alpha or stable candidate | Nothing publishes. The next successful main CI, six-hour schedule or manual preparation may generate another candidate. Closing is not a persistent pause. |
+| Want to pause editing a candidate | Keep it open with `release-ready`. |
+| Want to pause automation across runs | Set `RELEASE_ENABLED=false`; enable it again when ready. |
+| Need a candidate without merging more code | **Actions → Release → Run workflow**, on `main`, `operation=prepare`. |
+| Publication failed or its trigger was missed | Run `operation=publish` with `release_commit=<full original main merge/squash SHA>`. The workflow verifies successful main CI and retries the same source through release-plz. |
+| Recovery requires changed package contents | Fix the code and prepare a reviewed successor with a fresh version for any already-published package. Do not reuse a consumed version. |
+| Uploads succeeded but release metadata is incomplete | Retry and inspect the result; repair missing tags/releases with git/GitHub if necessary. Do not republish existing versions. |
+
+There are no custom dismissal/supersession records to clear. Do not reopen old release PRs to revive promotion; use the current candidate. Workspace publication is not atomic, and we do not claim custom checksum verification or guaranteed metadata-only finalization. See [`lat.md/releases.md`](lat.md/releases.md) for design boundaries.
+
+### Repository setup
+
+Production automation is **disabled by default**. Before setting `RELEASE_ENABLED=true`:
+
+1. **Confirm registry names.** The Blob SDK publishes as `vercel-blob-rs` (library `vercel_blob`) because `vercel_blob` belongs to another project (`https://github.com/lancedb/lance`) and hyphens and underscores collide. Make sure `vercel-core` and `vercel-blob-rs` are unclaimed or owned by the publishing account. To move to `vercel-blob` once it is transferred, change the package name and its dependency keys only; account for its consumed `0.1.0` (for example, use `release-plz set-version 0.2.0-alpha.1`) and review the foreign historical baseline during that release.
+2. Configure `RELEASE_BOT_TOKEN` as a dedicated bot's fine-grained PAT or an App installation token supplied/refreshed by the organization's credential mechanism. It needs contents/pull requests write and release-plz's GitHub API access; its PRs must trigger CI. Do not substitute `GITHUB_TOKEN` for PR creation.
+3. Create the `crates-io` environment and add `CARGO_REGISTRY_TOKEN` with publish rights for the intended crate names. Only publishing receives this credential. Environment reviewers are optional; branch protection and release-PR approval are the normal gate.
+4. Create the `release-ready` label. Protect main with the existing CI jobs plus **release policy**, **PR policy tests** and **API compatibility**; require maintainer review and stale-approval dismissal. Allow normal merges for release PRs and squash ordinary code PRs.
+5. Enable `RELEASE_ENABLED`, then manually run `operation=prepare` on main to bootstrap the first candidate. Preparation never uploads packages.
+
+Workflows become available after this stacked PR and its parent merge into the default branch. The privileged workflow uses trusted main/source commits and no upstream workflow artifacts; PR policy checks receive no publishing secrets.

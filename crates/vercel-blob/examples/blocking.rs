@@ -2,7 +2,7 @@
 //!
 //! ```sh
 //! BLOB_READ_WRITE_TOKEN=vercel_blob_rw_... \
-//!   cargo run -p vercel-blob --features blocking --example blocking
+//!   cargo run -p vercel-blob-rs --features blocking --example blocking
 //! ```
 
 use std::io::Read;

@@ -1,0 +1,65 @@
+# Releases
+
+Reviewed release PRs keep shipping lightweight; release-plz owns versioning, changelogs, dependency ordering, publishing and release metadata.
+
+## Tooling And Scope
+
+Release-plz replaces the custom controller so release policy does not require another version parser, state store or publishing implementation.
+
+`.github/workflows/release.yml` pins release-plz 0.3.170 through its official action. `release-plz.toml` contains tool policy, while Cargo manifests are the only version/channel source of truth. No release JSON files, upload receipts or controller state branch are used.
+
+Publishable packages are discovered from Cargo metadata: `publish = false` excludes the [[architecture#Crates#vercel facade]]. The shared workspace version starts at `0.1.0-alpha.1`, with exact internal dependency requirements that release-plz updates while preserving their style. Alpha numbers advance numerically, including for breaking changes.
+
+## Repository Setup
+
+Publishing remains opt-in until maintainers configure credentials, branch protection and crate ownership; the operational checklist lives in `CONTRIBUTING.md`.
+
+The repository variable `RELEASE_ENABLED` controls automation. Preparation uses a dedicated bot token so generated PRs trigger CI; publication alone receives the crates.io credential from the `crates-io` environment. The built-in workflow token is read-only.
+
+### Interim Blob Package Name
+
+The Blob SDK publishes as `vercel-blob-rs`, because another project owns `vercel_blob`, and Cargo treats hyphens and underscores in crate names as the same name.
+
+Its `[lib] name = "vercel_blob"` keeps the import path, docs and examples unchanged, so moving to `vercel-blob` after a transfer only edits the package name and dependency keys. Release-plz reads registry data during preparation, so transferred historical versions need explicit review rather than a claim that they belong to this SDK.
+
+## Developer Flow
+
+Developers merge ordinary PRs; release-plz maintains a release candidate and a maintainer reviews its notes and merges it to authorize publication.
+
+- Squash ordinary PRs using [[standards#Commits And Branches]]. Use a normal merge for release PRs, following release-plz's source-selection guidance.
+- Successful main CI triggers publication first, then preparation. `release_always = false` prevents ordinary main commits from authorizing a release.
+- The publisher selects the successful CI commit, verifies it is a main ancestor and never substitutes moving main for a retry. Release-plz may check out the merged release PR head according to its documented merge-strategy behavior.
+- Release-plz updates the shared version, dependency requirements, lockfile and changelogs. Git tags and GitHub releases use its standard per-package names; `git_release_type = "auto"` derives prerelease designation from SemVer.
+- A six-hour schedule and manual `Release` workflow (`operation=prepare`) recover missed preparation events. Publication runs are serialized and not canceled mid-upload.
+- The `release-ready` label freezes automatic PR updates. This lets maintainers edit a target or migration notes without a custom promotion state machine; remove the label to resume tool-managed updates.
+
+## Breaking Changes
+
+Breaking PRs disclose migration requirements, and release PRs require explicit human review rather than silently accepting an API report.
+
+CI uses action-semantic-pull-request for Conventional Commit titles. The small inline body check requires migration notes for `!` titles and a checked item under `Maintainer review` on release-plz PRs; [[pr-policy-tests]] covers that check.
+
+Include the migration note in the squash commit's `BREAKING CHANGE:` footer so git-cliff can carry it into the changelog. Reviewers must add or correct missing migration instructions before merging the release PR. The release template shows compatibility results and requires acknowledgment for every release; branch protection supplies maintainer approval and stale-review dismissal.
+
+Release-plz integrates cargo-semver-checks while preparing versions. A stable release PR additionally runs the pinned checker over publishable workspace packages with all features against a prior SDK git tag (prefer stable, otherwise alpha), enforcing the actual version bump. First publication has no SDK baseline; alpha API changes are reviewed through the tool's report rather than prohibited. No tool catches every behavioral break.
+
+## Stable Promotion
+
+Stable promotion is an edit to the existing release PR using release-plz's set-version command, not a second channel configuration or an immediate upload.
+
+Add `release-ready` first and wait for any active preparation run to finish. On the release PR branch, run `release-plz set-version <stable version>`, review the manifests, lockfile and changelogs, commit and push. The tool preserves workspace inheritance and updates local requirements. Required checks and maintainer review must pass before merge.
+
+Main stays alpha until this PR merges. Later code merges while the PR is frozen belong to the next release, not this promotion. Remove the freeze label only if the maintainer wants automatic regeneration, which may replace manual changes or the PR according to release-plz's native behavior.
+
+## Cancellation And Recovery
+
+Cancellation and retry use Cargo, GitHub PRs and registry state rather than custom dismissal records or publication journals.
+
+- Closing an unmerged promotion leaves main's alpha version unchanged and uploads nothing. The next successful main CI, scheduled run or manual preparation can create an alpha candidate; there is no immediate close-event handler.
+- Closing any candidate does not permanently pause regeneration. Disable `RELEASE_ENABLED` for a pause across runs, or keep an open candidate frozen with `release-ready`. Do not reopen old candidates to restore promotion; use the tool's current PR.
+- After stable promotion merges, closing later candidates cannot downgrade main to alpha. Main's Cargo version remains the channel source of truth.
+- Retry publication with `operation=publish` and the full original main merge/squash SHA. The workflow verifies successful main CI; release-plz skips already-published versions and handles dependency order. Missed/coalesced workflow events can be retried the same way.
+- If changed code is needed, use a new reviewed release PR and a fresh version wherever a package is already published. Versions are immutable and yanking does not free their numbers. There is no custom pending record to unblock.
+- If packages uploaded but tags or GitHub releases are incomplete, inspect the tool's output and repair missing metadata with git/GitHub if a retry does not finalize it. Do not assume an atomic workspace upload, checksum-receipt verification or an automatic metadata-only recovery guarantee.
+
+These tool-native semantics deliberately replace the stronger bespoke guarantees of the earlier controller. See `CONTRIBUTING.md` for commands and setup, and [release-plz documentation](https://release-plz.dev) for upstream behavior.

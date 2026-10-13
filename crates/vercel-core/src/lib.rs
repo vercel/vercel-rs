@@ -1,6 +1,6 @@
 //! Shared plumbing for the Vercel Rust SDKs.
 //!
-//! Most applications use a service crate such as `vercel-blob` and never touch
+//! Most applications use a service crate such as `vercel-blob-rs` and never touch
 //! this crate directly. It provides:
 //!
 //! - [`http`]: connection pools (`reqwest::Client`) with portable TLS defaults

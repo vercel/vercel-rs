@@ -1,7 +1,7 @@
 //! A five-minute tour: upload, inspect, download, list and delete a blob.
 //!
 //! ```sh
-//! BLOB_READ_WRITE_TOKEN=vercel_blob_rw_... cargo run -p vercel-blob --example quickstart
+//! BLOB_READ_WRITE_TOKEN=vercel_blob_rw_... cargo run -p vercel-blob-rs --example quickstart
 //! ```
 
 use vercel_blob::BlobClient;

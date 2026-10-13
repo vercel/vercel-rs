@@ -1,5 +1,7 @@
 [package]
 name = "vercel"
+# Not included in the initial published SDK.
+publish = false
 description = "Vercel SDK for Rust: one crate, services behind cargo features"
 version.workspace = true
 edition.workspace = true
@@ -15,9 +17,9 @@ categories.workspace = true
 default = ["blob", "rustls-aws-lc-rs", "native-roots", "webpki-roots", "compression"]
 
 # --- services ---------------------------------------------------------------
-blob = ["dep:vercel-blob"]
+blob = ["dep:vercel-blob-rs"]
 # Synchronous Blob API (`vercel::blob::blocking`).
-blob-blocking = ["blob", "vercel-blob/blocking"]
+blob-blocking = ["blob", "vercel-blob-rs/blocking"]
 
 # --- forwarded to vercel-core (see its docs) --------------------------------
 rustls-aws-lc-rs = ["vercel-core/rustls-aws-lc-rs"]
@@ -30,7 +32,7 @@ hickory-dns = ["vercel-core/hickory-dns"]
 system-proxy = ["vercel-core/system-proxy"]
 
 [dependencies]
-vercel-blob = { workspace = true, optional = true }
+vercel-blob-rs = { workspace = true, optional = true }
 vercel-core.workspace = true
 
 [lints]
