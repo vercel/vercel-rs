@@ -44,7 +44,8 @@ jobs:
     timeout-minutes: 45
     environment: crates-io
     permissions:
-      contents: read # checkout trusted main and validate release ancestry
+      contents: write # create the per-package git tags and GitHub releases
+      pull-requests: read # release_always = false: find the release PR of the commit
       actions: read # verify CI success for the exact requested commit
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -78,7 +79,7 @@ jobs:
           command: release
           version: ${{ env.RELEASE_PLZ_VERSION }}
         env:
-          GITHUB_TOKEN: ${{ secrets.RELEASE_BOT_TOKEN }}
+          GITHUB_TOKEN: ${{ github.token }}
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
 
   prepare:
@@ -96,8 +97,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
-      contents: read # checkout main; writes use the dedicated bot token
-      pull-requests: read # inspect the maintainer's release-ready freeze label
+      contents: write # push the release branch through the API (verified commits)
+      pull-requests: write # open/update the release PR; read the release-ready label
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -125,5 +126,7 @@ jobs:
           command: release-pr
           version: ${{ env.RELEASE_PLZ_VERSION }}
         env:
-          # A dedicated bot/App token allows the new PR to trigger ordinary CI.
-          GITHUB_TOKEN: ${{ secrets.RELEASE_BOT_TOKEN }}
+          # The workflow token: no stored GitHub credential. GitHub starts no
+          # workflows for its pushes or PRs, so CI on the release PR starts when
+          # a maintainer edits it (ticking the review box); see CONTRIBUTING.md.
+          GITHUB_TOKEN: ${{ github.token }}

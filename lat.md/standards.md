@@ -55,7 +55,7 @@ CI runs third-party code with access to our repository, so workflows are hardene
 
 - Actions are pinned to full commit SHAs with the release as a comment (`actions/checkout@<sha> # v7.0.1`). Tags are mutable: during review, `actions/checkout@v4` and `Swatinem/rust-cache@v2` resolved to different commits than a scan a short while earlier. Resolve SHAs from release tags (dereference annotated tags) and read the release notes before bumping.
 - Checkouts use `persist-credentials: false`, so the job token never lands in `.git/config` where later steps or artifacts could read it.
-- Least-privilege `permissions: contents: read`; untrusted `${{ ... }}` values (PR titles, branch names) reach `run:` only through `env:`. Container images run by workflows are pinned by digest.
+- Least-privilege `permissions: contents: read`, widened per job only where a write is needed ([[releases#Repository Setup#Workflow Token]]); untrusted `${{ ... }}` values (PR titles, branch names) reach `run:` only through `env:`. Container images run by workflows are pinned by digest.
 - The privileged release workflow uses successful main CI events or explicit retries; it validates main ancestry and CI success before running on a selected commit. It consumes no upstream artifacts or untrusted PR code. The one workflow_run audit suppression documents this boundary ([[releases#Repository Setup]]).
 - The `zizmor` job runs zizmor's online audits (impostor commits, known-vulnerable actions, stale pins) and fails on any finding; the workflow is clean even under the `pedantic` persona.
 - Dependency scanning: Socket and the Vercel security review run on every PR; osv-scanner over `Cargo.lock` reported no known vulnerabilities.
@@ -76,7 +76,7 @@ Conventional Commits (`feat(blob): …`, `fix(core)!: …`) make history scannab
 
 Types follow action-semantic-pull-request's Conventional Commit defaults: `feat`, `fix`, `docs`, `style`, `refactor`, `perf`, `test`, `build`, `chore`, `ci`, `revert`. The scope is the crate without its `vercel-` prefix; `!` marks breaking changes.
 
-Use Conventional Commit PR titles and squash ordinary code PRs with that title; individual working commits need not be conventional. Release PRs use a normal merge following [[releases#Developer Flow]]. Breaking changes require `!` before the colon in the PR title and final squash title, plus a migration note describing affected APIs/behavior, old/new usage and required user changes (or no direct replacement).
+Use Conventional Commit PR titles and squash ordinary code PRs with that title; individual working commits need not be conventional. Release PRs are squash-merged too ([[releases#Developer Flow]]). Breaking changes require `!` before the colon in the PR title and final squash title, plus a migration note describing affected APIs/behavior, old/new usage and required user changes (or no direct replacement).
 
 The PR template and `CONTRIBUTING.md` advertise this rule. Preserve migration notes in the squash commit's `BREAKING CHANGE:` footer for git-cliff's changelog; reviewers correct missing notes. Release-plz PRs require acknowledgment of compatibility/migrations, and stable bumps must satisfy the API check. See [[releases#Breaking Changes]] for policy and CI enforcement.
 
