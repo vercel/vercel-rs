@@ -21,6 +21,8 @@ pr_body = """
 ## Maintainer review
 - [ ] I reviewed the compatibility report and migration notes, and acknowledge any breaking changes.
 
+CI starts when you tick the box: GitHub runs no workflows for PRs opened or updated with the workflow token, but a maintainer's edit does. Merge with squash.
+
 Use the release-ready label to freeze updates before editing a stable target.
 See CONTRIBUTING.md#releases.
 """

@@ -25,9 +25,9 @@ No system libraries (OpenSSL etc.) are needed, and none may be added.
 
 Your ordinary release flow is:
 
-1. Merge code PRs as usual. After successful main CI, the bot prepares or updates a release PR for changes to packaged files.
-2. Review the compatibility report and generated notes. Add missing migration instructions and check the **Maintainer review** checkbox, explicitly acknowledging any breaks.
-3. Approve the current head and merge the release PR after required checks pass. Use a **normal merge** for release PRs, as recommended by release-plz; ordinary code PRs remain squash-merged.
+1. Merge code PRs as usual. After successful main CI, the Release workflow prepares or updates a release PR (authored by `github-actions[bot]`) for changes to packaged files.
+2. Review the compatibility report and generated notes. Add missing migration instructions and check the **Maintainer review** checkbox, explicitly acknowledging any breaks. **Checking the box starts CI:** the PR is created with the workflow's `GITHUB_TOKEN`, and GitHub starts no workflows for events caused by that token, but a maintainer's edit (`edited`) does. If release-plz later updates the PR, uncheck and recheck the box (or close and reopen the PR) so CI runs on the new head.
+3. Approve the current head and **squash-merge** the release PR after required checks pass, keeping the `chore: release` title. Org rules allow only squash merges on main. That is safe here: release-plz recognizes the squash commit's release PR, and the publisher releases exactly the commit whose main CI passed, so a later merge cannot slip into the release.
 4. Successful main CI runs the publisher on that commit. `release_always = false` prevents an ordinary code merge from publishing. The tool publishes dependencies first and creates its standard per-package tags/GitHub releases.
 
 The shared version starts at `0.1.0-alpha.1`; release-plz increments numeric alpha suffixes. `publish = false` keeps the facade unpublished, and new publishable workspace crates are discovered automatically. Exact internal requirement style is preserved by the tool, including on promotion.
@@ -38,7 +38,7 @@ API analysis is integrated into release preparation. Stable release PRs also che
 
 Promotion is rare enough to use the existing tool directly rather than maintain another promotion service:
 
-1. Add **`release-ready`** to the current bot PR. Wait for any running preparation job to finish; future automatic updates now leave the PR untouched.
+1. Add **`release-ready`** to the current release PR. Wait for any running preparation job to finish; future automatic updates now leave the PR untouched.
 2. Check out that PR and use the pinned CLI to set the target (for example `0.1.0-alpha.N → 0.1.0`, not necessarily `1.0.0`):
 
    ```bash
@@ -48,8 +48,8 @@ Promotion is rare enough to use the existing tool directly rather than maintain 
    git diff
    ```
 
-3. Remove the experimental-alpha notice from every README, crate-root doc and Cargo `description`, and the `@0.1.0-alpha` install requirement; the `release_notice` test fails until you do. Review and commit these with the generated manifest, dependency, lockfile and changelog changes, then push to the existing PR. `git add -u` stages tracked changes; check `git status` for any newly generated changelogs too.
-4. Review the final migration notes/report, check the review item, and merge with green checks and maintainer approval. GitHub prerelease status follows the version automatically (`git_release_type = "auto"`).
+3. Remove the experimental-alpha notice from every README, crate-root doc and Cargo `description`, and the `@0.1.0-alpha` install requirement; the `release_notice` test fails until you do. Review and commit these with the generated manifest, dependency, lockfile and changelog changes, then push to the existing PR (commits must be signed; your push starts CI). `git add -u` stages tracked changes; check `git status` for any newly generated changelogs too.
+4. Review the final migration notes/report, check the review item, and squash-merge with green checks and maintainer approval. GitHub prerelease status follows the version automatically (`git_release_type = "auto"`).
 
 While frozen, new code on main waits for the next release. Closing promotion changes neither main nor the registry: the next preparation can generate an alpha candidate because main is still alpha. Remove `release-ready` only if you want tool-managed regeneration; release-plz may overwrite manual edits or replace the PR. Once promotion merges, subsequent versions remain stable because main's version is stable.
 
@@ -72,9 +72,9 @@ There are no custom dismissal/supersession records to clear. Do not reopen old r
 Production automation is **disabled by default**. Before setting `RELEASE_ENABLED=true`:
 
 1. **Confirm registry names.** The Blob SDK publishes as `vercel-blob-rs` (library `vercel_blob`) because `vercel_blob` belongs to another project (`https://github.com/lancedb/lance`) and hyphens and underscores collide. Make sure `vercel-core` and `vercel-blob-rs` are unclaimed or owned by the publishing account. To move to `vercel-blob` once it is transferred, change the package name and its dependency keys only; account for its consumed `0.1.0` (for example, use `release-plz set-version 0.2.0-alpha.1`) and review the foreign historical baseline during that release.
-2. Configure `RELEASE_BOT_TOKEN` as a dedicated bot's fine-grained PAT or an App installation token supplied/refreshed by the organization's credential mechanism. It needs contents/pull requests write and release-plz's GitHub API access; its PRs must trigger CI. Do not substitute `GITHUB_TOKEN` for PR creation.
+2. No GitHub token needs configuring: both jobs use the workflow's own `GITHUB_TOKEN`, with job-level write permissions only where needed (`contents`/`pull-requests` to prepare; `contents` for tags and releases when publishing). Keep **Settings → Actions → General → Allow GitHub Actions to create and approve pull requests** enabled, or preparation cannot open the PR. release-plz commits through the GitHub API, so release-branch commits are verified and satisfy the signed-commit rule.
 3. Create the `crates-io` environment and add `CARGO_REGISTRY_TOKEN` with publish rights for the intended crate names. Only publishing receives this credential. Environment reviewers are optional; branch protection and release-PR approval are the normal gate.
-4. Create the `release-ready` label. Protect main with the existing CI jobs plus **release policy**, **PR policy tests** and **API compatibility**; require maintainer review and stale-approval dismissal. Allow normal merges for release PRs and squash ordinary code PRs.
+4. Create the `release-ready` label. Protect main with the existing CI jobs plus **release policy**, **PR policy tests** and **API compatibility**; require maintainer review and stale-approval dismissal. All PRs, including release PRs, are squash-merged (org rules enforce it).
 5. Enable `RELEASE_ENABLED`, then manually run `operation=prepare` on main to bootstrap the first candidate. Preparation never uploads packages.
 
 Workflows become available after this stacked PR and its parent merge into the default branch. The privileged workflow uses trusted main/source commits and no upstream workflow artifacts; PR policy checks receive no publishing secrets.

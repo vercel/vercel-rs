@@ -14,7 +14,16 @@ Publishable packages are discovered from Cargo metadata: `publish = false` exclu
 
 Publishing remains opt-in until maintainers configure credentials, branch protection and crate ownership; the operational checklist lives in `CONTRIBUTING.md`.
 
-The repository variable `RELEASE_ENABLED` controls automation. Preparation uses a dedicated bot token so generated PRs trigger CI; publication alone receives the crates.io credential from the `crates-io` environment. The built-in workflow token is read-only.
+The repository variable `RELEASE_ENABLED` controls automation. Publication alone receives the crates.io credential from the `crates-io` environment.
+
+### Workflow Token
+
+Both release jobs use the workflow's own `GITHUB_TOKEN`, so the repository stores no GitHub credential to rotate or leak.
+
+- The workflow default stays `contents: read`. Preparation gets `contents`/`pull-requests: write` for the release branch and PR. Publication gets `contents: write` for tags and releases, plus `pull-requests: read` for `release_always`.
+- release-plz commits through GitHub's API, so release-branch commits are verified under the org's signed-commit rule.
+- GitHub starts no workflows for events caused by this token, so opening or updating the release PR runs no CI. CI also listens for `edited`, and the required acknowledgment is an edit: ticking the [[pr-policy-tests#Release Acknowledgment]] box runs every check on the current head. After a tool update, re-tick (or close and reopen) for fresh checks.
+- Tags and releases it creates trigger nothing either; no workflow depends on them.
 
 ### Interim Blob Package Name
 
@@ -36,9 +45,9 @@ Until stable promotion, every user-facing page states that the SDK is an experim
 
 Developers merge ordinary PRs; release-plz maintains a release candidate and a maintainer reviews its notes and merges it to authorize publication.
 
-- Squash ordinary PRs using [[standards#Commits And Branches]]. Use a normal merge for release PRs, following release-plz's source-selection guidance.
+- Squash-merge every PR, including release PRs, using [[standards#Commits And Branches]]; org rules on main allow only squash merges and linear history.
 - Successful main CI triggers publication first, then preparation. `release_always = false` prevents ordinary main commits from authorizing a release.
-- The publisher selects the successful CI commit, verifies it is a main ancestor and never substitutes moving main for a retry. Release-plz may check out the merged release PR head according to its documented merge-strategy behavior.
+- The publisher selects the successful CI commit, verifies it is a main ancestor and never substitutes moving main for a retry. release-plz identifies a squash commit's release PR through GitHub's commit-to-PR association and releases that commit, so a code PR merged right after it is not published by its run.
 - Release-plz updates the shared version, dependency requirements, lockfile and changelogs. Git tags and GitHub releases use its standard per-package names; `git_release_type = "auto"` derives prerelease designation from SemVer.
 - A six-hour schedule and manual `Release` workflow (`operation=prepare`) recover missed preparation events. Publication runs are serialized and not canceled mid-upload.
 - The `release-ready` label freezes automatic PR updates. This lets maintainers edit a target or migration notes without a custom promotion state machine; remove the label to resume tool-managed updates.
