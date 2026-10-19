@@ -74,7 +74,7 @@ While releases are alphas, READMEs and crate docs open with the [[releases#Exper
 
 Conventional Commits (`feat(blob): …`, `fix(core)!: …`) make history scannable and drive generated changelogs and semver bumps at release time.
 
-Types follow action-semantic-pull-request's Conventional Commit defaults: `feat`, `fix`, `docs`, `style`, `refactor`, `perf`, `test`, `build`, `chore`, `ci`, `revert`. The scope is the crate without its `vercel-` prefix; `!` marks breaking changes.
+Types follow action-semantic-pull-request's Conventional Commit defaults: `feat`, `fix`, `docs`, `style`, `refactor`, `perf`, `test`, `build`, `chore`, `ci`, `revert`. The scope is the crate without its `vercel-` prefix; `!` marks breaking changes. Changelogs rely on this: a scoped commit appears only in that crate's changelog, an unscoped one in every crate's ([[releases#Changelogs]]).
 
 Use Conventional Commit PR titles and squash ordinary code PRs with that title; individual working commits need not be conventional. Release PRs are squash-merged too ([[releases#Developer Flow]]). Breaking changes require `!` before the colon in the PR title and final squash title, plus a migration note describing affected APIs/behavior, old/new usage and required user changes (or no direct replacement).
 

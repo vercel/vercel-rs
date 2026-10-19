@@ -52,13 +52,25 @@ Developers merge ordinary PRs; release-plz maintains a release candidate and a m
 - A six-hour schedule and manual `Release` workflow (`operation=prepare`) recover missed preparation events. Publication runs are serialized and not canceled mid-upload.
 - The `release-ready` label freezes automatic PR updates. This lets maintainers edit a target or migration notes without a custom promotion state machine; remove the label to resume tool-managed updates.
 
+## Changelogs
+
+Each crate's `CHANGELOG.md` (also its GitHub release text) lists only changes that matter to that crate's users; `release-plz.toml`'s `[changelog]` encodes the rules.
+
+- A crate's first release (not yet on crates.io, so the template's `previous` is unset) says "Initial release." Its development history is not a change for users, including `!` commits from before anything shipped.
+- Later releases keep a commit only if its scope names this crate (`blob` → `vercel-blob`, per [[standards#Commits And Branches]]) or it has no scope; release-plz alone would list every commit touching the crate's files. A crate left with nothing says it was released to keep the workspace version aligned.
+- `ci`, `test`, `style`, `build` and `refactor` commits and release-plz's own `chore: release` commits are skipped, except breaking ones (`protect_breaking_commits`). The rest are grouped Added, Fixed, Performance, Documentation, Other.
+- A breaking entry carries the first paragraph of its `BREAKING CHANGE:` footer as the migration note, which drops GitHub's squash commit list after it.
+- Entries are dated and link the release tag. The release PR body lists versions and API-check outcomes (not "skipped"), then each crate's changelog.
+
+Changelog templates use git-cliff's Tera 1 and the PR body uses Tera 2, and release-plz has no PR dry run, so check template edits with the pinned binary (`release-plz update --allow-dirty` in a scratch worktree) before merging; a template error fails release preparation.
+
 ## Breaking Changes
 
 Breaking PRs disclose migration requirements, and release PRs require explicit human review rather than silently accepting an API report.
 
 CI uses action-semantic-pull-request for Conventional Commit titles. The small inline body check requires migration notes for `!` titles and a checked item under `Maintainer review` on release-plz PRs; [[pr-policy-tests]] covers that check.
 
-Include the migration note in the squash commit's `BREAKING CHANGE:` footer so git-cliff can carry it into the changelog. Reviewers must add or correct missing migration instructions before merging the release PR. The release template shows compatibility results and requires acknowledgment for every release; branch protection supplies maintainer approval and stale-review dismissal.
+Include the migration note in the squash commit's `BREAKING CHANGE:` footer, as its last footer and a single paragraph, so it reaches the changelog ([[releases#Changelogs]]). Reviewers must add or correct missing migration instructions before merging the release PR. The release template shows compatibility results and requires acknowledgment for every release; branch protection supplies maintainer approval and stale-review dismissal.
 
 Release-plz integrates cargo-semver-checks while preparing versions. A stable release PR additionally runs the pinned checker over publishable workspace packages with all features against a prior SDK git tag (prefer stable, otherwise alpha), enforcing the actual version bump. First publication has no SDK baseline; alpha API changes are reviewed through the tool's report rather than prohibited. No tool catches every behavioral break.
 
