@@ -13,7 +13,7 @@
 //!
 //! ```sh
 //! BLOB_READ_WRITE_TOKEN=vercel_blob_rw_... \
-//!   cargo run -p vercel-blob-rs --example sync -- ./backups backups/site [--prune]
+//!   cargo run -p vercel-blob --example sync -- ./backups backups/site [--prune]
 //! ```
 
 use std::collections::BTreeMap;

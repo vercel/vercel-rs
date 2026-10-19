@@ -17,7 +17,7 @@
 //!
 //! | Feature | Default | Service |
 //! |---|---|---|
-//! | `blob` | yes | [`blob`]: Vercel Blob object storage (`vercel-blob-rs`) |
+//! | `blob` | yes | [`blob`]: Vercel Blob object storage (`vercel-blob`) |
 //!
 //! TLS, compression and protocol features (`rustls-aws-lc-rs`, `rustls-ring`,
 //! `native-roots`, `webpki-roots`, `compression`, `http2`, `hickory-dns`,

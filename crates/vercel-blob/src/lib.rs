@@ -53,7 +53,7 @@
 //!
 //! [Runnable programs](https://github.com/vercel/vercel-rs/tree/main/crates/vercel-blob/examples),
 //! each small and focused. From a clone of the repository, run
-//! `cargo run -p vercel-blob-rs --example <name>` with `BLOB_READ_WRITE_TOKEN`
+//! `cargo run -p vercel-blob --example <name>` with `BLOB_READ_WRITE_TOKEN`
 //! set; they clean up what they create.
 //!
 //! | Example | Shows |
