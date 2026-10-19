@@ -72,4 +72,4 @@ one per feature area.
 | `blocking` | | the synchronous `vercel_blob::blocking` API |
 | `rustls-ring`, `http2`, `hickory-dns`, `system-proxy` | | forwarded to `vercel-core` |
 
-Minimum supported Rust version: 1.88. Licensed under MIT.
+Minimum supported Rust version: 1.88. Licensed under the [Apache License, Version 2.0](LICENSE).

@@ -18,4 +18,4 @@ Most applications use a service crate such as
 crate directly. See the [API documentation](https://docs.rs/vercel-core) for
 its features (TLS providers, root stores, compression, HTTP/2, DNS, proxies).
 
-Minimum supported Rust version: 1.88. Licensed under MIT.
+Minimum supported Rust version: 1.88. Licensed under the [Apache License, Version 2.0](LICENSE).

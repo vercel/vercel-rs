@@ -95,6 +95,6 @@ Tests prove behaviour on every supported platform and feature combination; key b
 
 ## License
 
-MIT, matching vercel-py: `license = "MIT"` in `[workspace.package]`.
+Apache-2.0: `license = "Apache-2.0"` in `[workspace.package]`, for its explicit patent grant and Vercel's precedent in the AI SDK.
 
-The root `LICENSE` is copied verbatim from vercel-py; never edit or regenerate it. Every crate directory holds an identical copy (`cp LICENSE crates/<crate>/LICENSE`), because crates.io packages only include files from the crate directory.
+The root `LICENSE` is the full license text, verbatim from <https://www.apache.org/licenses/LICENSE-2.0.txt> (SHA-256 `cfc7749b…3d30`), so GitHub and license scanners identify it; never edit or regenerate it. There is no `NOTICE` file. Every crate directory holds an identical copy (`cp LICENSE crates/<crate>/LICENSE`), because crates.io packages only include files from the crate directory.

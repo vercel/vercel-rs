@@ -25,4 +25,4 @@ blob.put("hello.txt", "hello").send().await?;
 
 TLS, compression and protocol features are forwarded to
 [`vercel-core`](https://docs.rs/vercel-core). Minimum supported Rust version:
-1.88. Licensed under MIT.
+1.88. Licensed under the [Apache License, Version 2.0](LICENSE).
