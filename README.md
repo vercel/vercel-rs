@@ -30,4 +30,4 @@ See [Contributing](CONTRIBUTING.md) for PR conventions: **breaking changes need
 covers automated alpha releases, explicit stable promotion and the repository
 setup required to enable publishing.
 
-Licensed under MIT.
+Licensed under the [Apache License, Version 2.0](LICENSE).
