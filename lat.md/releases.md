@@ -25,11 +25,11 @@ Both release jobs use the workflow's own `GITHUB_TOKEN`, so the repository store
 - GitHub starts no workflows for events caused by this token, so opening or updating the release PR runs no CI. CI also listens for `edited`, and the required acknowledgment is an edit: ticking the [[pr-policy-tests#Release Acknowledgment]] box runs every check on the current head. After a tool update, re-tick (or close and reopen) for fresh checks.
 - Tags and releases it creates trigger nothing either; no workflow depends on them.
 
-### Interim Blob Package Name
+### Crate Names
 
-The Blob SDK publishes as `vercel-blob-rs`, because another project owns `vercel_blob`, and Cargo treats hyphens and underscores in crate names as the same name.
+The Blob SDK publishes as `vercel-blob`, matching its directory and its `vercel_blob` import path; the core crate publishes as `vercel-core`.
 
-Its `[lib] name = "vercel_blob"` keeps the import path, docs and examples unchanged, so moving to `vercel-blob` after a transfer only edits the package name and dependency keys. Release-plz reads registry data during preparation, so transferred historical versions need explicit review rather than a claim that they belong to this SDK.
+`vercel_blob` used to be another project's crate (lancedb/lance), which briefly pushed us to an interim `vercel-blob-rs`. It was deleted from crates.io, so both names start without foreign history, and the first release is `0.1.0-alpha.1`. The crates.io token is scoped to these two names; the first upload claims them.
 
 ## Experimental Notice
 
@@ -37,7 +37,7 @@ Until stable promotion, every user-facing page states that the SDK is an experim
 
 - Each README (the crates.io page) and crate-root doc (docs.rs, inside a rustdoc `warning` block) opens with the same notice: alpha prereleases only, breaking changes in any release, not yet for production, pin an exact `=0.1.0-alpha.N` version.
 - Cargo `description`s start with "Experimental alpha" because crates.io search results show only the description and version.
-- Install instructions name the channel (`cargo add vercel-blob-rs@0.1.0-alpha`); the `-alpha.N` version suffix itself marks crates.io and GitHub releases as prereleases.
+- Install instructions name the channel (`cargo add vercel-blob@0.1.0-alpha`); the `-alpha.N` version suffix itself marks crates.io and GitHub releases as prereleases.
 
 [[tests#Release notices#Prerelease docs carry the experimental notice]] fails while the notice and the workspace version disagree, so stable promotion cannot ship the notice and alpha releases cannot drop it.
 

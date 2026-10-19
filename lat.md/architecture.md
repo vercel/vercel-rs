@@ -8,6 +8,8 @@ The first milestone ships only Vercel Blob: [[architecture#Crates#vercel-core]],
 
 Other Vercel services offered by other-language SDKs (headers, oidc, cache, functions, projects/deployments API, sandbox, queue, workflow, connect) are deferred. Blob authenticates with `BLOB_READ_WRITE_TOKEN` only, so headers and oidc are not blob dependencies.
 
+Sandbox is in planning: [[sandbox]] collects the wire protocol from the TypeScript and Python SDKs and a proposed crate shape. No sandbox crate exists yet.
+
 ## Workspace Layout
 
 All crates live under `crates/`, share one version via `[workspace.package]`, and declare third-party deps once in `[workspace.dependencies]`.
@@ -54,7 +56,7 @@ vercel-blob's transfer plumbing (`idle` timeouts, `progress`, `StreamBody`, capp
 
 The Vercel Blob SDK. Async-first on tokio with an opt-in `blocking` wrapper; behaviour follows [[blob]].
 
-It lives in `crates/vercel-blob` and is imported as `vercel_blob`, but its Cargo package is `vercel-blob-rs` until the registry name is available ([[releases#Repository Setup#Interim Blob Package Name]]); `cargo -p` and dependency keys use the package name.
+It lives in `crates/vercel-blob`, publishes as `vercel-blob` ([[releases#Repository Setup#Crate Names]]) and is imported as `vercel_blob`.
 
 Modules:
 
@@ -80,7 +82,7 @@ Still planned: see [[blob#Implementation Status]].
 
 The `vercel` crate re-exports service crates behind cargo features (`blob` today), so users can depend on one crate and pick services.
 
-It currently has `publish = false`: initial [[releases]] ship only vercel-core and vercel-blob (as `vercel-blob-rs`). The facade remains available inside the workspace until its publication is explicitly enabled.
+It currently has `publish = false`: initial [[releases]] ship only vercel-core and vercel-blob. The facade remains available inside the workspace until its publication is explicitly enabled.
 
 It contains no logic of its own: `vercel::blob` is `vercel_blob` and `vercel::core` is `vercel_core`. `blob-blocking` enables the blocking API; TLS, compression and protocol features are forwarded to vercel-core.
 

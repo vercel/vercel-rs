@@ -6,7 +6,7 @@
 //! ```sh
 //! VERCEL_BLOB_LIVE_PUBLIC_TOKEN=vercel_blob_rw_... \
 //! VERCEL_BLOB_LIVE_PRIVATE_TOKEN=vercel_blob_rw_... \
-//!   cargo test -p vercel-blob-rs --test live -- --ignored --test-threads 1
+//!   cargo test -p vercel-blob --test live -- --ignored --test-threads 1
 //! ```
 #![allow(clippy::unwrap_used)] // test helpers: panicking is the point
 

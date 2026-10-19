@@ -2,7 +2,7 @@
 //! connection pool and refreshing token providers.
 //!
 //! ```sh
-//! BLOB_READ_WRITE_TOKEN=vercel_blob_rw_... cargo run -p vercel-blob-rs --example configure
+//! BLOB_READ_WRITE_TOKEN=vercel_blob_rw_... cargo run -p vercel-blob --example configure
 //! ```
 
 use std::time::Duration;

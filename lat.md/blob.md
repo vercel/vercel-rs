@@ -170,7 +170,7 @@ Wire parity is checked against the real service, because mocks only encode our r
 
 ```sh
 VERCEL_BLOB_LIVE_PUBLIC_TOKEN=... VERCEL_BLOB_LIVE_PRIVATE_TOKEN=... \
-  cargo test -p vercel-blob-rs --test live -- --ignored --test-threads 1
+  cargo test -p vercel-blob --test live -- --ignored --test-threads 1
 ```
 
 Every example is also run against real stores before it changes; `sync` mirrors a directory (concurrent uploads, prune, byte-for-byte verification) and `list` checks that a run left nothing behind. `sync` skips folder markers (`dir/`), so `--prune` never deletes them, and is private-only: verification needs uncached reads, and the CDN ignores `use_cache(false)` for public blobs, so a public read right after an overwrite may return the old bytes.

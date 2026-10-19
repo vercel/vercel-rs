@@ -9,5 +9,6 @@ This directory defines the high-level concepts, business logic, and architecture
 - [[releases]] — release-plz automation, Cargo alpha/stable versions, release review and tool-native cancellation/retry
 - [[pr-policy-tests]] — small workflow checks for migration notes and explicit release acknowledgment
 - [[blob]] — Vercel Blob behaviour: auth, endpoints, headers, retries, multipart, errors
+- [[sandbox]] — planning notes for a future Sandbox crate: wire protocol, SDK divergences, proposed shape
 - [[standards]] — lints, secrets handling, input validation, docs, commit conventions
 - [[tests]] — test specifications enforced via `@lat:` comments in test code

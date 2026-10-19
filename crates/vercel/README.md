@@ -13,7 +13,7 @@ so builds only compile what they use.
 
 | Feature | Default | Service |
 |---|---|---|
-| `blob` | yes | [Vercel Blob](https://docs.rs/vercel-blob-rs) object storage |
+| `blob` | yes | [Vercel Blob](https://docs.rs/vercel-blob) object storage |
 | `blob-blocking` | | Vercel Blob's synchronous API |
 
 ```rust,no_run

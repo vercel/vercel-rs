@@ -15,10 +15,10 @@ portable static binaries.
 | Crate | |
 |---|---|
 | [`vercel`](crates/vercel) | One dependency with each service behind a cargo feature |
-| [`vercel-blob-rs`](crates/vercel-blob) | [Vercel Blob](https://vercel.com/docs/vercel-blob) object storage |
+| [`vercel-blob`](crates/vercel-blob) | [Vercel Blob](https://vercel.com/docs/vercel-blob) object storage |
 | [`vercel-core`](crates/vercel-core) | Shared HTTP, TLS, retry, credential and error plumbing |
 
-Start with [`vercel-blob-rs`](crates/vercel-blob/README.md) and its
+Start with [`vercel-blob`](crates/vercel-blob/README.md) and its
 [examples](crates/vercel-blob/examples).
 
 ## Development

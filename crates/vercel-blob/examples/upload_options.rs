@@ -1,7 +1,7 @@
 //! Upload options, overwriting, copies and folders.
 //!
 //! ```sh
-//! BLOB_READ_WRITE_TOKEN=vercel_blob_rw_... cargo run -p vercel-blob-rs --example upload_options
+//! BLOB_READ_WRITE_TOKEN=vercel_blob_rw_... cargo run -p vercel-blob --example upload_options
 //! ```
 
 use std::time::Duration;
