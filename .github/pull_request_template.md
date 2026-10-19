@@ -9,8 +9,8 @@
   Keep this title as the final squash commit title.
 - Describe the affected API/behavior, old and new usage, and what users must change.
   State explicitly if there is no direct replacement.
-Keep this migration note in a BREAKING CHANGE: footer of the squash commit body
-so it reaches the release changelog. Release-plz's own PR template supplies the
+Keep this migration note in a BREAKING CHANGE: footer of the squash commit body,
+as one paragraph and the last footer, so it reaches the release changelog. Release-plz's own PR template supplies the
 maintainer compatibility/migration acknowledgment; failing checks are not waived.
 See CONTRIBUTING.md#releases and its repository setup requirements.
 -->

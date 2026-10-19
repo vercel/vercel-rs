@@ -17,7 +17,8 @@ No system libraries (OpenSSL etc.) are needed, and none may be added.
 2. Make focused changes with tests, update `lat.md/`, and run the checks in [`dev-process.md#Commands`](lat.md/dev-process.md#commands).
 3. Use a [Conventional Commit](https://www.conventionalcommits.org) PR title (`feat(blob): …`, `fix(core): …`). Squash ordinary PRs with that title; working commits need not be conventional.
 4. **Breaking changes need `!` before the colon** (for example `feat(core)!: change retry configuration`) and a migration note under **Breaking changes & migration**: affected API/behavior, old/new usage and required user changes. Say if there is no direct replacement.
-5. Preserve that note in a `BREAKING CHANGE:` footer in the squash commit body so it reaches the generated changelog. CI validates title/note presence; reviewers check their accuracy.
+5. Preserve that note in a `BREAKING CHANGE:` footer in the squash commit body so it reaches the generated changelog. Write it as one paragraph and make it the last footer: the changelog keeps only the footer's first paragraph, which drops GitHub's list of squashed commits.
+6. Scope commits to the crate they change (`fix(blob): …`): each crate's changelog lists its own scoped commits plus unscoped ones. `ci`, `test`, `style`, `build` and `refactor` commits are left out of changelogs. CI validates title/note presence; reviewers check their accuracy.
 
 ## Releases
 

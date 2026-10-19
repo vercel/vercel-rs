@@ -9,35 +9,80 @@ pr_name = "chore: release"
 pr_body = """
 ## Release
 {% for release in releases %}
-- `{{ release.package }}`: {{ release.next_version }}{% if release.semver_check %} ({{ release.semver_check }}){% endif %}
-{% if release.breaking_changes %}
-### API breaking changes
+- `{{ release.package }}`: {% if release.previous_version and release.previous_version != release.next_version %}{{ release.previous_version }} → {% endif %}{{ release.next_version }}{% if release.semver_check == "incompatible" %} (⚠ API breaking changes){% elif release.semver_check == "compatible" %} (✓ API compatible){% endif %}
+{%- endfor %}
+{% for release in releases %}{% if release.breaking_changes %}
+### ⚠ `{{ release.package }}` API breaking changes
+
+```text
 {{ release.breaking_changes }}
-{% endif %}
-{% if release.changelog %}
+```
+{% endif %}{% endfor %}
+{%- for release in releases %}{% if release.changelog %}
+## `{{ release.package }}` changelog
+
 {{ release.changelog }}
-{% endif %}
-{% endfor %}
+{% endif %}{% endfor %}
 ## Maintainer review
 - [ ] I reviewed the compatibility report and migration notes, and acknowledge any breaking changes.
 
 CI starts when you tick the box: GitHub runs no workflows for PRs opened or updated with the workflow token, but a maintainer's edit does. Merge with squash.
 
-Use the release-ready label to freeze updates before editing a stable target.
+Use the release-ready label to freeze updates before editing changelogs or versions here.
 See CONTRIBUTING.md#releases.
 """
 
 [changelog]
+# Breaking commits are never skipped by the parsers below.
 protect_breaking_commits = true
+# The body below controls its own whitespace (one blank line between releases).
+trim = false
+# Groups sort by name, so the hidden numbers fix their order (stripped below).
+commit_parsers = [
+    # release-plz's own release commits and internal-only changes.
+    { message = "^chore(\\(.*\\))?: release", skip = true },
+    { message = "^(ci|test|style|build|refactor)(\\(.*\\))?!?:", skip = true },
+    { message = "^feat", group = "<!-- 0 -->Added" },
+    { message = "^fix", group = "<!-- 1 -->Fixed" },
+    { message = "^perf", group = "<!-- 2 -->Performance" },
+    { message = "^docs", group = "<!-- 3 -->Documentation" },
+    { message = ".*", group = "<!-- 9 -->Other" },
+]
+# One release of one crate (lat.md/releases.md#Changelogs):
+# - a crate's first release (nothing on crates.io yet) is "Initial release";
+#   its pre-release development history is not a change for users.
+# - later releases list only commits for this crate: a scope names a crate
+#   without its `vercel-` prefix (`fix(blob): ...`), so `blob` commits stay out
+#   of vercel-core's changelog; unscoped commits apply to every crate.
+# - a migration note is the first paragraph of the `BREAKING CHANGE:` footer,
+#   which drops GitHub's squash commit list after it.
 body = """
-{% if version %}## [{{ version }}]{% else %}## [Unreleased]{% endif %}
-{% for group, commits in commits | group_by(attribute="group") %}
-### {{ group | upper_first }}
-{% for commit in commits %}
-- {{ commit.message }}{% if commit.breaking %} **BREAKING**{% endif %}
-{% if commit.breaking_description %}
-  {{ commit.breaking_description }}
-{% endif %}
-{% endfor %}
-{% endfor %}
+## [{{ version }}]({{ release_link }}) - {{ timestamp | date(format="%Y-%m-%d") }}
+{%- if not previous or not previous.version %}
+
+Initial release.
+{%- else %}
+{%- set_global own = [] %}
+{%- for commit in commits %}
+{%- set crate = package %}
+{%- if commit.scope %}{% set crate = "vercel-" ~ commit.scope %}{% endif %}
+{%- if crate == package or commit.scope == package %}
+{%- set_global own = own | concat(with=commit) %}
+{%- endif %}
+{%- endfor %}
+{%- if own | length == 0 %}
+
+No changes in this crate; released to keep the workspace version aligned.
+{%- endif %}
+{%- for group, group_commits in own | group_by(attribute="group") %}
+
+### {{ group | striptags | trim }}
+{% for commit in group_commits %}
+- {{ commit.message | upper_first }}{% if commit.breaking %} (**breaking**){% endif %}
+{%- if commit.breaking and commit.breaking_description and commit.breaking_description != commit.message %}
+  {{ commit.breaking_description | split(pat="\\n\\n") | first | trim | replace(from="\\n", to="\\n  ") }}
+{%- endif %}
+{%- endfor %}
+{%- endfor %}
+{%- endif %}
 """
