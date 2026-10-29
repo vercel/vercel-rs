@@ -19,6 +19,7 @@
 //! |---|---|---|
 //! | `blob` | yes | [`blob`]: Vercel Blob object storage (`vercel-blob`) |
 //! | `context` | | `context`: deployment config and request context (`vercel-context`) |
+//! | `oidc` | | `oidc`: resolve, exchange and verify Vercel OIDC tokens (`vercel-oidc`) |
 //!
 //! TLS, compression and protocol features (`rustls-aws-lc-rs`, `rustls-ring`,
 //! `native-roots`, `webpki-roots`, `compression`, `http2`, `hickory-dns`,
@@ -43,6 +44,10 @@ pub use vercel_blob as blob;
 /// Deployment configuration and request context.
 #[cfg(feature = "context")]
 pub use vercel_context as context;
+
+/// Vercel OIDC tokens.
+#[cfg(feature = "oidc")]
+pub use vercel_oidc as oidc;
 
 /// The README's examples compile.
 #[cfg(all(doctest, feature = "blob"))]

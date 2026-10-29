@@ -24,6 +24,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "arc-swap"
+version = "1.9.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "380962b3d93b99642e50b9febf72c071e97e8b32d86eae9cf4ef582bb960ae6e"
+dependencies = [
+ "rustversion",
+]
+
+[[package]]
 name = "asn1-rs"
 version = "0.7.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2003,6 +2012,7 @@ dependencies = [
  "vercel-blob",
  "vercel-context",
  "vercel-core",
+ "vercel-oidc",
 ]
 
 [[package]]
@@ -2082,6 +2092,31 @@ version = "0.1.0-alpha.1"
 dependencies = [
  "http",
  "tokio",
+]
+
+[[package]]
+name = "vercel-oidc"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "arc-swap",
+ "aws-lc-rs",
+ "base64",
+ "bytes",
+ "fastrand",
+ "http",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "reqwest",
+ "ring",
+ "secrecy",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "vercel-context",
+ "vercel-core",
 ]
 
 [[package]]

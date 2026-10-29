@@ -19,6 +19,7 @@ portable static binaries.
 | [`vercel-context`](crates/vercel-context) | Deployment configuration and request context in one crate |
 | [`vercel-env`](crates/vercel-env) | Deployment configuration (`VERCEL_*` env) as a value |
 | [`vercel-headers`](crates/vercel-headers) | The current request's Vercel headers, scoped to a future |
+| [`vercel-oidc`](crates/vercel-oidc) | [Vercel OIDC](https://vercel.com/docs/oidc) tokens: resolve, exchange and verify |
 | [`vercel-core`](crates/vercel-core) | Shared HTTP, TLS, retry, credential and error plumbing |
 
 Start with [`vercel-blob`](crates/vercel-blob/README.md) and its

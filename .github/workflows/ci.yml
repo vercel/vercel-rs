@@ -127,14 +127,16 @@ jobs:
           cargo clippy -p vercel-core --all-targets --locked --no-default-features --features rustls-ring,native-roots -- -D warnings
           cargo clippy -p vercel-core --all-targets --locked --no-default-features --features rustls-ring,webpki-roots -- -D warnings
           cargo clippy -p vercel-core --all-targets --locked --features http2,hickory-dns,system-proxy -- -D warnings
-          cargo clippy -p vercel-blob -p vercel --all-targets --locked --no-default-features --features rustls-aws-lc-rs,webpki-roots -- -D warnings
-          cargo clippy -p vercel-blob -p vercel --all-targets --locked --no-default-features --features rustls-ring,native-roots,webpki-roots -- -D warnings
+          cargo clippy -p vercel-blob -p vercel-oidc -p vercel --all-targets --locked --no-default-features --features rustls-aws-lc-rs,webpki-roots -- -D warnings
+          cargo clippy -p vercel-blob -p vercel-oidc -p vercel --all-targets --locked --no-default-features --features rustls-ring,native-roots,webpki-roots -- -D warnings
           cargo clippy -p vercel-blob --all-targets --locked --features blocking -- -D warnings
           cargo clippy -p vercel --all-targets --locked --features blob-blocking -- -D warnings
+          cargo clippy -p vercel --all-targets --locked --features context,oidc -- -D warnings
       - name: Docs
         run: |
           cargo doc --workspace --no-deps --locked
           cargo doc -p vercel-blob --features blocking --no-deps --locked
+          cargo doc -p vercel --features context,oidc --no-deps --locked
         env:
           RUSTDOCFLAGS: -D warnings
 
@@ -162,10 +164,12 @@ jobs:
         run: |
           cargo test -p vercel-core --locked --profile ci --no-default-features --features rustls-aws-lc-rs,webpki-roots
           cargo test -p vercel-blob --locked --profile ci --no-default-features --features rustls-aws-lc-rs,webpki-roots
+          cargo test -p vercel-oidc --locked --profile ci --no-default-features --features rustls-aws-lc-rs,webpki-roots
       - name: Test (ring provider)
         run: |
           cargo test -p vercel-core --locked --profile ci --no-default-features --features rustls-ring,native-roots,webpki-roots
           cargo test -p vercel-blob --locked --profile ci --no-default-features --features rustls-ring,native-roots,webpki-roots
+          cargo test -p vercel-oidc --locked --profile ci --no-default-features --features rustls-ring,native-roots,webpki-roots
       - name: Test (optional features)
         run: cargo test -p vercel-core --locked --profile ci --features http2,hickory-dns,system-proxy
 

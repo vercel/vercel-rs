@@ -398,6 +398,86 @@ The request scope, tested on the current-thread runtime.
 
 The innermost scope wins, the context is gone after its future completes, and spawned tasks do not inherit it.
 
+## vercel-oidc
+
+Token lookup, development refresh, exchange and verification against a local server that serves key sets, token and exchange endpoints. RSA keys and tokens are minted per test; configuration is injected, never read from the process.
+
+### Token sources follow header, file, environment order
+
+Explicit headers beat the request context, which beats `VERCEL_OIDC_TOKEN_FILE` (trimmed), which beats `VERCEL_OIDC_TOKEN`; explicit headers without the token skip the context. No request is made.
+
+### Token files must hold a token
+
+An empty or unreadable `VERCEL_OIDC_TOKEN_FILE` is an error even when `VERCEL_OIDC_TOKEN` is set.
+
+### Development refresh uses the linked project and CLI login
+
+An expired or soon-expiring token is replaced by `POST /v1/projects/{project}/token` with the CLI bearer token, the project and team from `.vercel/project.json` (walking up), or explicit values encoded into path and query.
+
+### Refreshed tokens are stored privately and reused
+
+The fresh token lands in `com.vercel.token/<project>.json` with owner-only permissions; the same client and later clients reuse it until it expires, then refresh again.
+
+### Missing credentials explain every step
+
+Unlinked projects, missing and expired CLI logins and API refusals produce errors that name the missing header and the next step, without credentials in the message.
+
+### Keyring credentials are refused with a workaround
+
+Keyring credential storage, chosen by variable, by `auto` without file credentials, or by the CLI config, fails without requests and suggests `vercel project token`.
+
+### Exchanged tokens are cached until expiry
+
+The exchange body carries token, audience and optional `jti`; repeated exchanges are served from the cache, a new `jti` or audience, `skip_cache` and replies without `expiry` reach the service.
+
+### Exchange errors carry the service message
+
+Errors use the reply's `error` string, else the status line, and replies without a token are rejected.
+
+### Verification accepts root and team issuers
+
+Tokens signed by the published key verify for the root and a team issuer, including within the expiry leeway, and return typed claims.
+
+### Verification rejects forged and malformed tokens
+
+`none` and `HS256`, missing `kid`, `crit` headers, another key, tampered payloads, expired or not-yet-valid tokens, lookalike issuers, missing `exp`, non-JWTs, wrong audiences and non-RSA keys are all rejected.
+
+### Claim expectations match exactly, one of, or any
+
+Environment, project and owner expectations from the request, the client or the `Env` match exactly, from a list or anything; `"*"` is literal and any project needs an owner or audience.
+
+### Undetermined expectations fail closed without requests
+
+Without a project or environment, or with empty ones, every token is rejected before keys are fetched; `VERCEL_TARGET_ENV` beats `VERCEL_ENV`.
+
+### Signing keys are cached, refetched once and throttled
+
+Known keys are served from cache; an unknown `kid` refetches once, after which unknown keys and a failing endpoint are throttled while known keys still verify; a rotation after a productive fetch is picked up at once.
+
+### Concurrent verifications share one key fetch
+
+Thirty-two concurrent verifications on a multi-threaded runtime cause exactly one key-set request.
+
+### Request futures are Send and 'static
+
+Token, verify and identity futures are spawned after their client is dropped and still complete.
+
+### The client authenticates other SDK clients
+
+As a `TokenProvider` the client resolves the configured token, the request context's token inside a scope, and reports failures without credentials.
+
+### Bearer tokens are parsed strictly
+
+`Authorization` parsing is case-insensitive about the scheme and whitespace, and rejects other schemes, missing or empty credentials.
+
+### The issuer is pinned
+
+Only the root issuer and `/<slug>` team issuers pass; lookalike hosts, empty or nested team paths, queries, traversal and `http` fail.
+
+### Identity digests are canonical
+
+The identity digest matches a reference computed independently over the canonical JSON, ignores reissue claims and audience order, and escapes non-ASCII as `\uXXXX`.
+
 ## Release notices
 
 Guards that keep what users see on crates.io and docs.rs consistent with the release channel.

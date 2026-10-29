@@ -22,20 +22,23 @@ blob = ["dep:vercel-blob"]
 blob-blocking = ["blob", "vercel-blob/blocking"]
 # Deployment config and request context (`vercel::context`).
 context = ["dep:vercel-context"]
+# Vercel OIDC tokens (`vercel::oidc`); needs a `rustls-*` provider.
+oidc = ["dep:vercel-oidc", "context"]
 
 # --- forwarded to vercel-core (see its docs) --------------------------------
-rustls-aws-lc-rs = ["vercel-core/rustls-aws-lc-rs"]
-rustls-ring = ["vercel-core/rustls-ring"]
-native-roots = ["vercel-core/native-roots"]
-webpki-roots = ["vercel-core/webpki-roots"]
-compression = ["vercel-core/compression"]
-http2 = ["vercel-core/http2"]
-hickory-dns = ["vercel-core/hickory-dns"]
-system-proxy = ["vercel-core/system-proxy"]
+rustls-aws-lc-rs = ["vercel-core/rustls-aws-lc-rs", "vercel-oidc?/rustls-aws-lc-rs"]
+rustls-ring = ["vercel-core/rustls-ring", "vercel-oidc?/rustls-ring"]
+native-roots = ["vercel-core/native-roots", "vercel-oidc?/native-roots"]
+webpki-roots = ["vercel-core/webpki-roots", "vercel-oidc?/webpki-roots"]
+compression = ["vercel-core/compression", "vercel-oidc?/compression"]
+http2 = ["vercel-core/http2", "vercel-oidc?/http2"]
+hickory-dns = ["vercel-core/hickory-dns", "vercel-oidc?/hickory-dns"]
+system-proxy = ["vercel-core/system-proxy", "vercel-oidc?/system-proxy"]
 
 [dependencies]
 vercel-blob = { workspace = true, optional = true }
 vercel-context = { workspace = true, optional = true }
+vercel-oidc = { workspace = true, optional = true }
 vercel-core.workspace = true
 
 [lints]

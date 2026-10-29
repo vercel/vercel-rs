@@ -1,0 +1,62 @@
+[package]
+name = "vercel-oidc"
+description = "Experimental alpha Vercel OIDC SDK: resolve, exchange and verify Vercel OIDC tokens"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+keywords = ["vercel", "sdk", "oidc", "jwt", "auth"]
+categories.workspace = true
+
+[features]
+default = ["rustls-aws-lc-rs", "native-roots", "webpki-roots", "compression"]
+
+# TLS and protocol features are forwarded to vercel-core; see its docs and
+# lat.md/portability.md. The crypto provider also verifies token signatures
+# and hashes cache keys, so one of the two `rustls-*` features is required.
+rustls-aws-lc-rs = ["vercel-core/rustls-aws-lc-rs", "dep:aws-lc-rs"]
+rustls-ring = ["vercel-core/rustls-ring", "dep:ring"]
+native-roots = ["vercel-core/native-roots"]
+webpki-roots = ["vercel-core/webpki-roots"]
+compression = ["vercel-core/compression"]
+http2 = ["vercel-core/http2"]
+hickory-dns = ["vercel-core/hickory-dns"]
+system-proxy = ["vercel-core/system-proxy"]
+
+[dependencies]
+arc-swap.workspace = true
+aws-lc-rs = { workspace = true, optional = true }
+base64.workspace = true
+fastrand.workspace = true
+http.workspace = true
+reqwest.workspace = true
+ring = { workspace = true, optional = true }
+secrecy.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+# `fs` and `io-util` for token files, `sync` for the single-flight JWKS
+# fetch, `time` for throttling clocks.
+tokio = { workspace = true, features = ["fs", "io-util", "sync", "time"] }
+vercel-context.workspace = true
+vercel-core.workspace = true
+
+[dev-dependencies]
+# Mints test tokens: RSA key generation, signing and public components.
+aws-lc-rs = { workspace = true, features = ["alloc", "ring-io"] }
+bytes.workspace = true
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "net", "io-util", "time", "sync"] }
+
+[lints]
+workspace = true
+
+[package.metadata.docs.rs]
+features = ["rustls-aws-lc-rs", "native-roots", "webpki-roots", "compression", "http2"]
+rustdoc-args = ["--cfg", "docsrs"]

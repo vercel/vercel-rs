@@ -16,6 +16,7 @@ Before adding a crate, check that it is pure Rust (or at least links nothing dyn
 - vercel-blob uses `time` with `parsing` for RFC 3339 and the dependency-free `httpdate` for HTTP dates. Date crates stay out of public signatures; calendar parsing is maintained upstream rather than in the SDK.
 - Temporary downloads use `tempfile` without its optional `getrandom` feature (its fastrand naming matches the existing strategy). Its Rust-only OS wrappers preserve static musl builds; shared file ownership and persistence avoid platform-specific cleanup logic in the SDK.
 - Mock HTTP parsing and normal replies use `hyper`/`hyper-util`/`http-body-util`, already in reqwest's graph, with `hyper/server` enabled only for tests. Raw socket replies remain for transport fault injection.
+- `arc-swap` (pure Rust, one small proc-macro dependency) holds the OIDC caches lock-free; RS256 and SHA-256 call the TLS provider crate (`aws-lc-rs` or `ring`) directly, so OIDC verification compiles no extra crypto ([[oidc#Crypto]]).
 - Prefer small crates (`backon`, `secrecy`, `fastrand`-class) over large frameworks; e.g. `reqwest-retry` was rejected for pulling `anyhow`, `async-trait` and `futures`.
 - TLS: aws-lc-rs was chosen over the faster-building `ring` for security and zero-setup, a deliberate trade of about 6 s per cold build; see [[portability#TLS#Crypto Provider]].
 

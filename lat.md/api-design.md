@@ -105,5 +105,9 @@ Intentional interface differences from other-language Vercel SDKs, so future wor
 | Multipart progress throttled to 150 ms | Every 64 KiB frame reports; callers filter | No timer per upload; filtering is one line |
 | `getDownloadUrl` accepts any URL | `download_url` refuses pathnames and non-Blob hosts | Mistakes fail loudly instead of producing a dead link |
 | `get(.., { headers })` raw escape hatch | Not offered | Documented as rarely needed and able to override auth; typed setters instead |
+| Refreshed development token written back to the process environment | Cached in the `OidcClient` that refreshed it | No `unsafe` `set_var`; state lives with its owner |
+| Module-level token, exchange and verification functions with hidden global caches | Methods on an `OidcClient` that owns the caches | No process-wide state; consumers control lifetime and sharing |
+| `"*"` and arrays as claim expectations | `Expect::{Exact, OneOf, Any}` | A string is never a wildcard by accident |
+| Mutually exclusive exchange options checked at runtime | `jti`/`skip_cache` setters only meaningful with `audience`, documented as such | Builders stay flat; misuse is harmless |
 | A global, mutable "current headers" setter | `RequestContext::scope(future)`, read by `RequestContext::current()` | A context cannot outlive its request or leak into other tasks |
 | Configuration read from the process environment on demand | An explicit `Env` snapshot passed to client builders ([[env#Configuration As A Value]]) | Visible, testable configuration without mutating the process env (`set_var` is `unsafe`) |
