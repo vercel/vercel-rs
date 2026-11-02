@@ -25,6 +25,10 @@ vercel-oidc = { path = "crates/vercel-oidc", version = "=0.1.0-alpha.1", default
 # --- third party (pure Rust, musl-friendly) ---------------------------------
 # Lock-free swaps of shared state (cached tokens) without Mutex/RwLock.
 arc-swap = { version = "1.7", default-features = false }
+# RSA signatures and SHA-256 for OIDC verification: the TLS provider's crypto
+# crates, already built for rustls.
+aws-lc-rs = { version = "1", default-features = false, features = ["aws-lc-sys"] }
+ring = { version = "0.17", default-features = false, features = ["alloc"] }
 # Decoding JWT segments (already in the graph via hyper-util).
 base64 = { version = "0.23", default-features = false, features = ["alloc"] }
 # Retry loop + exponential backoff with jitter (deps: fastrand, tokio timer).

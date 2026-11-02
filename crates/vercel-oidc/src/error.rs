@@ -26,6 +26,12 @@ pub enum Error {
     #[error("failed to refresh the Vercel OIDC token: {0}")]
     Refresh(Cow<'static, str>),
 
+    /// A received token failed verification (feature `verify`): it is
+    /// malformed, its signature or issuer is wrong, it has expired, or a
+    /// claim does not match what was expected.
+    #[error("the Vercel OIDC token failed verification: {0}")]
+    Verification(Cow<'static, str>),
+
     /// Shared plumbing failed: HTTP, an API error response, configuration.
     #[error(transparent)]
     Core(#[from] vercel_core::Error),

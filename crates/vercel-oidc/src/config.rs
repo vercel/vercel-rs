@@ -20,6 +20,12 @@ pub(crate) struct Env {
     pub(crate) on_vercel: bool,
     /// `VERCEL_TOKEN_STORAGE`: where the Vercel CLI keeps its login.
     pub(crate) token_storage: Option<String>,
+    /// `VERCEL_PROJECT_ID`: this deployment's project.
+    #[cfg_attr(not(feature = "verify"), allow(dead_code))]
+    pub(crate) project_id: Option<String>,
+    /// `VERCEL_TARGET_ENV`, else `VERCEL_ENV`: this deployment's environment.
+    #[cfg_attr(not(feature = "verify"), allow(dead_code))]
+    pub(crate) target_env: Option<String>,
     xdg_data_home: Option<PathBuf>,
     xdg_data_dirs: Vec<PathBuf>,
     home: Option<PathBuf>,
@@ -51,13 +57,16 @@ impl Env {
 
     fn from_lookup(var: impl Fn(&str) -> Option<OsString>) -> Self {
         let path = |name: &str| var(name).map(PathBuf::from);
+        let text = |name: &str| var(name).and_then(|v| v.into_string().ok());
         // The XDG spec ignores relative values.
         let absolute = |name: &str| path(name).filter(|p| p.is_absolute());
         Self {
             oidc_token: None,
             token_file: path(OidcClient::TOKEN_FILE_VAR),
             on_vercel: var("VERCEL").is_some(),
-            token_storage: var("VERCEL_TOKEN_STORAGE").and_then(|v| v.into_string().ok()),
+            token_storage: text("VERCEL_TOKEN_STORAGE"),
+            project_id: text("VERCEL_PROJECT_ID"),
+            target_env: text("VERCEL_TARGET_ENV").or_else(|| text("VERCEL_ENV")),
             xdg_data_home: absolute("XDG_DATA_HOME"),
             xdg_data_dirs: var("XDG_DATA_DIRS")
                 .map(|dirs| {
