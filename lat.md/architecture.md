@@ -6,7 +6,7 @@ vercel-rs is a Cargo workspace of small, focused SDK crates for Vercel services.
 
 The first milestone ships only Vercel Blob: [[architecture#Crates#vercel-core]], [[architecture#Crates#vercel-blob]] and the [[architecture#Crates#vercel facade]].
 
-[[architecture#Crates#vercel-env]] adds deployment configuration as a value and [[architecture#Crates#vercel-headers]] the current request's headers, the base for upcoming credential crates.
+[[architecture#Crates#vercel-env]] adds deployment configuration as a value and [[architecture#Crates#vercel-headers]] the current request's headers; [[architecture#Crates#vercel-context]] gathers both, the base for upcoming credential crates.
 
 Other Vercel services offered by other-language SDKs (oidc, cache, functions, projects/deployments API, sandbox, queue, workflow, connect) are deferred. Blob authenticates with `BLOB_READ_WRITE_TOKEN` only, so oidc is not a blob dependency.
 
@@ -26,6 +26,7 @@ vercel-rs/
     ├── vercel-core/      # shared plumbing
     ├── vercel-env/       # deployment configuration (Env)
     ├── vercel-headers/   # the current request's headers (RequestContext)
+    ├── vercel-context/   # gathers vercel-env and vercel-headers
     ├── vercel-blob/      # Blob SDK (async + `blocking` feature)
     │   ├── tests/        # wire-level tests against a scripted local server
     │   └── examples/     # one small runnable program per feature area
@@ -36,7 +37,10 @@ This mirrors google-cloud-rust (shared `gax` core + per-service crates) and asyn
 
 ## Crates
 
-Each crate has a single responsibility; the dependency graph is `vercel` → `vercel-blob` → `vercel-core`, and `vercel-env` → `vercel-core`; `vercel-headers` depends on no other crate here.
+Each crate has a single responsibility, and the dependency graph stays shallow:
+
+- `vercel` → `vercel-blob` → `vercel-core`
+- `vercel` → `vercel-context` → `vercel-env` → `vercel-core`, and `vercel-context` → `vercel-headers`, which depends on no other crate here
 
 ### vercel-core
 
@@ -68,6 +72,12 @@ The current request's headers; behaviour follows [[headers]]. It has no HTTP cli
 
 It lives in `crates/vercel-headers`, publishes as `vercel-headers` and is imported as `vercel_headers`. It holds [[crates/vercel-headers/src/request.rs#RequestContext]], the task-local request scope, and the `header` name constants.
 
+### vercel-context
+
+One dependency for where an application runs; see [[context]]. It has no code: it re-exports vercel-env as `env` and vercel-headers as `headers`, with `Env`, `EnvBuilder`, `RequestContext` and `header` at its root.
+
+It lives in `crates/vercel-context`, publishes as `vercel-context` and is imported as `vercel_context`.
+
 ### vercel-blob
 
 The Vercel Blob SDK. Async-first on tokio with an opt-in `blocking` wrapper; behaviour follows [[blob]].
@@ -96,11 +106,11 @@ Still planned: see [[blob#Implementation Status]].
 
 ### vercel facade
 
-The `vercel` crate re-exports service crates behind cargo features (`blob` today), so users can depend on one crate and pick services.
+The `vercel` crate re-exports service crates behind cargo features (`blob` and `context` today), so users can depend on one crate and pick services.
 
 It currently has `publish = false`: initial [[releases]] ship only vercel-core and vercel-blob. The facade remains available inside the workspace until its publication is explicitly enabled.
 
-It contains no logic of its own: `vercel::blob` is `vercel_blob` and `vercel::core` is `vercel_core`. `blob-blocking` enables the blocking API; TLS, compression and protocol features are forwarded to vercel-core.
+It contains no logic of its own: `vercel::blob` is `vercel_blob`, `vercel::context` is `vercel_context` and `vercel::core` is `vercel_core`. `blob-blocking` enables the blocking API; TLS, compression and protocol features are forwarded to vercel-core.
 
 ## Interface Shape
 

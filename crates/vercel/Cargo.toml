@@ -20,6 +20,8 @@ default = ["blob", "rustls-aws-lc-rs", "native-roots", "webpki-roots", "compress
 blob = ["dep:vercel-blob"]
 # Synchronous Blob API (`vercel::blob::blocking`).
 blob-blocking = ["blob", "vercel-blob/blocking"]
+# Deployment config and request context (`vercel::context`).
+context = ["dep:vercel-context"]
 
 # --- forwarded to vercel-core (see its docs) --------------------------------
 rustls-aws-lc-rs = ["vercel-core/rustls-aws-lc-rs"]
@@ -33,6 +35,7 @@ system-proxy = ["vercel-core/system-proxy"]
 
 [dependencies]
 vercel-blob = { workspace = true, optional = true }
+vercel-context = { workspace = true, optional = true }
 vercel-core.workspace = true
 
 [lints]

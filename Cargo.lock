@@ -2001,6 +2001,7 @@ name = "vercel"
 version = "0.1.0-alpha.1"
 dependencies = [
  "vercel-blob",
+ "vercel-context",
  "vercel-core",
 ]
 
@@ -2036,6 +2037,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "vercel-context"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "http",
+ "vercel-env",
+ "vercel-headers",
+]
+
+[[package]]
 name = "vercel-core"
 version = "0.1.0-alpha.1"
 dependencies = [
@@ -2064,6 +2074,14 @@ version = "0.1.0-alpha.1"
 dependencies = [
  "secrecy",
  "vercel-core",
+]
+
+[[package]]
+name = "vercel-headers"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "http",
+ "tokio",
 ]
 
 [[package]]

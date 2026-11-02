@@ -15,6 +15,7 @@ so builds only compile what they use.
 |---|---|---|
 | `blob` | yes | [Vercel Blob](https://docs.rs/vercel-blob) object storage |
 | `blob-blocking` | | Vercel Blob's synchronous API |
+| `context` | | [Deployment config and request context](https://docs.rs/vercel-context) |
 
 ```rust,no_run
 # async fn run() -> vercel::blob::Result<()> {

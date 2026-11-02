@@ -1,0 +1,25 @@
+[package]
+name = "vercel-context"
+description = "Experimental alpha: where a Vercel application runs, deployment configuration and the current request, in one crate"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+keywords = ["vercel", "sdk", "config", "environment", "headers"]
+categories.workspace = true
+
+[dependencies]
+vercel-env.workspace = true
+vercel-headers.workspace = true
+
+[dev-dependencies]
+http.workspace = true
+
+[lints]
+workspace = true
+
+[package.metadata.docs.rs]
+rustdoc-args = ["--cfg", "docsrs"]

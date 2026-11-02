@@ -8,6 +8,7 @@ This directory defines the high-level concepts, business logic, and architecture
 - [[build-speed]] — dependency policy, crate splitting, profiles, CI and release
 - [[releases]] — release-plz automation, Cargo alpha/stable versions, release review and tool-native cancellation/retry
 - [[pr-policy-tests]] — small workflow checks for migration notes and explicit release acknowledgment
+- [[context]] — one dependency gathering deployment configuration and the request scope
 - [[env]] — deployment configuration as an `Env` value: snapshotting, secrets, accessors
 - [[headers]] — the request scope: the current request's headers for code that cannot receive them
 - [[blob]] — Vercel Blob behaviour: auth, endpoints, headers, retries, multipart, errors

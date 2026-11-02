@@ -18,6 +18,7 @@
 //! | Feature | Default | Service |
 //! |---|---|---|
 //! | `blob` | yes | [`blob`]: Vercel Blob object storage (`vercel-blob`) |
+//! | `context` | | `context`: deployment config and request context (`vercel-context`) |
 //!
 //! TLS, compression and protocol features (`rustls-aws-lc-rs`, `rustls-ring`,
 //! `native-roots`, `webpki-roots`, `compression`, `http2`, `hickory-dns`,
@@ -38,6 +39,10 @@ pub use vercel_core as core;
 /// Vercel Blob object storage.
 #[cfg(feature = "blob")]
 pub use vercel_blob as blob;
+
+/// Deployment configuration and request context.
+#[cfg(feature = "context")]
+pub use vercel_context as context;
 
 /// The README's examples compile.
 #[cfg(all(doctest, feature = "blob"))]

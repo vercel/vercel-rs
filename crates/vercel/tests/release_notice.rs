@@ -57,6 +57,18 @@ const PAGES: &[(&str, &str)] = &[
         "crates/vercel-headers/Cargo.toml",
         include_str!("../../vercel-headers/Cargo.toml"),
     ),
+    (
+        "crates/vercel-context/README.md",
+        include_str!("../../vercel-context/README.md"),
+    ),
+    (
+        "crates/vercel-context/src/lib.rs",
+        include_str!("../../vercel-context/src/lib.rs"),
+    ),
+    (
+        "crates/vercel-context/Cargo.toml",
+        include_str!("../../vercel-context/Cargo.toml"),
+    ),
 ];
 
 const NOTICE: &str = "experimental alpha";
