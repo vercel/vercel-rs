@@ -19,8 +19,8 @@ Vercel CLI login next to a `vercel link`ed project.
 
 ```rust,no_run
 # async fn run(headers: http::HeaderMap) -> vercel_oidc::Result<()> {
-let token = vercel_oidc::OidcToken::from_env().token_for(&headers).await?;
-let claims = vercel_oidc::claims(&token)?;
+let token = vercel_oidc::OidcTokenProvider::from_env().token_for(&headers).await?;
+let claims = vercel_oidc::Claims::decode(&token)?;
 # drop(claims); Ok(()) }
 ```
 

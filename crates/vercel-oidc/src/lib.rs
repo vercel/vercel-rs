@@ -14,11 +14,11 @@
 //!
 //! Service crates (for example `vercel-flags-core`) use this crate to find the
 //! deployment's OIDC token; applications rarely use it directly. It ports
-//! vercel-py's `vercel-oidc` package. [`OidcToken`] looks the token up in
+//! vercel-py's `vercel-oidc` package. [`OidcTokenProvider`] looks the token up in
 //! this order, first hit wins:
 //!
 //! 1. the `x-vercel-oidc-token` header of the current request, which Vercel
-//!    adds to every function request ([`OidcToken::token_for`]);
+//!    adds to every function request ([`OidcTokenProvider::token_for`]);
 //! 2. the most recent valid token seen;
 //! 3. the `VERCEL_OIDC_TOKEN` environment variable (`vercel env pull` writes it);
 //! 4. the file named by `VERCEL_OIDC_TOKEN_FILE`, re-read as it rotates;
@@ -31,11 +31,11 @@
 //!
 //! ```no_run
 //! # async fn run(headers: http::HeaderMap) -> vercel_oidc::Result<()> {
-//! use vercel_oidc::OidcToken;
+//! use vercel_oidc::OidcTokenProvider;
 //!
-//! let oidc = OidcToken::from_env();
+//! let oidc = OidcTokenProvider::from_env();
 //! let token = oidc.token_for(&headers).await?;          // a vercel_core::Token
-//! let claims = vercel_oidc::claims(&token)?;            // unverified payload
+//! let claims = vercel_oidc::Claims::decode(&token)?;            // unverified payload
 //! println!("project {:?}", claims.project_id());
 //! # Ok(()) }
 //! ```
@@ -51,15 +51,9 @@ mod error;
 mod refresh;
 mod token;
 
-pub use claims::{Claims, claims};
+pub use claims::Claims;
 pub use error::{Error, Result};
-pub use token::{OidcToken, OidcTokenBuilder};
-
-/// The request header carrying the deployment's OIDC token on Vercel.
-pub const HEADER: &str = "x-vercel-oidc-token";
-
-/// The environment variable holding an OIDC token (builds, `vercel env pull`).
-pub const ENV_VAR: &str = "VERCEL_OIDC_TOKEN";
+pub use token::{OidcTokenProvider, OidcTokenProviderBuilder};
 
 /// The README's examples compile.
 #[cfg(doctest)]

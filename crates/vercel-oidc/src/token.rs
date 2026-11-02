@@ -11,10 +11,8 @@ use http::HeaderMap;
 use vercel_core::token::BoxFuture;
 use vercel_core::{Token, TokenProvider};
 
-use crate::{Claims, Error, HEADER, Result, claims};
+use crate::{Claims, Error, Result};
 
-/// Names a file holding the token, which some runtimes rotate in place.
-pub(crate) const TOKEN_FILE_VAR: &str = "VERCEL_OIDC_TOKEN_FILE";
 /// Re-read the token file this long before its token expires.
 const FILE_REFRESH_BUFFER_SECS: u64 = 60;
 /// After a failed read, wait this long before trying the file again.
@@ -34,7 +32,7 @@ const MISSING: &str = "the `x-vercel-oidc-token` request header and `VERCEL_OIDC
 /// token seen. Implements [`TokenProvider`] (without request
 /// headers), so it can be passed to SDK clients directly.
 #[derive(Clone)]
-pub struct OidcToken {
+pub struct OidcTokenProvider {
     inner: Arc<Inner>,
 }
 
@@ -53,29 +51,37 @@ struct Cached {
     expires_at: SystemTime,
 }
 
-impl fmt::Debug for OidcToken {
+impl fmt::Debug for OidcTokenProvider {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("OidcToken")
+        f.debug_struct("OidcTokenProvider")
             .field("cached", &self.inner.cached.load().is_some())
             .finish_non_exhaustive()
     }
 }
 
-impl Default for OidcToken {
+impl Default for OidcTokenProvider {
     fn default() -> Self {
         Self::from_env()
     }
 }
 
-impl OidcToken {
+impl OidcTokenProvider {
+    /// The request header carrying the deployment's OIDC token on Vercel.
+    pub const HEADER: &str = "x-vercel-oidc-token";
+    /// The environment variable holding a token (builds, `vercel env pull`).
+    pub const ENV_VAR: &str = "VERCEL_OIDC_TOKEN";
+    /// The environment variable naming a file that holds the token, which
+    /// some runtimes rotate in place.
+    pub const TOKEN_FILE_VAR: &str = "VERCEL_OIDC_TOKEN_FILE";
+
     /// A lookup chain with the default sources; reads nothing yet.
     pub fn from_env() -> Self {
         Self::builder().build()
     }
 
     /// Configures the lookup chain.
-    pub fn builder() -> OidcTokenBuilder {
-        OidcTokenBuilder::default()
+    pub fn builder() -> OidcTokenProviderBuilder {
+        OidcTokenProviderBuilder::default()
     }
 
     /// Resolves the token, preferring this request's `x-vercel-oidc-token`
@@ -84,7 +90,7 @@ impl OidcToken {
     /// The future owns everything it uses, so it is `Send + 'static`.
     pub fn token_for(&self, headers: &HeaderMap) -> BoxFuture<'static, Result<Token>> {
         let header = headers
-            .get(HEADER)
+            .get(Self::HEADER)
             .and_then(|value| value.to_str().ok())
             .filter(|value| !value.is_empty())
             .map(Token::from);
@@ -107,7 +113,7 @@ impl OidcToken {
     }
 }
 
-impl TokenProvider for OidcToken {
+impl TokenProvider for OidcTokenProvider {
     fn token(&self) -> BoxFuture<'static, vercel_core::Result<Token>> {
         let inner = Arc::clone(&self.inner);
         Box::pin(async move { inner.resolve(None).await.map_err(Into::into) })
@@ -135,8 +141,8 @@ impl Inner {
         {
             return Ok(cached.clone());
         }
-        if let Some(token) = vercel_core::env::token(crate::ENV_VAR)? {
-            match claims(&token) {
+        if let Some(token) = vercel_core::env::token(OidcTokenProvider::ENV_VAR)? {
+            match Claims::decode(&token) {
                 Err(_) => return Ok(token),
                 Ok(claims) if !claims.is_expired_at(fresh) => return Ok(token),
                 Ok(claims) if !claims.is_expired_at(now) && fallback.is_none() => {
@@ -154,7 +160,7 @@ impl Inner {
         #[cfg(feature = "local-refresh")]
         let refreshed = match self.refresh.token().await {
             Ok(Some(found)) => {
-                if let Ok(claims) = claims(&found) {
+                if let Ok(claims) = Claims::decode(&found) {
                     self.remember(&found, &claims);
                 }
                 return Ok(found);
@@ -164,8 +170,9 @@ impl Inner {
         };
         // A token close to expiry beats none, or a failed refresh (vercel-py
         // raises instead).
-        let still_valid =
-            |token: &Token| claims(token).is_ok_and(|c| !c.is_expired_at(SystemTime::now()));
+        let still_valid = |token: &Token| {
+            Claims::decode(token).is_ok_and(|c| !c.is_expired_at(SystemTime::now()))
+        };
         if let Some(token) = fallback.filter(still_valid) {
             return Ok(token);
         }
@@ -178,7 +185,7 @@ impl Inner {
 
     /// Whether `token` is usable at `now`; remembers it if it is a JWT.
     fn observe(&self, token: &Token, now: SystemTime) -> bool {
-        match claims(token) {
+        match Claims::decode(token) {
             Err(_) => true,
             Ok(claims) if claims.is_expired_at(now) => false,
             Ok(claims) => {
@@ -208,17 +215,17 @@ impl Inner {
     }
 }
 
-/// Configures an [`OidcToken`]. Created by [`OidcToken::builder`].
+/// Configures an [`OidcTokenProvider`]. Created by [`OidcTokenProvider::builder`].
 #[derive(Debug, Default)]
 #[must_use]
-pub struct OidcTokenBuilder {
+pub struct OidcTokenProviderBuilder {
     token_file: Option<PathBuf>,
     no_local_refresh: bool,
     #[cfg(feature = "local-refresh")]
     http_client: Option<reqwest::Client>,
 }
 
-impl OidcTokenBuilder {
+impl OidcTokenProviderBuilder {
     /// Reads the token file at `path` instead of the one named by
     /// `VERCEL_OIDC_TOKEN_FILE`.
     pub fn token_file(mut self, path: impl Into<PathBuf>) -> Self {
@@ -243,8 +250,8 @@ impl OidcTokenBuilder {
     }
 
     /// Builds the lookup chain. Reads nothing until a token is requested.
-    pub fn build(self) -> OidcToken {
-        OidcToken {
+    pub fn build(self) -> OidcTokenProvider {
+        OidcTokenProvider {
             inner: Arc::new(Inner {
                 cached: ArcSwapOption::empty(),
                 file: TokenFile::new(self.token_file),
@@ -293,9 +300,9 @@ impl TokenFile {
         let path = self
             .path
             .clone()
-            .or_else(|| std::env::var_os(TOKEN_FILE_VAR).map(PathBuf::from))?;
+            .or_else(|| std::env::var_os(OidcTokenProvider::TOKEN_FILE_VAR).map(PathBuf::from))?;
         let found = read_token_file(&path)
-            .and_then(|token| claims(&token).ok().map(|claims| (token, claims)))
+            .and_then(|token| Claims::decode(&token).ok().map(|claims| (token, claims)))
             .filter(|(_, claims)| !claims.is_expired_at(now));
         let next = match &found {
             Some((_, claims)) => claims
@@ -338,8 +345,8 @@ mod tests {
 
     const NO_FILE: &str = "/nonexistent/token";
 
-    fn chain(token_file: impl Into<PathBuf>) -> OidcToken {
-        OidcToken::builder()
+    fn chain(token_file: impl Into<PathBuf>) -> OidcTokenProvider {
+        OidcTokenProvider::builder()
             .token_file(token_file)
             .without_local_refresh()
             .build()
@@ -347,7 +354,10 @@ mod tests {
 
     fn headers(token: &Token) -> HeaderMap {
         let mut headers = HeaderMap::new();
-        headers.insert(HEADER, HeaderValue::from_str(token.expose()).unwrap());
+        headers.insert(
+            OidcTokenProvider::HEADER,
+            HeaderValue::from_str(token.expose()).unwrap(),
+        );
         headers
     }
 
@@ -360,7 +370,7 @@ mod tests {
         jwt(&format!(r#"{{"exp":{}}}"#, now + secs))
     }
 
-    async fn resolve(oidc: &OidcToken) -> String {
+    async fn resolve(oidc: &OidcTokenProvider) -> String {
         oidc.token().await.unwrap().expose().to_owned()
     }
 

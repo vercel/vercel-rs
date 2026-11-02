@@ -15,7 +15,7 @@ use secrecy::zeroize::Zeroizing;
 use vercel_core::Token;
 
 use crate::token::read_token_file;
-use crate::{Error, Result, claims};
+use crate::{Claims, Error, Result};
 
 const API: &str = "https://api.vercel.com/v1";
 const TIMEOUT: Duration = Duration::from_secs(10);
@@ -60,8 +60,9 @@ impl LocalRefresh {
             dir.join("com.vercel.token")
                 .join(format!("{}.json", project.id))
         });
-        let valid_at =
-            |token: &Token, at: SystemTime| claims(token).is_ok_and(|c| !c.is_expired_at(at));
+        let valid_at = |token: &Token, at: SystemTime| {
+            Claims::decode(token).is_ok_and(|c| !c.is_expired_at(at))
+        };
         let now = SystemTime::now();
         let now_secs = now.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
         let cached = cache

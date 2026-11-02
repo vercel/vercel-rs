@@ -14,10 +14,10 @@ The TypeScript reference read is `github.com/vercel/vercel` `packages/oidc` at `
 
 The order used to find the deployment's OIDC token, following vercel-py; claims are decoded but not verified.
 
-1. The request's `x-vercel-oidc-token` header, used as is while unexpired. Rust passes headers explicitly ([[api-design#Rust Idioms]]); `OidcToken::observe` records a header seen outside token resolution.
-2. The most recent valid token seen, kept per `OidcToken` value (no global state).
+1. The request's `x-vercel-oidc-token` header, used as is while unexpired. Rust passes headers explicitly ([[api-design#Rust Idioms]]); `OidcTokenProvider::observe` records a header seen outside token resolution.
+2. The most recent valid token seen, kept per `OidcTokenProvider` value (no global state).
 3. `VERCEL_OIDC_TOKEN`, set in builds and by `vercel env pull`.
-4. The file named by `VERCEL_OIDC_TOKEN_FILE` (`OidcTokenBuilder::token_file` overrides it), re-read 60 s before its token expires and at most every 30 s after a failed read; between re-reads its last token is served.
+4. The file named by `VERCEL_OIDC_TOKEN_FILE` (`OidcTokenProviderBuilder::token_file` overrides it), re-read 60 s before its token expires and at most every 30 s after a failed read; between re-reads its last token is served.
 5. Local refresh, only next to a `.vercel/project.json` ([[oidc#Local Refresh]]).
 
 As in vercel-py, tokens from steps 2 and 3 with less than 15 minutes left yield to steps 4 and 5. Only missing credentials (including a rejected CLI login) become vercel-core's `MissingCredentials`; other refresh failures stay retryable.
@@ -46,12 +46,13 @@ It never runs the `vercel` binary, never refreshes or writes CLI files and does 
 `vercel-oidc` exposes the chain as a vercel-core [[crates/vercel-core/src/token.rs#TokenProvider]], plus unverified claims.
 
 ```rust
-let oidc = OidcToken::from_env();
+let oidc = OidcTokenProvider::from_env();
 let token = oidc.token_for(&request_headers).await?;  // prefer this request's header
-let claims = vercel_oidc::claims(&token)?;             // project_id, owner_id, exp
+let claims = vercel_oidc::Claims::decode(&token)?;    // project_id, owner_id, exp
 ```
 
-- A service composes its own order around it: Flags tries its SDK key (`FLAGS`), then `OidcToken`.
+- `OidcTokenProvider::HEADER`, `ENV_VAR` and `TOKEN_FILE_VAR` name the header and environment variables the chain reads.
+- A service composes its own order around it: Flags tries its SDK key (`FLAGS`), then `OidcTokenProvider`.
 - Python's `get_credentials()` (token, project and team, falling back to `VERCEL_TOKEN`) is left for the first crate that needs project and team ids.
 - Tokens stay in [[crates/vercel-core/src/token.rs#Token]]; files are read into zeroizing buffers ([[standards#Secrets Handling]]).
-- Feature `local-refresh` (default on) holds the file discovery, cache and mint call, so deployed code can opt out of all filesystem access. `OidcToken::builder().http_client(..)` reuses an existing pool for minting.
+- Feature `local-refresh` (default on) holds the file discovery, cache and mint call, so deployed code can opt out of all filesystem access. `OidcTokenProvider::builder().http_client(..)` reuses an existing pool for minting.
