@@ -179,7 +179,7 @@ New dependencies the crate would need, each subject to [[build-speed]] and [[por
 
 A staged plan so each milestone ships something usable and testable against a scripted local server, like vercel-blob's wire tests.
 
-1. **Credentials**: a credentials provider (token, team, project) with JWT claim decoding and the Python env fallback, probably in vercel-core or a new vercel-oidc crate; OIDC refresh may follow.
+1. **Credentials**: the shared [[oidc]] crate (token chain, claim decoding), plus Python's `get_credentials` (token, project and team, with the `VERCEL_TOKEN` + ids fallback), added when Sandbox needs it.
 2. **Lifecycle**: create (v3), get, get-or-create, fork, list, update, delete, stop, extend timeout, network policy, routes and `domain()`, snapshots, resume-and-replay.
 3. **Commands and files**: streamed and detached commands, logs with reconnect, wait, kill; `write_files` (streaming tar.gz), `read_file` (streaming, `Option`), `mkdir`, download to path.
 4. **Extended**: stdin with offsets, drives and mounts, snapshot tree, sessions listing, command-backed filesystem helpers (`exists`, `metadata`, `read_dir`, `remove`, `rename`).
@@ -193,7 +193,7 @@ Decisions to settle before writing code; each changes either the public API or o
 
 - Should create and fork wait for `running` (Python) or return immediately (TS)? Waiting by default, with an opt-out, seems the safer Rust default.
 - Should non-idempotent POSTs be retried on 5xx and connection errors as TS does, or only idempotent calls?
-- Credential order: which wins when both an OIDC token and `VERCEL_TOKEN` are set, and does credentials resolution live in vercel-core or a separate oidc crate?
+- Credential order: which wins when both an OIDC token and `VERCEL_TOKEN` are set? Resolution itself lives in the shared [[oidc]] crate.
 - How is the auto-resuming `Sandbox` shared across tasks without locks, and is resume dedup across clones required?
 - Is output text-only (`String`, as the wire is) or exposed as `Bytes` for symmetry with file reads?
 - Is the `vercel-sandbox` crate name (and `vercel_sandbox`) free on crates.io, or does it need an interim name?

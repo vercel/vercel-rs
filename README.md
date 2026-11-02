@@ -16,6 +16,7 @@ portable static binaries.
 |---|---|
 | [`vercel`](crates/vercel) | One dependency with each service behind a cargo feature |
 | [`vercel-blob`](crates/vercel-blob) | [Vercel Blob](https://vercel.com/docs/vercel-blob) object storage |
+| [`vercel-oidc`](crates/vercel-oidc) | Vercel OIDC token lookup for the SDKs |
 | [`vercel-core`](crates/vercel-core) | Shared HTTP, TLS, retry, credential and error plumbing |
 
 Start with [`vercel-blob`](crates/vercel-blob/README.md) and its

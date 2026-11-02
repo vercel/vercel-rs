@@ -1,0 +1,47 @@
+[package]
+name = "vercel-oidc"
+description = "Experimental alpha Vercel OIDC token lookup for the Vercel Rust SDKs: request header, environment, mounted token, CLI login"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+keywords = ["vercel", "sdk", "oidc", "credentials"]
+categories.workspace = true
+
+[features]
+default = ["rustls-aws-lc-rs", "native-roots", "webpki-roots", "local-refresh"]
+
+rustls-aws-lc-rs = ["vercel-core/rustls-aws-lc-rs"]
+rustls-ring = ["vercel-core/rustls-ring"]
+native-roots = ["vercel-core/native-roots"]
+webpki-roots = ["vercel-core/webpki-roots"]
+# Mint tokens from the Vercel CLI login (`vercel link` + `vercel login`) in
+# local development: reads `.vercel/project.json` and the CLI's `auth.json`,
+# calls the Vercel API and caches the token on disk.
+local-refresh = []
+
+[dependencies]
+arc-swap.workspace = true
+http.workspace = true
+reqwest.workspace = true
+secrecy.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["time"] }
+tracing.workspace = true
+vercel-core.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio = { workspace = true, features = ["macros", "rt", "fs"] }
+
+[lints]
+workspace = true
+
+[package.metadata.docs.rs]
+features = ["rustls-aws-lc-rs", "native-roots", "webpki-roots", "local-refresh"]
+rustdoc-args = ["--cfg", "docsrs"]

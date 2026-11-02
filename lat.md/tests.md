@@ -378,6 +378,14 @@ Two live private sync runs change `hello` to `jello` without changing the file s
 
 Against the live service: a file and a stream, each in one request and in parts, read back byte for byte through `save_to`.
 
+## vercel-oidc
+
+OIDC token lookup and local refresh ([[oidc]]).
+
+### Cached tokens are private from creation
+
+A minted token is written to a new `0600` file in a `0700` directory and renamed over the cache entry, so another local user never gets a window to open it and no temporary files remain.
+
 ## Release notices
 
 Guards that keep what users see on crates.io and docs.rs consistent with the release channel.

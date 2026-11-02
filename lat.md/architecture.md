@@ -6,7 +6,9 @@ vercel-rs is a Cargo workspace of small, focused SDK crates for Vercel services.
 
 The first milestone ships only Vercel Blob: [[architecture#Crates#vercel-core]], [[architecture#Crates#vercel-blob]] and the [[architecture#Crates#vercel facade]].
 
-Other Vercel services offered by other-language SDKs (headers, oidc, cache, functions, projects/deployments API, sandbox, queue, workflow, connect) are deferred. Blob authenticates with `BLOB_READ_WRITE_TOKEN` only, so headers and oidc are not blob dependencies.
+Other Vercel services offered by other-language SDKs (headers, cache, functions, projects/deployments API, sandbox, queue, workflow, connect) are deferred. Blob authenticates with `BLOB_READ_WRITE_TOKEN` only, so headers and oidc are not blob dependencies.
+
+OIDC token lookup lives in one crate, [[oidc]], shared by service crates that authenticate with the deployment's token (Flags first, then Sandbox, Queue and Workflow), as in the other SDKs.
 
 Sandbox is in planning: [[sandbox]] collects the wire protocol from the TypeScript and Python SDKs and a proposed crate shape. No sandbox crate exists yet.
 
@@ -25,6 +27,7 @@ vercel-rs/
     ├── vercel-blob/      # Blob SDK (async + `blocking` feature)
     │   ├── tests/        # wire-level tests against a scripted local server
     │   └── examples/     # one small runnable program per feature area
+    ├── vercel-oidc/      # Vercel OIDC token lookup (vercel-py's vercel-oidc)
     └── vercel/           # facade, re-exports behind features
 ```
 
@@ -77,6 +80,12 @@ Examples, one per feature area so each stays short: `quickstart`, `upload_option
 - An axum example stays planned: axum would be built by every `cargo test` ([[build-speed#Crate Splitting]]).
 
 Still planned: see [[blob#Implementation Status]].
+
+### vercel-oidc
+
+Finds the deployment's Vercel OIDC token for service crates, ported from vercel-py's `vercel-oidc`; behaviour is in [[oidc]].
+
+[[crates/vercel-oidc/src/token.rs#OidcToken]] walks the chain (request header, cached token, `VERCEL_OIDC_TOKEN`, mounted file, CLI-login refresh with feature `local-refresh`) and implements [[crates/vercel-core/src/token.rs#TokenProvider]]. [[crates/vercel-oidc/src/claims.rs#claims]] decodes unverified claims.
 
 ### vercel facade
 
