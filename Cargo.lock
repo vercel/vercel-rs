@@ -2072,7 +2072,12 @@ name = "vercel-oidc"
 version = "0.1.0-alpha.1"
 dependencies = [
  "arc-swap",
+ "base64",
+ "bytes",
  "http",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
  "reqwest",
  "secrecy",
  "serde",

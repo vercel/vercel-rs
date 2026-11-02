@@ -13,29 +13,29 @@
 //! </div>
 //!
 //! Service crates (for example `vercel-flags-core`) use this crate to find the
-//! deployment's OIDC token; applications rarely use it directly. It ports
-//! vercel-py's `vercel-oidc` package. [`OidcTokenProvider`] looks the token up in
-//! this order, first hit wins:
+//! deployment's OIDC token to authenticate with; applications rarely call it
+//! directly. [`OidcClient`] looks the token up in this order, first hit wins:
 //!
-//! 1. the `x-vercel-oidc-token` header of the current request, which Vercel
-//!    adds to every function request ([`OidcTokenProvider::token_for`]);
-//! 2. the most recent valid token seen;
-//! 3. the `VERCEL_OIDC_TOKEN` environment variable (`vercel env pull` writes it);
-//! 4. the file named by `VERCEL_OIDC_TOKEN_FILE`, re-read as it rotates;
-//! 5. with feature `local-refresh` (default), next to a `.vercel/project.json`
-//!    from `vercel link`: a token minted with the Vercel CLI login.
+//! 1. the `x-vercel-oidc-token` header of the request being handled, which
+//!    Vercel adds to every function request ([`TokenRequest::headers`], or
+//!    [`RequestContext::scope`] for code that cannot see the headers);
+//! 2. the `VERCEL_OIDC_TOKEN` environment variable (`vercel env pull` writes it);
+//! 3. the file named by `VERCEL_OIDC_TOKEN_FILE`, re-read as it rotates;
+//! 4. with feature `local-refresh` (default), outside Vercel: a token minted
+//!    from the Vercel CLI login for the project linked with `vercel link` (or
+//!    one named on the builder), cached on disk.
 //!
-//! As in vercel-py, tokens 2 and 3 yield to 4 and 5 within 15 minutes of
-//! expiry; unlike vercel-py, they are still used while valid when 4 and 5
-//! have nothing.
+//! An environment token with less than 15 minutes left yields to sources 3
+//! and 4 when they have one, and is still used while valid when they do not.
+//! The environment is read once, when the client is built.
 //!
 //! ```no_run
 //! # async fn run(headers: http::HeaderMap) -> vercel_oidc::Result<()> {
-//! use vercel_oidc::OidcTokenProvider;
+//! use vercel_oidc::{Claims, OidcClient};
 //!
-//! let oidc = OidcTokenProvider::from_env();
-//! let token = oidc.token_for(&headers).await?;          // a vercel_core::Token
-//! let claims = vercel_oidc::Claims::decode(&token)?;            // unverified payload
+//! let oidc = OidcClient::from_env()?;                    // once, at start-up
+//! let token = oidc.token().headers(&headers).await?;     // a vercel_core::Token
+//! let claims = Claims::decode(&token)?;                  // unverified payload
 //! println!("project {:?}", claims.project_id());
 //! # Ok(()) }
 //! ```
@@ -48,23 +48,24 @@
 //! | Example | Shows | Needs |
 //! |---|---|---|
 //! | `quickstart` | finding the token, reading its claims, missing-token errors | a linked project, or `VERCEL_OIDC_TOKEN` |
-//! | `request` | request headers, later work without them, `TokenProvider`, `observe` | nothing |
-//! | `configure` | the token file, turning off CLI-login refresh, a shared pool | nothing |
+//! | `request` | request headers, `RequestContext`, `TokenProvider` | nothing |
+//! | `configure` | the token file, project overrides, turning off CLI-login refresh, a shared pool | nothing |
 //!
-//! Tokens are only decoded, never verified: this crate finds credentials to
-//! send, it does not authenticate callers.
+//! Tokens are only decoded here, never verified: this crate finds credentials
+//! to send, it does not authenticate callers.
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
-mod base64url;
 mod claims;
+mod client;
+mod config;
 mod error;
+mod file;
 #[cfg(feature = "local-refresh")]
 mod refresh;
-mod token;
 
 pub use claims::Claims;
+pub use client::{OidcClient, OidcClientBuilder, RequestContext, TokenRequest};
 pub use error::{Error, Result};
-pub use token::{OidcTokenProvider, OidcTokenProviderBuilder};
 
 /// The README's examples compile.
 #[cfg(doctest)]

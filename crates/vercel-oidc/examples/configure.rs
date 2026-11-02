@@ -1,36 +1,44 @@
-//! Configuring the lookup chain: a token file, no CLI-login refresh, a
-//! shared connection pool, and errors that say what to do.
+//! Configuring the lookup chain: a token file, project overrides, no
+//! CLI-login refresh, a shared connection pool, and errors that say what to
+//! do.
 //!
 //! ```sh
 //! VERCEL_OIDC_TOKEN_FILE=/path/to/token cargo run -p vercel-oidc --example configure
 //! ```
 
-use vercel_oidc::{Claims, OidcTokenProvider};
+use std::time::Duration;
+
+use vercel_oidc::{Claims, OidcClient};
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // The header and environment variables the chain reads.
     println!(
         "reads {}, {} and {}",
-        OidcTokenProvider::HEADER,
-        OidcTokenProvider::ENV_VAR,
-        OidcTokenProvider::TOKEN_FILE_VAR
+        OidcClient::HEADER,
+        OidcClient::ENV_VAR,
+        OidcClient::TOKEN_FILE_VAR
     );
 
     // Deployed code: never mint from a CLI login. (Building without the
     // `local-refresh` feature removes that code entirely.)
-    let deployed = OidcTokenProvider::builder().without_local_refresh().build();
+    let deployed = OidcClient::builder().without_local_refresh().build()?;
 
-    // A token file elsewhere than `$VERCEL_OIDC_TOKEN_FILE`.
-    let custom_file = OidcTokenProvider::builder()
+    // A token file elsewhere than `$VERCEL_OIDC_TOKEN_FILE`, and tokens that
+    // must stay valid for at least five minutes.
+    let custom_file = OidcClient::builder()
         .token_file("/run/secrets/vercel-oidc-token")
+        .expiration_buffer(Duration::from_secs(5 * 60))
         .without_local_refresh()
-        .build();
+        .build()?;
 
-    // Local development: minting goes over HTTPS; reuse an existing pool.
-    let local = OidcTokenProvider::builder()
+    // Local development: mint for a named project (no `vercel link` needed),
+    // reusing an existing connection pool.
+    let local = OidcClient::builder()
+        .project("my-project")
+        .team("my-team")
         .http_client(vercel_core::http::build_client()?)
-        .build();
+        .build()?;
 
     for (name, oidc) in [
         ("deployed", deployed),

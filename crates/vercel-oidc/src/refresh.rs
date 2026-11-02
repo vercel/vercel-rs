@@ -1,160 +1,335 @@
-//! Minting OIDC tokens from the Vercel CLI login in local development
-//! (feature `local-refresh`), as vercel-py does: read the linked project from
-//! `.vercel/project.json`, reuse a cached token, otherwise exchange the CLI's
-//! `auth.json` token for a new one and cache it.
+//! Minting tokens from the Vercel CLI login in local development (feature
+//! `local-refresh`): find the linked project, reuse a cached token, otherwise
+//! exchange the CLI's login for a new one and cache it.
 //!
 //! It never runs the `vercel` binary and never writes the CLI's own files.
 
 use std::path::{Path, PathBuf};
+use std::pin::pin;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use arc_swap::ArcSwapOption;
+use http::StatusCode;
 use secrecy::zeroize::Zeroizing;
-use vercel_core::Token;
+use tokio::sync::Notify;
+use vercel_core::retry::{self, RetryDecision};
+use vercel_core::{RetryPolicy, Token};
 
-use crate::token::read_token_file;
+use crate::client::Target;
+use crate::config::Env;
 use crate::{Claims, Error, Result};
 
-const API: &str = "https://api.vercel.com/v1";
+/// The Vercel API, where tokens are minted.
+pub(crate) const DEFAULT_API_URL: &str = "https://api.vercel.com";
 const TIMEOUT: Duration = Duration::from_secs(10);
 /// After a failed mint, a still-valid cached token is served this long
 /// before minting again.
-const RETRY_AFTER_SECS: u64 = 30;
+const RETRY_AFTER: Duration = Duration::from_secs(30);
+/// Mint responses are tiny; anything bigger is not one.
+const MAX_RESPONSE_BYTES: usize = 64 * 1024;
 
 pub(crate) struct LocalRefresh {
-    enabled: bool,
-    configured: Option<reqwest::Client>,
+    pub(crate) enabled: bool,
+    pub(crate) api_url: reqwest::Url,
+    pub(crate) retry: RetryPolicy,
+    pub(crate) http: Option<reqwest::Client>,
     built: ArcSwapOption<reqwest::Client>,
+    pub(crate) project_dir: Option<PathBuf>,
+    pub(crate) data_dir: Option<PathBuf>,
+    pub(crate) cli_config_dir: Option<PathBuf>,
     /// Seconds since the epoch before which no mint is attempted.
     next_mint: AtomicU64,
+    flight: Flight,
 }
 
+/// One mint at a time: concurrent callers wait for it and share its token.
+#[derive(Default)]
+struct Flight {
+    busy: AtomicBool,
+    done: Notify,
+    minted: ArcSwapOption<Minted>,
+}
+
+struct Minted {
+    project: String,
+    token: Token,
+    expires_at: SystemTime,
+}
+
+/// Releases the flight when the minting caller finishes or is dropped.
+struct Release<'a>(&'a Flight);
+
+impl Drop for Release<'_> {
+    fn drop(&mut self) {
+        self.0.busy.store(false, Ordering::Release);
+        self.0.done.notify_waiters();
+    }
+}
+
+#[derive(Debug)]
 struct Project {
     id: String,
     team: Option<String>,
 }
 
+/// The Vercel CLI's login, as far as it can be used here.
+enum Login {
+    Token(Token),
+    /// An OAuth login whose access token has expired.
+    Expired,
+    /// The CLI keeps credentials in the OS keyring, which is not read.
+    Keyring,
+    None,
+}
+
 impl LocalRefresh {
-    pub(crate) fn new(http: Option<reqwest::Client>, enabled: bool) -> Self {
+    pub(crate) fn new(api_url: reqwest::Url) -> Self {
         Self {
-            enabled,
-            configured: http,
+            enabled: true,
+            api_url,
+            retry: RetryPolicy::default(),
+            http: None,
             built: ArcSwapOption::empty(),
+            project_dir: None,
+            data_dir: None,
+            cli_config_dir: None,
             next_mint: AtomicU64::new(0),
+            flight: Flight::default(),
         }
     }
 
     // @lat: [[oidc#Local Refresh]]
-    /// A token for the linked project, or `None` when not in a linked
-    /// project directory (so the caller reports the usual missing error).
-    pub(crate) async fn token(&self) -> Result<Option<Token>> {
-        if !self.enabled {
+    /// A token for the target or linked project that is valid at `need`, or
+    /// `None` when no project is known (so the caller reports the usual
+    /// missing error). `fresh` is when a cached token is due for replacement.
+    pub(crate) async fn token(
+        &self,
+        env: &Env,
+        target: &Target,
+        need: SystemTime,
+        fresh: SystemTime,
+    ) -> Result<Option<Token>> {
+        // Deployments have no linked project and no CLI login.
+        if !self.enabled || env.on_vercel {
             return Ok(None);
         }
-        let Some(project) = find_project(&std::env::current_dir().unwrap_or_default()) else {
+        let Some(project) = self.project(env, target).await else {
             return Ok(None);
         };
-        let cache = data_dir().map(|dir| {
+        let valid_at = |token: &Token, at: SystemTime| {
+            Claims::decode(token).is_ok_and(|claims| !claims.is_expired_at(at))
+        };
+        if let Some(minted) = self.flight.minted.load_full()
+            && minted.project == project.id
+            && minted.expires_at > fresh
+        {
+            return Ok(Some(minted.token.clone()));
+        }
+        let cache = self.data_dir.clone().or_else(|| env.data_dir()).map(|dir| {
             dir.join("com.vercel.token")
                 .join(format!("{}.json", project.id))
         });
-        let valid_at = |token: &Token, at: SystemTime| {
-            Claims::decode(token).is_ok_and(|c| !c.is_expired_at(at))
+        let cached = match &cache {
+            Some(path) => read_cached(path)
+                .await
+                .filter(|token| valid_at(token, need)),
+            None => None,
         };
-        let now = SystemTime::now();
-        let now_secs = now.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
-        let cached = cache
-            .as_deref()
-            .and_then(read_cached)
-            .filter(|token| valid_at(token, now));
-        // A cached token is reused until 15 minutes before it expires (as
-        // vercel-py does), and after a failed mint until the retry delay
-        // passes.
         if let Some(cached) = &cached
-            && (valid_at(cached, now + crate::token::REFRESH_BUFFER)
-                || now_secs < self.next_mint.load(Ordering::Relaxed))
+            && (valid_at(cached, fresh) || self.throttled())
         {
             return Ok(Some(cached.clone()));
         }
-        let Some(login) = cli_token() else {
-            if cached.is_some() {
-                return Ok(cached);
-            }
-            return Err(Error::Missing(
-                "no Vercel CLI login found; run `vercel login`, or `vercel env pull` to write \
-                 VERCEL_OIDC_TOKEN (CLI logins kept in the OS keyring are not read)"
-                    .into(),
-            ));
-        };
-        let token = match self.mint(&login, &project).await {
-            Ok(token) => token,
-            Err(err) => {
-                self.next_mint
-                    .store(now_secs + RETRY_AFTER_SECS, Ordering::Relaxed);
-                // The mint took time: the fallback must still be valid now.
-                return match cached.filter(|token| valid_at(token, SystemTime::now())) {
+        let login = match self.cli_login(env).await {
+            Login::Token(token) => token,
+            other => {
+                return match cached {
                     Some(cached) => Ok(Some(cached)),
-                    None => Err(err),
+                    None => Err(other.error(&project.id)),
                 };
             }
         };
-        if let Some(path) = cache {
-            save_cached(&path, &token);
+        match self.mint_shared(&login, &project).await {
+            Ok(token) => {
+                if let Some(path) = cache {
+                    save_cached(path, token.clone()).await;
+                }
+                Ok(Some(token))
+            }
+            // The mint took time: the fallback must still be valid.
+            Err(err) => match cached.filter(|token| valid_at(token, need)) {
+                Some(cached) => Ok(Some(cached)),
+                None => Err(err),
+            },
         }
-        Ok(Some(token))
+    }
+
+    fn throttled(&self) -> bool {
+        now_secs() < self.next_mint.load(Ordering::Relaxed)
+    }
+
+    /// The project to mint for: explicit ids win over `.vercel/project.json`,
+    /// which fills in whichever is missing; an explicit project alone is
+    /// enough when nothing is linked.
+    async fn project(&self, env: &Env, target: &Target) -> Option<Project> {
+        if let (Some(id), Some(team)) = (&target.project, &target.team) {
+            return Some(Project {
+                id: id.clone(),
+                team: Some(team.clone()),
+            })
+            .filter(|p| is_name(&p.id));
+        }
+        let start = self.project_dir.clone().or_else(|| env.cwd.clone());
+        let linked = match start {
+            Some(start) => find_project(&start).await,
+            None => None,
+        };
+        let id = target
+            .project
+            .clone()
+            .or_else(|| linked.as_ref().map(|p| p.id.clone()))?;
+        let team = target.team.clone().or_else(|| linked.and_then(|p| p.team));
+        is_name(&id).then_some(Project { id, team })
+    }
+
+    /// Reads the CLI's login from its configuration directory.
+    async fn cli_login(&self, env: &Env) -> Login {
+        let Some(dir) = self.cli_config_dir(env).await else {
+            return Login::None;
+        };
+        let auth = read_json(&dir.join("auth.json")).await;
+        let usable = |auth: &serde_json::Value| {
+            ["token", "refreshToken"].iter().any(|key| {
+                auth.get(key)
+                    .and_then(|v| v.as_str())
+                    .is_some_and(|v| !v.is_empty())
+            })
+        };
+        let storage = match &env.token_storage {
+            Some(storage) => Some(storage.clone()),
+            None => read_json(&dir.join("config.json"))
+                .await
+                .and_then(|config| config.get("credStorage")?.as_str().map(str::to_owned)),
+        };
+        match storage.as_deref() {
+            Some("keyring") => return Login::Keyring,
+            Some("auto") if !auth.as_ref().is_some_and(usable) => return Login::Keyring,
+            _ => {}
+        }
+        let Some(auth) = auth else {
+            return Login::None;
+        };
+        let token = auth
+            .get("token")
+            .and_then(|v| v.as_str())
+            .filter(|v| !v.is_empty());
+        // Without `expiresAt` (a `--token` login) the token does not expire.
+        let expired = auth
+            .get("expiresAt")
+            .and_then(serde_json::Value::as_f64)
+            .is_some_and(|at| at < now_secs() as f64);
+        match token {
+            Some(token) if !expired => Login::Token(Token::from(token)),
+            Some(_) => Login::Expired,
+            None if usable(&auth) => Login::Expired,
+            None => Login::None,
+        }
+    }
+
+    /// The CLI's configuration directory: the override, else the first
+    /// existing candidate, else the first candidate.
+    async fn cli_config_dir(&self, env: &Env) -> Option<PathBuf> {
+        if let Some(dir) = &self.cli_config_dir {
+            return Some(dir.clone());
+        }
+        let candidates = env.cli_config_candidates();
+        for dir in &candidates {
+            if tokio::fs::metadata(dir).await.is_ok_and(|m| m.is_dir()) {
+                return Some(dir.clone());
+            }
+        }
+        candidates.into_iter().next()
+    }
+
+    /// Mints once for concurrent callers; a failure throttles minting before
+    /// waiters are released, so they do not all retry at once.
+    async fn mint_shared(&self, login: &Token, project: &Project) -> Result<Token> {
+        let flight = &self.flight;
+        loop {
+            let mut done = pin!(flight.done.notified());
+            done.as_mut().enable();
+            if flight
+                .busy
+                .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
+            {
+                let _release = Release(flight);
+                let minted = self.mint(login, project).await;
+                match &minted {
+                    Ok(token) => {
+                        if let Ok(claims) = Claims::decode(token)
+                            && let Some(expires_at) = claims.expires_at()
+                        {
+                            flight.minted.store(Some(Arc::new(Minted {
+                                project: project.id.clone(),
+                                token: token.clone(),
+                                expires_at,
+                            })));
+                        }
+                    }
+                    Err(_) => self
+                        .next_mint
+                        .store(now_secs() + RETRY_AFTER.as_secs(), Ordering::Relaxed),
+                }
+                return minted;
+            }
+            done.await;
+            if let Some(minted) = flight.minted.load_full()
+                && minted.project == project.id
+                && minted.expires_at > SystemTime::now()
+            {
+                return Ok(minted.token.clone());
+            }
+            if self.throttled() {
+                return Err(Error::Refresh(
+                    "minting a token from the Vercel CLI login failed moments ago".into(),
+                ));
+            }
+        }
     }
 
     async fn mint(&self, login: &Token, project: &Project) -> Result<Token> {
         let http = self.client()?;
-        let mut url = reqwest::Url::parse(&format!("{API}/projects/"))
-            .map_err(|_| Error::Refresh("invalid API URL".into()))?;
+        let mut url = self.api_url.clone();
         url.path_segments_mut()
             .map_err(|_| Error::Refresh("invalid API URL".into()))?
             .pop_if_empty()
-            .push(&project.id)
-            .push("token");
+            .extend(["v1", "projects", &project.id, "token"]);
         url.query_pairs_mut()
             .append_pair("source", "vercel-oidc-refresh");
         if let Some(team) = &project.team {
             url.query_pairs_mut().append_pair("teamId", team);
         }
-        let response = http
-            .post(url)
-            .bearer_auth(login.expose())
-            .timeout(TIMEOUT)
-            .send()
+        self.retry
+            .run(
+                |_attempt| {
+                    let request = http
+                        .post(url.clone())
+                        .bearer_auth(login.expose())
+                        .timeout(TIMEOUT);
+                    let project = project.id.clone();
+                    async move { mint_once(request, &project).await }
+                },
+                Failure::decision,
+            )
             .await
-            .map_err(vercel_core::Error::Http)?;
-        let status = response.status();
-        // A rejected login needs `vercel login`; other failures (5xx, 429)
-        // keep their status and may succeed on retry.
-        if status == http::StatusCode::UNAUTHORIZED || status == http::StatusCode::FORBIDDEN {
-            return Err(Error::Missing(
-                format!("the Vercel API rejected the CLI login ({status}); run `vercel login`")
-                    .into(),
-            ));
-        }
-        if !status.is_success() {
-            let headers = response.headers().clone();
-            let body = response.bytes().await.unwrap_or_default();
-            return Err(Error::Core(
-                vercel_core::ApiError::from_parts(status, &headers, &body).into(),
-            ));
-        }
-        let body = Zeroizing::new(
-            response
-                .bytes()
-                .await
-                .map_err(vercel_core::Error::Http)?
-                .to_vec(),
-        );
-        token_field(&body).ok_or_else(|| Error::Refresh("the response has no token".into()))
+            .map_err(Failure::into_error)
     }
 
     fn client(&self) -> Result<reqwest::Client> {
-        if let Some(client) = &self.configured {
+        if let Some(client) = &self.http {
             return Ok(client.clone());
         }
         if let Some(client) = self.built.load_full() {
@@ -166,66 +341,148 @@ impl LocalRefresh {
     }
 }
 
-/// Walks up from `start` to the nearest `.vercel/project.json`.
-fn find_project(start: &Path) -> Option<Project> {
-    let file = start
-        .ancestors()
-        .map(|dir| dir.join(".vercel").join("project.json"))
-        .find(|path| path.is_file())?;
-    let value: serde_json::Value = serde_json::from_slice(&std::fs::read(file).ok()?).ok()?;
-    // The id names the cache file: refuse anything that could leave its
-    // directory (a cloned repository's project.json is not trusted).
-    let id = value
-        .get("projectId")?
-        .as_str()
-        .filter(|id| is_project_id(id))?
-        .to_owned();
-    let team = value
-        .get("orgId")
-        .and_then(serde_json::Value::as_str)
-        .map(str::to_owned);
-    Some(Project { id, team })
+impl Login {
+    fn error(self, project: &str) -> Error {
+        Error::missing(match self {
+            Self::Expired => "the Vercel CLI login has expired; run `vercel login`".to_owned(),
+            Self::Keyring => format!(
+                "the Vercel CLI keeps its login in the OS keyring, which is not read; set \
+                 VERCEL_OIDC_TOKEN=$(vercel project token {project}), or run `vercel env pull`"
+            ),
+            Self::Token(_) | Self::None => "no Vercel CLI login found; run `vercel login`, or \
+                 `vercel env pull` to write VERCEL_OIDC_TOKEN"
+                .to_owned(),
+        })
+    }
 }
 
-fn is_project_id(id: &str) -> bool {
+/// A failed mint attempt and whether to retry it: transport failures, 429
+/// and 5xx retry; a rejected login and other responses do not.
+enum Failure {
+    Retry(Error),
+    RetryAfter(Error, Duration),
+    Stop(Error),
+}
+
+impl Failure {
+    fn decision(&self) -> RetryDecision {
+        match self {
+            Self::Retry(_) => RetryDecision::Retry,
+            Self::RetryAfter(_, delay) => RetryDecision::RetryAfter(*delay),
+            Self::Stop(_) => RetryDecision::Stop,
+        }
+    }
+
+    fn into_error(self) -> Error {
+        match self {
+            Self::Retry(err) | Self::RetryAfter(err, _) | Self::Stop(err) => err,
+        }
+    }
+}
+
+async fn mint_once(
+    request: reqwest::RequestBuilder,
+    project: &str,
+) -> std::result::Result<Token, Failure> {
+    let transport = |err: reqwest::Error| {
+        let transient = retry::is_transient(&err);
+        let err = Error::Core(vercel_core::Error::Http(err));
+        if transient {
+            Failure::Retry(err)
+        } else {
+            Failure::Stop(err)
+        }
+    };
+    let response = request.send().await.map_err(transport)?;
+    let status = response.status();
+    // Retrying cannot fix either: the login is rejected, or it cannot read
+    // this project.
+    if status == StatusCode::UNAUTHORIZED {
+        return Err(Failure::Stop(Error::missing(
+            "the Vercel API rejected the CLI login (401); run `vercel login`",
+        )));
+    }
+    if status == StatusCode::FORBIDDEN {
+        return Err(Failure::Stop(Error::missing(format!(
+            "the Vercel CLI login cannot mint a token for project `{project}` (403); check \
+             the project and team, or run `vercel login` with an account that has access"
+        ))));
+    }
+    let headers = response.headers().clone();
+    let body = read_capped(response).await.map_err(|err| match err {
+        Error::Core(vercel_core::Error::Http(err)) => transport(err),
+        other => Failure::Stop(other),
+    })?;
+    if status.is_success() {
+        return token_field(&body)
+            .ok_or_else(|| Failure::Stop(Error::Refresh("the response has no token".into())));
+    }
+    let err = Error::Core(vercel_core::ApiError::from_parts(status, &headers, &body).into());
+    Err(match status {
+        StatusCode::TOO_MANY_REQUESTS => match retry::retry_after(&headers) {
+            Some(delay) => Failure::RetryAfter(err, delay),
+            None => Failure::Retry(err),
+        },
+        status if status.is_server_error() => Failure::Retry(err),
+        _ => Failure::Stop(err),
+    })
+}
+
+/// The body, wiped when dropped; at most `MAX_RESPONSE_BYTES`.
+async fn read_capped(mut response: reqwest::Response) -> Result<Zeroizing<Vec<u8>>> {
+    let mut body = Zeroizing::new(Vec::new());
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|err| Error::Core(vercel_core::Error::Http(err)))?
+    {
+        if body.len() + chunk.len() > MAX_RESPONSE_BYTES {
+            return Err(Error::Refresh("the response is too large".into()));
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body)
+}
+
+/// Walks up from `start` to the nearest `.vercel/project.json`.
+async fn find_project(start: &Path) -> Option<Project> {
+    for dir in start.ancestors() {
+        let file = dir.join(".vercel").join("project.json");
+        if let Some(value) = read_json(&file).await {
+            let id = value.get("projectId")?.as_str()?.to_owned();
+            let team = value
+                .get("orgId")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned);
+            return Some(Project { id, team });
+        }
+    }
+    None
+}
+
+/// A project id or slug names the cache file, so it must not be able to
+/// leave its directory (a cloned repository's project.json is not trusted).
+fn is_name(id: &str) -> bool {
     !id.is_empty()
+        && !id.starts_with('.')
         && id
             .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
 }
 
-/// The user data directory, as vercel-py resolves it.
-fn data_dir() -> Option<PathBuf> {
-    if cfg!(windows) {
-        return std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
-    }
-    let home = std::env::var_os("HOME").map(PathBuf::from)?;
-    if cfg!(target_os = "macos") {
-        return Some(home.join("Library").join("Application Support"));
-    }
-    Some(
-        // The XDG spec ignores empty and relative values.
-        std::env::var_os("XDG_DATA_HOME")
-            .map(PathBuf::from)
-            .filter(|dir| dir.is_absolute())
-            .unwrap_or_else(|| home.join(".local").join("share")),
-    )
+/// A JSON file, wiped after parsing; `None` if missing or not JSON.
+async fn read_json(path: &Path) -> Option<serde_json::Value> {
+    let bytes = Zeroizing::new(tokio::fs::read(path).await.ok()?);
+    serde_json::from_slice(&bytes).ok()
 }
 
-/// The CLI's access token from `auth.json`, if logged in with file storage.
-fn cli_token() -> Option<Token> {
-    let path = data_dir()?.join("com.vercel.cli").join("auth.json");
-    let bytes = Zeroizing::new(std::fs::read(path).ok()?);
-    token_field(&bytes)
-}
-
-fn read_cached(path: &Path) -> Option<Token> {
-    // Files we wrote hold `{"token": "..."}`; tolerate a bare token too.
-    let raw = read_token_file(path)?;
+async fn read_cached(path: &Path) -> Option<Token> {
+    // Files written here hold `{"token": "..."}`; a bare token is accepted too.
+    let raw = crate::file::read_token(path).await?;
     token_field(raw.expose().as_bytes()).or(Some(raw))
 }
 
-/// Reads `{"token": "..."}` without leaving unwiped copies we own.
+/// Reads `{"token": "..."}` without leaving unwiped copies.
 fn token_field(json: &[u8]) -> Option<Token> {
     let mut value: serde_json::Value = serde_json::from_slice(json).ok()?;
     match value.get_mut("token")?.take() {
@@ -234,20 +491,29 @@ fn token_field(json: &[u8]) -> Option<Token> {
     }
 }
 
-/// Caches a minted token; failures only skip caching.
-///
-/// The file is created owner-only (`0600`) rather than restricted after the
-/// write, so no other user can open it in between, and it is renamed into
-/// place so readers never see a partial file. New directories are `0700`.
-fn save_cached(path: &Path, token: &Token) {
+fn now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+/// Caches a minted token off the async runtime; failures only skip caching.
+async fn save_cached(path: PathBuf, token: Token) {
+    let _ = tokio::task::spawn_blocking(move || save_cached_blocking(&path, &token)).await;
+}
+
+/// Writes a new owner-only (`0600`) file and renames it into place, so no
+/// other user can open it in between and readers never see a partial file.
+/// New directories are `0700`.
+fn save_cached_blocking(path: &Path, token: &Token) {
     let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
         return;
     };
     if create_private_dir(dir).is_err() {
         return;
     }
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.subsec_nanos());
     let mut temp_name = name.to_os_string();
     temp_name.push(format!(".{}.{nanos}.tmp", std::process::id()));
@@ -267,7 +533,6 @@ fn create_private_dir(dir: &Path) -> std::io::Result<()> {
     builder.create(dir)
 }
 
-/// Writes a new file that only the owner can read, failing if it exists.
 fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
     let mut options = std::fs::OpenOptions::new();
@@ -284,13 +549,13 @@ mod tests {
     use super::*;
 
     // @lat: [[tests#vercel-oidc#Cached tokens are private from creation]]
-    #[test]
-    fn cached_tokens_are_private_from_creation() {
+    #[tokio::test]
+    async fn cached_tokens_are_private_from_creation() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("com.vercel.token").join("prj_1.json");
-        save_cached(&path, &Token::from("first".to_owned()));
-        save_cached(&path, &Token::from("second".to_owned()));
-        assert_eq!(read_cached(&path).unwrap().expose(), "second");
+        save_cached(path.clone(), Token::from("first")).await;
+        save_cached(path.clone(), Token::from("second")).await;
+        assert_eq!(read_cached(&path).await.unwrap().expose(), "second");
         let leftovers = std::fs::read_dir(path.parent().unwrap()).unwrap().count();
         assert_eq!(leftovers, 1, "no temporary files remain");
         #[cfg(unix)]
@@ -307,15 +572,16 @@ mod tests {
     }
 
     #[test]
-    fn rejects_project_ids_that_are_not_names() {
-        assert!(is_project_id("prj_test_123"));
-        for id in ["", "../../x", "/etc/passwd", "a/b", "a\\b", ".."] {
-            assert!(!is_project_id(id), "{id}");
+    fn rejects_names_that_could_leave_the_cache_directory() {
+        assert!(is_name("prj_test_123"));
+        assert!(is_name("my-shop.v2"));
+        for id in ["", "../../x", "/etc/passwd", "a/b", "a\\b", "..", ".hidden"] {
+            assert!(!is_name(id), "{id}");
         }
     }
 
-    #[test]
-    fn finds_the_linked_project_upwards() {
+    #[tokio::test]
+    async fn finds_the_linked_project_upwards() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         let nested = root.join("a").join("b");
@@ -326,7 +592,7 @@ mod tests {
             r#"{"projectId":"prj_1","orgId":"team_1"}"#,
         )
         .unwrap();
-        let project = find_project(&nested).unwrap();
+        let project = find_project(&nested).await.unwrap();
         assert_eq!(project.id, "prj_1");
         assert_eq!(project.team.as_deref(), Some("team_1"));
     }

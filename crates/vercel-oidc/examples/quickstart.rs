@@ -11,12 +11,12 @@
 
 use std::time::SystemTime;
 
-use vercel_oidc::{Claims, OidcTokenProvider};
+use vercel_oidc::{Claims, OidcClient};
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> vercel_oidc::Result<()> {
-    // Reads nothing yet: tokens are looked up when asked for.
-    let oidc = OidcTokenProvider::from_env();
+    // Reads the environment once; tokens are looked up when asked for.
+    let oidc = OidcClient::from_env()?;
 
     // Outside a request there is no header, so the rest of the chain answers:
     // VERCEL_OIDC_TOKEN, VERCEL_OIDC_TOKEN_FILE, then the CLI login.
@@ -36,14 +36,12 @@ async fn main() -> vercel_oidc::Result<()> {
     let claims = Claims::decode(&token)?;
     println!("project: {}", claims.project_id().unwrap_or("-"));
     println!("team:    {}", claims.owner_id().unwrap_or("-"));
+    println!("env:     {}", claims.environment().unwrap_or("-"));
     if let Some(left) = claims
         .expires_at()
         .and_then(|exp| exp.duration_since(SystemTime::now()).ok())
     {
         println!("expires in {} min", left.as_secs() / 60);
     }
-
-    // Clones share what was found, so this is answered from memory.
-    oidc.clone().token().await?;
     Ok(())
 }

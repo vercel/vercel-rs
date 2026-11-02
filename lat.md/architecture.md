@@ -27,7 +27,7 @@ vercel-rs/
     ├── vercel-blob/      # Blob SDK (async + `blocking` feature)
     │   ├── tests/        # wire-level tests against a scripted local server
     │   └── examples/     # one small runnable program per feature area
-    ├── vercel-oidc/      # Vercel OIDC token lookup (vercel-py's vercel-oidc)
+    ├── vercel-oidc/      # Vercel OIDC token lookup
     └── vercel/           # facade, re-exports behind features
 ```
 
@@ -83,9 +83,9 @@ Still planned: see [[blob#Implementation Status]].
 
 ### vercel-oidc
 
-Finds the deployment's Vercel OIDC token for service crates, ported from vercel-py's `vercel-oidc`; behaviour is in [[oidc]].
+Finds the deployment's Vercel OIDC token for service crates; behaviour is in [[oidc]].
 
-[[crates/vercel-oidc/src/token.rs#OidcTokenProvider]] walks the chain (request header, cached token, `VERCEL_OIDC_TOKEN`, `VERCEL_OIDC_TOKEN_FILE`, CLI-login refresh with feature `local-refresh`) and implements [[crates/vercel-core/src/token.rs#TokenProvider]]. [[crates/vercel-oidc/src/claims.rs#Claims#decode]] decodes unverified claims.
+[[crates/vercel-oidc/src/client.rs#OidcClient]] walks the chain (request header, `VERCEL_OIDC_TOKEN`, `VERCEL_OIDC_TOKEN_FILE`, CLI-login refresh with feature `local-refresh`) and implements [[crates/vercel-core/src/token.rs#TokenProvider]]; [[crates/vercel-oidc/src/client.rs#RequestContext]] scopes a request's token. [[crates/vercel-oidc/src/claims.rs#Claims#decode]] decodes unverified claims.
 
 Examples: `quickstart` needs a linked project or `VERCEL_OIDC_TOKEN`; `request` and `configure` run anywhere. The crate docs index them.
 

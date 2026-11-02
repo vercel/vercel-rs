@@ -382,13 +382,49 @@ Against the live service: a file and a stream, each in one request and in parts,
 
 OIDC token lookup and local refresh ([[oidc]]).
 
-### Cached tokens are private from creation
+### Request tokens stay with their request
 
-A minted token is written to a new `0600` file in a `0700` directory and renamed over the cache entry, so another local user never gets a window to open it and no temporary files remain.
+A request's header token wins for that request and is never stored: later lookups use the environment, and inside a `RequestContext` scope (also through `TokenProvider`) only that request's token is seen.
 
 ### Tokens near expiry yield to fresher sources
 
-A remembered token with more than 15 minutes left is used without reading the token file; with less, the file's token is preferred, and with no fresher source the old token is still served while valid.
+An environment token with more than 15 minutes left is used; with less, the token file's is preferred, and with no fresher source the old token is still served while valid.
+
+### Expiration buffers skip short-lived tokens
+
+A token that would expire within the requested `expiration_buffer` is skipped, whether it came from the environment or the request, so the lookup fails instead of handing out a token about to lapse.
+
+### Token files are re-read as they rotate
+
+A missing file is tried again after the retry delay; within 60 s of expiry a rotated file is read, earlier rotations wait until the file is due, and a failed re-read keeps the last valid token.
+
+### Mints for the linked project and caches it
+
+The mint posts to `/v1/projects/<id>/token` with the CLI login as bearer and the team as `teamId`, writes the shared cache, and serves later lookups from memory or the cache without minting again.
+
+### Explicit projects beat the link
+
+Builder `project`/`team` mint without reading `.vercel/project.json`, a request can name another project, a project alone is enough when nothing is linked, and with no project the lookup reports missing credentials.
+
+### Mint failures retry, back off and fall back
+
+`503` and `429` are retried, a rejected login (401) or one without access to the project (403) is not and says what to check, and when minting keeps failing a still-valid cached token is served and minting pauses for 30 s.
+
+### Concurrent lookups share one mint
+
+Ten concurrent lookups in a linked project make one mint request and all get its token.
+
+### CLI logins are read where the CLI keeps them
+
+An expired OAuth login fails without a request, a `--token` login without `expiresAt` works, keyring storage suggests `vercel project token`, and the CLI directory and token cache follow `XDG_DATA_HOME`.
+
+### Deployments never look for a linked project
+
+With `VERCEL` set, local refresh is skipped: no project walk, no CLI login and no request.
+
+### Cached tokens are private from creation
+
+A minted token is written to a new `0600` file in a `0700` directory and renamed over the cache entry, so another local user never gets a window to open it and no temporary files remain.
 
 ## Release notices
 

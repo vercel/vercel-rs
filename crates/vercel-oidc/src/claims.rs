@@ -1,47 +1,65 @@
-//! Unverified OIDC token claims.
+//! Decoding a token's claims.
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use base64::Engine as _;
+use base64::alphabet;
+use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
 use secrecy::zeroize::Zeroizing;
+use serde_json::{Map, Value};
 use vercel_core::Token;
 
-use crate::{Error, Result, base64url};
+use crate::{Error, Result};
 
-/// Claims read from a token's payload **without verifying its signature**.
-///
-/// Use them to pick a project or schedule a refresh, never to make
-/// authorization decisions.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// The claims of a Vercel OIDC token: the standard JWT claims, Vercel's own,
+/// and every other claim in [`extra`](Self::extra).
+#[derive(Clone, Debug, Default, PartialEq)]
 #[non_exhaustive]
 pub struct Claims {
-    project_id: Option<String>,
-    owner_id: Option<String>,
+    issuer: Option<String>,
+    subject: Option<String>,
+    audience: Vec<String>,
     expires_at: Option<SystemTime>,
+    issued_at: Option<SystemTime>,
+    not_before: Option<SystemTime>,
+    owner: Option<String>,
+    owner_id: Option<String>,
+    project: Option<String>,
+    project_id: Option<String>,
+    environment: Option<String>,
+    extra: Map<String, Value>,
 }
 
+/// Claims with a typed accessor; everything else goes to `extra`.
+const TYPED: [&str; 11] = [
+    "iss",
+    "sub",
+    "aud",
+    "exp",
+    "iat",
+    "nbf",
+    "owner",
+    "owner_id",
+    "project",
+    "project_id",
+    "environment",
+];
+
+/// JWT segments are base64url; padding is optional. The standard alphabet is
+/// accepted too.
+const URL_SAFE: GeneralPurpose = GeneralPurpose::new(
+    &alphabet::URL_SAFE,
+    GeneralPurposeConfig::new().with_decode_padding_mode(DecodePaddingMode::Indifferent),
+);
+const STANDARD: GeneralPurpose = GeneralPurpose::new(
+    &alphabet::STANDARD,
+    GeneralPurposeConfig::new().with_decode_padding_mode(DecodePaddingMode::Indifferent),
+);
+
 impl Claims {
-    /// The Vercel project id (`project_id` claim).
-    pub fn project_id(&self) -> Option<&str> {
-        self.project_id.as_deref()
-    }
-
-    /// The team or user id that owns the project (`owner_id` claim).
-    pub fn owner_id(&self) -> Option<&str> {
-        self.owner_id.as_deref()
-    }
-
-    /// When the token expires (`exp` claim).
-    pub fn expires_at(&self) -> Option<SystemTime> {
-        self.expires_at
-    }
-
-    /// `true` if the token has expired at `now`. A token without `exp`
-    /// counts as expired, as in vercel-py.
-    pub fn is_expired_at(&self, now: SystemTime) -> bool {
-        self.expires_at.is_none_or(|exp| exp <= now)
-    }
-
-    /// Decodes a token's claims without verifying it.
+    /// Decodes a token's claims **without verifying** its signature, issuer
+    /// or expiry: for reading a token this process is about to send, never
+    /// for deciding whether to trust one it received.
     ///
     /// ```
     /// // header.payload.signature, with payload {"project_id":"prj_1","exp":1}
@@ -59,80 +77,191 @@ impl Claims {
             return Err(Error::Invalid("expected three dot-separated parts".into()));
         };
         let bytes = Zeroizing::new(
-            base64url::decode(payload)
-                .ok_or_else(|| Error::Invalid("the payload is not base64url".into()))?,
+            URL_SAFE
+                .decode(payload)
+                .or_else(|_| STANDARD.decode(payload))
+                .map_err(|_| Error::Invalid("the payload is not base64url".into()))?,
         );
-        let value: serde_json::Value = serde_json::from_slice(&bytes)
-            .map_err(|_| Error::Invalid("the payload is not JSON".into()))?;
-        let text = |name: &str| {
-            value
-                .get(name)
-                .and_then(serde_json::Value::as_str)
+        match serde_json::from_slice(&bytes) {
+            Ok(Value::Object(map)) => Ok(Self::from_map(map)),
+            _ => Err(Error::Invalid("the payload is not a JSON object".into())),
+        }
+    }
+
+    fn from_map(mut map: Map<String, Value>) -> Self {
+        let text = |map: &Map<String, Value>, name: &str| {
+            map.get(name)
+                .and_then(Value::as_str)
                 .filter(|s| !s.is_empty())
                 .map(str::to_owned)
         };
-        let expires_at = value
-            .get("exp")
-            .and_then(serde_json::Value::as_f64)
-            // Out-of-range values (unrepresentable times) count as no expiry
-            // claim rather than panicking.
-            .and_then(|exp| Duration::try_from_secs_f64(exp).ok())
-            .and_then(|exp| UNIX_EPOCH.checked_add(exp));
-        Ok(Self {
-            project_id: text("project_id"),
-            owner_id: text("owner_id"),
-            expires_at,
-        })
+        let audience = match map.get("aud") {
+            Some(Value::String(aud)) => vec![aud.clone()],
+            Some(Value::Array(auds)) => auds
+                .iter()
+                .filter_map(|aud| aud.as_str().map(str::to_owned))
+                .collect(),
+            _ => Vec::new(),
+        };
+        let claims = Self {
+            issuer: text(&map, "iss"),
+            subject: text(&map, "sub"),
+            audience,
+            expires_at: time(&map, "exp"),
+            issued_at: time(&map, "iat"),
+            not_before: time(&map, "nbf"),
+            owner: text(&map, "owner"),
+            owner_id: text(&map, "owner_id"),
+            project: text(&map, "project"),
+            project_id: text(&map, "project_id"),
+            environment: text(&map, "environment"),
+            extra: Map::new(),
+        };
+        for name in TYPED {
+            map.remove(name);
+        }
+        Self {
+            extra: map,
+            ..claims
+        }
     }
+
+    /// The issuer (`iss`).
+    pub fn issuer(&self) -> Option<&str> {
+        self.issuer.as_deref()
+    }
+
+    /// The subject (`sub`).
+    pub fn subject(&self) -> Option<&str> {
+        self.subject.as_deref()
+    }
+
+    /// The audiences (`aud`, a string or an array).
+    pub fn audience(&self) -> &[String] {
+        &self.audience
+    }
+
+    /// When the token expires (`exp`).
+    pub fn expires_at(&self) -> Option<SystemTime> {
+        self.expires_at
+    }
+
+    /// When the token was issued (`iat`).
+    pub fn issued_at(&self) -> Option<SystemTime> {
+        self.issued_at
+    }
+
+    /// Before when the token must not be accepted (`nbf`).
+    pub fn not_before(&self) -> Option<SystemTime> {
+        self.not_before
+    }
+
+    /// The team or user slug that owns the project (`owner`).
+    pub fn owner(&self) -> Option<&str> {
+        self.owner.as_deref()
+    }
+
+    /// The team or user id that owns the project (`owner_id`).
+    pub fn owner_id(&self) -> Option<&str> {
+        self.owner_id.as_deref()
+    }
+
+    /// The project slug (`project`).
+    pub fn project(&self) -> Option<&str> {
+        self.project.as_deref()
+    }
+
+    /// The project id (`project_id`).
+    pub fn project_id(&self) -> Option<&str> {
+        self.project_id.as_deref()
+    }
+
+    /// The deployment environment (`environment`), such as `production`.
+    pub fn environment(&self) -> Option<&str> {
+        self.environment.as_deref()
+    }
+
+    /// Every other claim, as JSON.
+    pub fn extra(&self) -> &Map<String, Value> {
+        &self.extra
+    }
+
+    /// `true` if the token has expired at `now`. A token without `exp`
+    /// counts as expired.
+    pub fn is_expired_at(&self, now: SystemTime) -> bool {
+        self.expires_at.is_none_or(|exp| exp <= now)
+    }
+}
+
+/// A NumericDate claim; out-of-range values count as absent rather than
+/// panicking.
+fn time(map: &Map<String, Value>, name: &str) -> Option<SystemTime> {
+    let secs = map.get(name)?.as_f64()?;
+    let secs = Duration::try_from_secs_f64(secs).ok()?;
+    UNIX_EPOCH.checked_add(secs)
 }
 
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
 
+    /// A fake JWT with the given JSON payload (unsigned; never verified).
+    pub(crate) fn jwt(payload: &str) -> Token {
+        Token::from(format!(
+            "e30.{}.sig",
+            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(payload)
+        ))
+    }
+
     #[test]
-    fn out_of_range_expiry_is_ignored() {
+    fn decodes_every_claim() {
+        let claims = Claims::decode(&jwt(
+            r#"{"iss":"https://oidc.vercel.com/acme","sub":"owner:acme:project:shop:environment:production",
+                "aud":["https://vercel.com/acme","api"],"exp":4102444800,"iat":1700000000,"nbf":1700000000,
+                "owner":"acme","owner_id":"team_1","project":"shop","project_id":"prj_1",
+                "environment":"production","scope":"x"}"#,
+        ))
+        .unwrap();
+        assert_eq!(claims.issuer(), Some("https://oidc.vercel.com/acme"));
+        assert_eq!(claims.audience(), ["https://vercel.com/acme", "api"]);
+        assert_eq!(claims.owner(), Some("acme"));
+        assert_eq!(claims.project(), Some("shop"));
+        assert_eq!(claims.environment(), Some("production"));
+        assert_eq!(
+            claims.issued_at(),
+            Some(UNIX_EPOCH + Duration::from_secs(1_700_000_000))
+        );
+        assert_eq!(claims.extra().get("scope"), Some(&Value::from("x")));
+        assert!(!claims.extra().contains_key("project_id"));
+        // A single audience is a string.
+        let claims = Claims::decode(&jwt(r#"{"aud":"api"}"#)).unwrap();
+        assert_eq!(claims.audience(), ["api"]);
+    }
+
+    #[test]
+    fn out_of_range_times_are_ignored() {
         for exp in ["1e19", "1e300", "-1"] {
             let claims = Claims::decode(&jwt(&format!(r#"{{"exp":{exp}}}"#))).unwrap();
             assert_eq!(claims.expires_at(), None, "exp {exp}");
         }
     }
 
-    /// A fake JWT with the given JSON payload (unsigned; never verified).
-    pub(crate) fn jwt(payload: &str) -> Token {
-        Token::from(format!("e30.{}.sig", encode(payload.as_bytes())))
-    }
-
-    fn encode(bytes: &[u8]) -> String {
-        const ALPHABET: &[u8; 64] =
-            b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-        let mut out = String::new();
-        for chunk in bytes.chunks(3) {
-            let n = chunk
-                .iter()
-                .enumerate()
-                .fold(0u32, |acc, (i, b)| acc | (u32::from(*b) << (16 - 8 * i)));
-            let sextets = chunk.len() + 1;
-            for i in 0..sextets {
-                out.push(char::from(ALPHABET[((n >> (18 - 6 * i)) & 63) as usize]));
-            }
-        }
-        out
-    }
-
     #[test]
-    fn reads_claims() {
-        let token = jwt(r#"{"project_id":"prj_1","owner_id":"team_1","exp":4102444800}"#);
-        let claims = Claims::decode(&token).unwrap();
-        assert_eq!(claims.project_id(), Some("prj_1"));
-        assert_eq!(claims.owner_id(), Some("team_1"));
-        assert!(!claims.is_expired_at(SystemTime::now()));
-    }
-
-    #[test]
-    fn missing_exp_counts_as_expired() {
+    fn a_token_without_exp_counts_as_expired() {
         let claims = Claims::decode(&jwt(r#"{"project_id":"prj_1"}"#)).unwrap();
         assert!(claims.is_expired_at(SystemTime::now()));
+    }
+
+    #[test]
+    fn accepts_both_alphabets_with_or_without_padding() {
+        // `??>` encodes with `+` in the standard alphabet and `-` in base64url.
+        let payload = r#"{"sub":"??>"}"#;
+        let standard = base64::engine::general_purpose::STANDARD.encode(payload);
+        let token = Token::from(format!("e30.{standard}.sig"));
+        assert_eq!(Claims::decode(&token).unwrap().subject(), Some("??>"));
+        let padded = base64::engine::general_purpose::URL_SAFE.encode(payload);
+        let token = Token::from(format!("e30.{padded}.sig"));
+        assert_eq!(Claims::decode(&token).unwrap().subject(), Some("??>"));
     }
 
     #[test]
@@ -140,5 +269,6 @@ pub(crate) mod tests {
         assert!(Claims::decode(&Token::from("not-a-jwt")).is_err());
         assert!(Claims::decode(&Token::from("a.b$.c")).is_err());
         assert!(Claims::decode(&Token::from("e30.bm90IGpzb24.sig")).is_err()); // "not json"
+        assert!(Claims::decode(&Token::from("e30.WzFd.sig")).is_err()); // [1]
     }
 }
