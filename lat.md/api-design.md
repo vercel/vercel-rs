@@ -105,3 +105,17 @@ Intentional interface differences from other-language Vercel SDKs, so future wor
 | Multipart progress throttled to 150 ms | Every 64 KiB frame reports; callers filter | No timer per upload; filtering is one line |
 | `getDownloadUrl` accepts any URL | `download_url` refuses pathnames and non-Blob hosts | Mistakes fail loudly instead of producing a dead link |
 | `get(.., { headers })` raw escape hatch | Not offered | Documented as rarely needed and able to override auth; typed setters instead |
+| Flags: Core reads the ambient request context | `.headers(&h)` on core calls and on SDK evaluators | No ambient request in Rust; context passed explicitly |
+| Flags: Core `evaluate(key, defaultValue?)`; throws without a default | Default required; never returns `Err` | A flag read never takes down a request |
+| Flags: `flag()` returns a callable; zero-config default adapter is a lazy global | `const` `Flag<T, S>`; `Source<S>` values the app builds and owns | No process-wide state ([[api-design#Connection Pools And Timeouts]]) |
+| Flags: A flag's source is a runtime value | The source is a type parameter; a wrong-source read is a compile error | Mistakes caught by the compiler, not served as defaults |
+| Flags: `getEvaluationContext()` declared on the source | Entities passed per evaluator (`.entities(&user)`) | Context is data, not a registered callback |
+| Flags: `dedupe`, `evaluate([a, b])` | One snapshot per `Evaluator`; `get_all` tuples and `#[derive(FlagSet)]` structs | Identify once, consistent values per request, typed results |
+| Flags: `decide` on any flag skips its provider | `decide` only on `Flag<T, Local<C>>`, typed by `C` | A flag is either provider- or code-decided, visible in its source type |
+| Flags: Values are `unknown` | `T: DeserializeOwned`; a mismatch serves the default with `TypeMismatch` | Typed results |
+| Flags: Stream and report scheduler start implicitly; `waitUntil` | Explicit `sync()`; `flush()` for `wait_until` | No hidden spawns; caller owns lifetime |
+| Flags: `createClient()` ignores `FLAGS` | Builder without a key resolves `FLAGS`, then OIDC | Same as `BlobClient` |
+| Flags: Datafile retries without jitter, `Retry-After` ignored, one 10 s deadline | vercel-core `RetryPolicy` with jitter and `Retry-After`, per-attempt timeout | One retry mechanism across crates, as in vercel-blob |
+| Flags: Dates without an offset use the machine's time zone | Treated as UTC | Deterministic; Vercel functions run in UTC |
+| Flags: A missing version header permanently switches to streaming | Falls back to age-based refreshes | Only the app-driven `sync()` may run a stream |
+| Flags: A provided datafile of unknown age is served while refreshing in the background | The first read fetches; after a failure, reads serve it and retry in the background | No background task exists to refresh it |

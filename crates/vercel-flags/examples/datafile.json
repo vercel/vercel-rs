@@ -1,0 +1,33 @@
+{
+  "datafile": {
+    "projectId": "prj_example",
+    "environment": "production",
+    "configUpdatedAt": 1700000000000,
+    "revision": 1,
+    "definitions": {
+      "summer-sale": {
+        "variants": [false, true],
+        "environments": {
+          "production": {
+            "rules": [{ "conditions": [[["user", "plan"], "eq", "pro"]], "outcome": 1 }],
+            "fallthrough": 0
+          }
+        }
+      },
+      "checkout": {
+        "variants": ["classic", "one-page"],
+        "variantIds": ["classic", "one-page"],
+        "seed": 7,
+        "environments": {
+          "production": {
+            "fallthrough": { "type": "split", "base": ["user", "id"], "weights": [50, 50], "defaultVariant": 0 }
+          }
+        }
+      },
+      "max-items": {
+        "variants": [10, 25],
+        "environments": { "production": 1 }
+      }
+    }
+  }
+}

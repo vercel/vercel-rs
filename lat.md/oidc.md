@@ -2,7 +2,7 @@
 
 The shared `vercel-oidc` crate: finds the Vercel OIDC token a service crate authenticates with, on Vercel and in local development.
 
-Status: implemented ([[architecture#Crates#vercel-oidc]]). Vercel Flags is the first consumer; Sandbox ([[sandbox#Wire Protocol#Credentials]]) and later crates build on it, so product crates never look tokens up themselves. Product keys (`FLAGS`, `BLOB_READ_WRITE_TOKEN`) stay in the product crates.
+Status: implemented ([[architecture#Crates#vercel-oidc]]). Vercel Flags ([[flags]]) is the first consumer; Sandbox ([[sandbox#Wire Protocol#Credentials]]) and later crates build on it, so product crates never look tokens up themselves. Product keys (`FLAGS`, `BLOB_READ_WRITE_TOKEN`) stay in the product crates.
 
 ## Token Chain
 

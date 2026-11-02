@@ -10,6 +10,7 @@ This directory defines the high-level concepts, business logic, and architecture
 - [[pr-policy-tests]] — small workflow checks for migration notes and explicit release acknowledgment
 - [[blob]] — Vercel Blob behaviour: auth, endpoints, headers, retries, multipart, errors
 - [[sandbox]] — planning notes for a future Sandbox crate: wire protocol, SDK divergences, proposed shape
-- [[oidc]] — the shared `vercel-oidc` crate: OIDC token chain and CLI-login refresh
+- [[oidc]] — the shared `vercel-oidc` crate: OIDC token chain, CLI-login refresh, project/team credentials
+- [[flags]] — Vercel Flags crates: wire protocol, evaluation engine, core engine and Flags SDK design
 - [[standards]] — lints, secrets handling, input validation, docs, commit conventions
 - [[tests]] — test specifications enforced via `@lat:` comments in test code

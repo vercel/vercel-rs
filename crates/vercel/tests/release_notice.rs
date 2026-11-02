@@ -45,6 +45,42 @@ const PAGES: &[(&str, &str)] = &[
         "crates/vercel-oidc/Cargo.toml",
         include_str!("../../vercel-oidc/Cargo.toml"),
     ),
+    (
+        "crates/vercel-flags-core/README.md",
+        include_str!("../../vercel-flags-core/README.md"),
+    ),
+    (
+        "crates/vercel-flags-core/src/lib.rs",
+        include_str!("../../vercel-flags-core/src/lib.rs"),
+    ),
+    (
+        "crates/vercel-flags-core/Cargo.toml",
+        include_str!("../../vercel-flags-core/Cargo.toml"),
+    ),
+    (
+        "crates/vercel-flags/README.md",
+        include_str!("../../vercel-flags/README.md"),
+    ),
+    (
+        "crates/vercel-flags/src/lib.rs",
+        include_str!("../../vercel-flags/src/lib.rs"),
+    ),
+    (
+        "crates/vercel-flags/Cargo.toml",
+        include_str!("../../vercel-flags/Cargo.toml"),
+    ),
+    (
+        "crates/vercel-flags-derive/README.md",
+        include_str!("../../vercel-flags-derive/README.md"),
+    ),
+    (
+        "crates/vercel-flags-derive/src/lib.rs",
+        include_str!("../../vercel-flags-derive/src/lib.rs"),
+    ),
+    (
+        "crates/vercel-flags-derive/Cargo.toml",
+        include_str!("../../vercel-flags-derive/Cargo.toml"),
+    ),
 ];
 
 const NOTICE: &str = "experimental alpha";

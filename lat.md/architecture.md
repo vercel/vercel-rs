@@ -4,13 +4,13 @@ vercel-rs is a Cargo workspace of small, focused SDK crates for Vercel services.
 
 ## Scope
 
-The first milestone ships only Vercel Blob: [[architecture#Crates#vercel-core]], [[architecture#Crates#vercel-blob]] and the [[architecture#Crates#vercel facade]].
+The first milestone shipped Vercel Blob: [[architecture#Crates#vercel-core]], [[architecture#Crates#vercel-blob]] and the [[architecture#Crates#vercel facade]]. Vercel Flags follows: [[architecture#Crates#vercel-headers]], [[architecture#Crates#vercel-oidc]], [[architecture#Crates#vercel-flags-core]] and [[architecture#Crates#vercel-flags]].
 
 Other Vercel services offered by other-language SDKs (headers, cache, functions, projects/deployments API, sandbox, queue, workflow, connect) are deferred. Blob authenticates with `BLOB_READ_WRITE_TOKEN` only, so headers and oidc are not blob dependencies.
 
-OIDC token lookup lives in one crate, [[oidc]], shared by service crates that authenticate with the deployment's token (Flags first, then Sandbox, Queue and Workflow), as in the other SDKs. The current request's headers are shared the same way, through [[architecture#Crates#vercel-headers]].
-
 Sandbox is in planning: [[sandbox]] collects the wire protocol from the TypeScript and Python SDKs and a proposed crate shape. No sandbox crate exists yet.
+
+Vercel Flags is implemented as two crates, the `vercel-flags-core` engine and the `vercel-flags` Flags SDK with a Vercel adapter; [[flags]] holds the design. OIDC token lookup lives in one crate, [[oidc]], shared with future Sandbox, Queue and Workflow crates as in the other SDKs. The current request's headers are shared the same way, through [[architecture#Crates#vercel-headers]].
 
 ## Workspace Layout
 
@@ -29,6 +29,9 @@ vercel-rs/
     │   └── examples/     # one small runnable program per feature area
     ├── vercel-headers/   # the current request's headers (shared scope)
     ├── vercel-oidc/      # Vercel OIDC token lookup
+    ├── vercel-flags-core/# Vercel Flags engine (port of @vercel/flags-core)
+    ├── vercel-flags/     # Flags SDK: typed flags, sources, evaluators
+    ├── vercel-flags-derive/ # `#[derive(FlagSet)]`
     └── vercel/           # facade, re-exports behind features
 ```
 
@@ -36,7 +39,7 @@ This mirrors google-cloud-rust (shared `gax` core + per-service crates) and asyn
 
 ## Crates
 
-Each crate has a single responsibility; the dependency graph is `vercel` → `vercel-blob` → `vercel-core`, and `vercel-oidc` → `vercel-core` and `vercel-headers`.
+Each crate has a single responsibility; the dependency graphs are `vercel` → `vercel-blob` → `vercel-core` and `vercel-flags` → `vercel-flags-core` → `vercel-oidc` → `vercel-core`, with `vercel-oidc` and `vercel-flags-core` also on `vercel-headers`.
 
 ### vercel-core
 
@@ -108,11 +111,27 @@ Finds the deployment's Vercel OIDC token for service crates; behaviour is in [[o
 
 Examples: `quickstart` needs a linked project or `VERCEL_OIDC_TOKEN`; `request` and `configure` run anywhere. The crate docs index them.
 
+### vercel-flags-core
+
+The Vercel Flags engine and client, a port of `@vercel/flags-core`: imperative and keyed by strings ([[flags#Crates#Core Crate]]).
+
+- `engine/`: the compiled datafile model (`model`), evaluation (`eval`, a port of `evaluate.ts`) and the JavaScript semantics it needs (`js`).
+- [[crates/vercel-flags-core/src/datafile.rs#Datafile]], [[crates/vercel-flags-core/src/snapshot.rs#Snapshot]], [[crates/vercel-flags-core/src/client.rs#FlagsClient]] with request builders in `ops`.
+- `cache` (freshness, shared refreshes), `fetch` (retries through vercel-core), `stream` (`sync()`), `report` (usage ingest), `auth`, `request` (headers a request contributes), `blocking`.
+
+### vercel-flags
+
+The Flags SDK on top of the core: typed `const` flags, sources as types and values, per-request evaluators ([[flags#Crates#Flags SDK]]).
+
+[[crates/vercel-flags/src/flag.rs#Flag]], [[crates/vercel-flags/src/source.rs#Source]] and [[crates/vercel-flags/src/evaluator.rs#Evaluator]] are the public core; a source wraps a core client and each evaluator a core `Snapshot`. `#[derive(FlagSet)]` comes from `vercel-flags-derive` behind the `derive` feature.
+
+Examples: `quickstart` and `blocking` (and core's `evaluate`) need `FLAGS` or a linked project; `offline`, `sources` and `flag_set` run anywhere from an embedded datafile (`examples/datafile.json`). The crate docs index them, as vercel-blob's do.
+
 ### vercel facade
 
 The `vercel` crate re-exports service crates behind cargo features (`blob` today), so users can depend on one crate and pick services.
 
-It currently has `publish = false`: initial [[releases]] ship only vercel-core and vercel-blob. The facade remains available inside the workspace until its publication is explicitly enabled.
+It currently has `publish = false`: initial [[releases]] ship only vercel-core and vercel-blob, then the flags crates. It does not re-export flags yet. The facade remains available inside the workspace until its publication is explicitly enabled.
 
 It contains no logic of its own: `vercel::blob` is `vercel_blob` and `vercel::core` is `vercel_core`. `blob-blocking` enables the blocking API; TLS, compression and protocol features are forwarded to vercel-core.
 

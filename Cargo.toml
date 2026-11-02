@@ -22,9 +22,12 @@ vercel-core = { path = "crates/vercel-core", version = "=0.1.0-alpha.1", default
 vercel-blob = { path = "crates/vercel-blob", version = "=0.1.0-alpha.1", default-features = false }
 vercel-headers = { path = "crates/vercel-headers", version = "=0.1.0-alpha.1", default-features = false }
 vercel-oidc = { path = "crates/vercel-oidc", version = "=0.1.0-alpha.1", default-features = false }
+vercel-flags-core = { path = "crates/vercel-flags-core", version = "=0.1.0-alpha.1", default-features = false }
+vercel-flags = { path = "crates/vercel-flags", version = "=0.1.0-alpha.1", default-features = false }
+vercel-flags-derive = { path = "crates/vercel-flags-derive", version = "=0.1.0-alpha.1" }
 
 # --- third party (pure Rust, musl-friendly) ---------------------------------
-# Lock-free swaps of shared state (cached tokens) without Mutex/RwLock.
+# Lock-free swaps of shared snapshots (flag datafiles) without Mutex/RwLock.
 arc-swap = { version = "1.7", default-features = false }
 # RSA signatures and SHA-256 for OIDC verification: the TLS provider's crypto
 # crates, already built for rustls.
@@ -35,6 +38,8 @@ base64 = { version = "0.23", default-features = false, features = ["alloc"] }
 # Retry loop + exponential backoff with jitter (deps: fastrand, tokio timer).
 backon = { version = "1.6", default-features = false, features = ["std", "tokio-sleep"] }
 bytes = { version = "1", default-features = false, features = ["std"] }
+# Lock-free MPMC queue for flag usage events (no Mutex in library code).
+crossbeam-queue = { version = "0.3", default-features = false, features = ["std"] }
 # Request ids (already in the graph via backon).
 fastrand = { version = "2", default-features = false, features = ["std"] }
 # The public `Stream` trait (already in the graph via hyper).
@@ -48,6 +53,11 @@ httpdate = { version = "1", default-features = false }
 http-body = { version = "1", default-features = false }
 # encodeURIComponent for the multipart key header (already in the graph via url).
 percent-encoding = { version = "2", default-features = false, features = ["std"] }
+# Proc-macro support for vercel-flags-derive (already built for serde_derive).
+proc-macro2 = { version = "1", default-features = false, features = ["proc-macro"] }
+quote = { version = "1", default-features = false, features = ["proc-macro"] }
+# ECMAScript regular expressions: Vercel Flags rules use JavaScript regex syntax.
+regress = { version = "0.12", default-features = false, features = ["std", "utf16"] }
 # No default features: HTTP/1.1 only, no native-tls; TLS chosen by vercel-core.
 reqwest = { version = "0.13", default-features = false }
 # rustls; the crypto provider (aws-lc-rs by default, ring opt-in) is chosen by
@@ -62,6 +72,7 @@ secrecy = { version = "0.10", default-features = false }
 # Typed response decoding in service crates (vercel-core stays derive-free).
 serde = { version = "1.0", default-features = false, features = ["std", "derive"] }
 serde_json = { version = "1.0", default-features = false, features = ["std"] }
+syn = { version = "2", default-features = false, features = ["derive", "parsing", "printing", "proc-macro", "full"] }
 # Makes streaming upload bodies `Sync` (as reqwest requires) through exclusive
 # `&mut` access instead of a lock; already in the graph via reqwest and tower.
 sync_wrapper = { version = "1", default-features = false }
@@ -76,6 +87,8 @@ tokio-util = { version = "0.7", default-features = false, features = ["io"] }
 # Fallback trust anchors: bundled Mozilla roots, used only when the host store is
 # empty (e.g. `FROM scratch` images without a CA bundle).
 webpki-roots = { version = "1.0", default-features = false }
+# xxHash32, the bucketing hash Vercel Flags uses in every SDK.
+xxhash-rust = { version = "0.8", default-features = false, features = ["xxh32"] }
 
 # --- dev only --------------------------------------------------------------
 # gzip encoder for compressed-response tests (pure-Rust miniz_oxide backend).
