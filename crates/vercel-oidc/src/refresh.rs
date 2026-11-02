@@ -17,7 +17,7 @@ use tokio::sync::Notify;
 use vercel_core::retry::{self, RetryDecision};
 use vercel_core::{RetryPolicy, Token};
 
-use crate::client::Target;
+use crate::client::{Http, Target};
 use crate::config::Env;
 use crate::{Claims, Error, Result};
 
@@ -34,8 +34,6 @@ pub(crate) struct LocalRefresh {
     pub(crate) enabled: bool,
     pub(crate) api_url: reqwest::Url,
     pub(crate) retry: RetryPolicy,
-    pub(crate) http: Option<reqwest::Client>,
-    built: ArcSwapOption<reqwest::Client>,
     pub(crate) project_dir: Option<PathBuf>,
     pub(crate) data_dir: Option<PathBuf>,
     pub(crate) cli_config_dir: Option<PathBuf>,
@@ -90,8 +88,6 @@ impl LocalRefresh {
             enabled: true,
             api_url,
             retry: RetryPolicy::default(),
-            http: None,
-            built: ArcSwapOption::empty(),
             project_dir: None,
             data_dir: None,
             cli_config_dir: None,
@@ -106,6 +102,7 @@ impl LocalRefresh {
     /// missing error). `fresh` is when a cached token is due for replacement.
     pub(crate) async fn token(
         &self,
+        http: &Http,
         env: &Env,
         target: &Target,
         need: SystemTime,
@@ -151,7 +148,7 @@ impl LocalRefresh {
                 };
             }
         };
-        match self.mint_shared(&login, &project).await {
+        match self.mint_shared(http, &login, &project).await {
             Ok(token) => {
                 if let Some(path) = cache {
                     save_cached(path, token.clone()).await;
@@ -255,7 +252,7 @@ impl LocalRefresh {
 
     /// Mints once for concurrent callers; a failure throttles minting before
     /// waiters are released, so they do not all retry at once.
-    async fn mint_shared(&self, login: &Token, project: &Project) -> Result<Token> {
+    async fn mint_shared(&self, http: &Http, login: &Token, project: &Project) -> Result<Token> {
         let flight = &self.flight;
         loop {
             let mut done = pin!(flight.done.notified());
@@ -266,7 +263,7 @@ impl LocalRefresh {
                 .is_ok()
             {
                 let _release = Release(flight);
-                let minted = self.mint(login, project).await;
+                let minted = self.mint(http, login, project).await;
                 match &minted {
                     Ok(token) => {
                         if let Ok(claims) = Claims::decode(token)
@@ -300,8 +297,8 @@ impl LocalRefresh {
         }
     }
 
-    async fn mint(&self, login: &Token, project: &Project) -> Result<Token> {
-        let http = self.client()?;
+    async fn mint(&self, http: &Http, login: &Token, project: &Project) -> Result<Token> {
+        let http = http.client()?;
         let mut url = self.api_url.clone();
         url.path_segments_mut()
             .map_err(|_| Error::Refresh("invalid API URL".into()))?
@@ -326,18 +323,6 @@ impl LocalRefresh {
             )
             .await
             .map_err(Failure::into_error)
-    }
-
-    fn client(&self) -> Result<reqwest::Client> {
-        if let Some(client) = &self.http {
-            return Ok(client.clone());
-        }
-        if let Some(client) = self.built.load_full() {
-            return Ok((*client).clone());
-        }
-        let client = vercel_core::http::build_client()?;
-        self.built.store(Some(Arc::new(client.clone())));
-        Ok(client)
     }
 }
 

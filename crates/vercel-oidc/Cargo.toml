@@ -14,20 +14,26 @@ categories.workspace = true
 [features]
 default = ["rustls-aws-lc-rs", "native-roots", "webpki-roots", "local-refresh"]
 
-rustls-aws-lc-rs = ["vercel-core/rustls-aws-lc-rs"]
-rustls-ring = ["vercel-core/rustls-ring"]
+rustls-aws-lc-rs = ["vercel-core/rustls-aws-lc-rs", "dep:aws-lc-rs"]
+rustls-ring = ["vercel-core/rustls-ring", "dep:ring"]
 native-roots = ["vercel-core/native-roots"]
 webpki-roots = ["vercel-core/webpki-roots"]
 # Mint tokens from the Vercel CLI login (`vercel link` + `vercel login`) in
 # local development: reads `.vercel/project.json` and the CLI's `auth.json`,
 # calls the Vercel API and caches the token on disk.
 local-refresh = []
+# Verify tokens this process receives (signature, issuer, time and Vercel
+# claims) against Vercel's published keys, and derive stable identities. Uses
+# the TLS provider's crypto (aws-lc-rs or ring); adds no crates.
+verify = []
 
 [dependencies]
 arc-swap.workspace = true
+aws-lc-rs = { workspace = true, optional = true }
 base64.workspace = true
 http.workspace = true
 reqwest.workspace = true
+ring = { workspace = true, optional = true }
 secrecy.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -53,5 +59,5 @@ required-features = ["local-refresh"]
 workspace = true
 
 [package.metadata.docs.rs]
-features = ["rustls-aws-lc-rs", "native-roots", "webpki-roots", "local-refresh"]
+features = ["rustls-aws-lc-rs", "native-roots", "webpki-roots", "local-refresh", "verify"]
 rustdoc-args = ["--cfg", "docsrs"]

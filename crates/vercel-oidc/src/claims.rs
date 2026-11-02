@@ -88,7 +88,7 @@ impl Claims {
         }
     }
 
-    fn from_map(mut map: Map<String, Value>) -> Self {
+    pub(crate) fn from_map(mut map: Map<String, Value>) -> Self {
         let text = |map: &Map<String, Value>, name: &str| {
             map.get(name)
                 .and_then(Value::as_str)

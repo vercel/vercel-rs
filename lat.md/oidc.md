@@ -60,6 +60,26 @@ Each is left out on purpose, until a consumer needs it.
 - Reading logins from the OS keyring and refreshing an expired OAuth login: both would mean running the CLI or rewriting its files.
 - A blocking API: every consumer resolves tokens on its own runtime.
 
+## Verification
+
+Feature `verify` checks tokens a service *receives*, and is deliberately narrow because the known JWT attacks are algorithm and key confusion.
+
+`oidc.verify(token)` returns the verified `Claims`:
+
+1. The header must say `RS256` and name a `kid`; `crit` is rejected. The token's own `alg` never selects a verifier, so `none` and HMAC confusion cannot happen.
+2. The key is the RSA key Vercel publishes under that `kid` at `<oidc_url>/.well-known/jwks` (default `https://oidc.vercel.com`); no other key is tried, and the URL never comes from the token. The signature is checked with the TLS provider's crypto (aws-lc-rs, else ring), so no crates are added.
+3. Only then is the payload read: `exp` is required; `exp`, `nbf` and `iat` are checked with a 60 s leeway (`leeway`).
+4. The issuer is pinned to a closed family (`Issuer::Oidc`: `https://oidc.vercel.com` or `https://oidc.vercel.com/<team>`; `Issuer::Passport` likewise), so a lookalike host never matches.
+5. `aud` must contain an expected audience when any is given; `project_id` and `environment` must match their expectations (default `VERCEL_PROJECT_ID` and `VERCEL_TARGET_ENV`/`VERCEL_ENV`), and `owner_id` when given.
+
+- Verification fails closed before any request when the expected project or environment is unknown.
+- `Expect::Any` accepts any project only together with an expected owner or audience, so a token from any Vercel project cannot pass.
+- Keys are trusted for 10 minutes. An unknown `kid` triggers a refetch, so rotations are picked up at once, but a fetch that fails or still lacks the key throttles fetching for 30 s. Concurrent misses share one fetch; the key set is capped at 512 KiB.
+
+`oidc.identity(token)` verifies signature, issuer and time only, and returns the SHA-256 (hex) of canonical JSON over `aud` (sorted), `environment`, `iss`, `owner_id`, `project_id` and `sub` (`null` when absent), with sorted keys, compact separators and non-ASCII escaped as `\uXXXX`. Every Vercel SDK computes the same digest, so identity-scoped state can be shared; it is not an authorization check.
+
+`bearer_token(&headers)` takes the token from `Authorization: Bearer …`: the scheme is case-insensitive, any whitespace separates it, and an empty credential is rejected.
+
 ## Crate
 
 `vercel-oidc` exposes `OidcClient` (also a vercel-core [[crates/vercel-core/src/token.rs#TokenProvider]]), `RequestContext` and the unverified `Claims`.
@@ -78,4 +98,4 @@ let oidc = OidcClient::builder()
 - `OidcClient::HEADER`, `ENV_VAR` and `TOKEN_FILE_VAR` name the header and environment variables the chain reads.
 - `Claims` has accessors for `iss`, `sub`, `aud` (a string or an array), `exp`, `iat`, `nbf`, `owner`, `owner_id`, `project`, `project_id` and `environment`, plus every other claim in `extra`.
 - Tokens stay in [[crates/vercel-core/src/token.rs#Token]]; files and responses are read into zeroizing buffers ([[standards#Secrets Handling]]).
-- Feature `local-refresh` (default on) holds the project discovery, cache and mint call, so deployed code can leave out all of it.
+- Feature `local-refresh` (default on) holds the project discovery, cache and mint call, so deployed code can leave out all of it. Feature `verify` (opt-in) holds verification and identities.
