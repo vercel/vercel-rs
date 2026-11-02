@@ -22,7 +22,6 @@ use vercel_core::token::BoxFuture;
 
 use crate::{Claims, Error, OidcClient, Result};
 
-pub(crate) const DEFAULT_OIDC_URL: &str = "https://oidc.vercel.com";
 const DEFAULT_LEEWAY: Duration = Duration::from_secs(60);
 
 /// A Vercel issuer family a token may come from. A closed set, so the

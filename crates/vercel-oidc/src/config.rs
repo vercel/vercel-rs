@@ -21,8 +21,11 @@ pub(crate) struct Env {
     /// `VERCEL_TOKEN_STORAGE`: where the Vercel CLI keeps its login.
     pub(crate) token_storage: Option<String>,
     /// `VERCEL_PROJECT_ID`: this deployment's project.
-    #[cfg_attr(not(feature = "verify"), allow(dead_code))]
     pub(crate) project_id: Option<String>,
+    /// `VERCEL_TEAM_ID`: the team of this deployment's project.
+    pub(crate) team_id: Option<String>,
+    /// `VERCEL_TOKEN`: an account token, the fallback for credentials.
+    pub(crate) vercel_token: Option<Token>,
     /// `VERCEL_TARGET_ENV`, else `VERCEL_ENV`: this deployment's environment.
     #[cfg_attr(not(feature = "verify"), allow(dead_code))]
     pub(crate) target_env: Option<String>,
@@ -40,6 +43,7 @@ impl Env {
         let var = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty());
         let mut env = Self::from_lookup(|name| var(name));
         env.oidc_token = vercel_core::env::token(OidcClient::ENV_VAR)?;
+        env.vercel_token = vercel_core::env::token("VERCEL_TOKEN")?;
         env.home = env.home.or_else(std::env::home_dir);
         env.cwd = std::env::current_dir().ok();
         Ok(env)
@@ -48,10 +52,13 @@ impl Env {
     /// Only the given variables: nothing is read from the process.
     pub(crate) fn from_vars(vars: HashMap<String, String>) -> Self {
         let mut env = Self::from_lookup(|name| vars.get(name).map(OsString::from));
-        env.oidc_token = vars
-            .get(OidcClient::ENV_VAR)
-            .filter(|v| !v.is_empty())
-            .map(|v| Token::from(v.as_str()));
+        let token = |name: &str| {
+            vars.get(name)
+                .filter(|v| !v.is_empty())
+                .map(|v| Token::from(v.as_str()))
+        };
+        env.oidc_token = token(OidcClient::ENV_VAR);
+        env.vercel_token = token("VERCEL_TOKEN");
         env
     }
 
@@ -66,6 +73,8 @@ impl Env {
             on_vercel: var("VERCEL").is_some(),
             token_storage: text("VERCEL_TOKEN_STORAGE"),
             project_id: text("VERCEL_PROJECT_ID"),
+            team_id: text("VERCEL_TEAM_ID"),
+            vercel_token: None,
             target_env: text("VERCEL_TARGET_ENV").or_else(|| text("VERCEL_ENV")),
             xdg_data_home: absolute("XDG_DATA_HOME"),
             xdg_data_dirs: var("XDG_DATA_DIRS")

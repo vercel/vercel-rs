@@ -59,6 +59,23 @@ Each is left out on purpose, until a consumer needs it.
 
 - Reading logins from the OS keyring and refreshing an expired OAuth login: both would mean running the CLI or rewriting its files.
 - A blocking API: every consumer resolves tokens on its own runtime.
+- A blocking or synchronous exchange, and persisting exchanged tokens across processes.
+
+## Token Exchange
+
+`oidc.token().audience(aud)` exchanges the deployment's token for one with another audience, for services that accept only their own.
+
+- `POST <oidc_url>/~token` (default `https://oidc.vercel.com`) with `{token, aud, jti?}`, retried like the mint (transport errors, 429, 5xx); other failures keep their status.
+- Exchanged tokens are cached by token, audience and `jti` until the response's `expiry`, at most 1000 of them (least recently used evicted), in a lock-free copy-on-write map; responses without `expiry` are not cached, and `skip_cache()` exchanges again.
+- `jti` and `skip_cache` without an audience are a configuration error.
+
+## Credentials
+
+`oidc.credentials()` resolves a token with the project and team it acts for, for APIs that take ids (Sandbox).
+
+1. Explicit `token`, `project_id` and `team_id`, when all three are given.
+2. Else the OIDC token (request, `VERCEL_OIDC_TOKEN`, the token file; never a local refresh), with each id from an explicit value, `VERCEL_PROJECT_ID`/`VERCEL_TEAM_ID`, or the token's `project_id`/`owner_id` claims.
+3. Else `VERCEL_TOKEN` with `VERCEL_PROJECT_ID` and `VERCEL_TEAM_ID`; anything missing is an error naming what to set.
 
 ## Verification
 
