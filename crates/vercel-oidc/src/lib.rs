@@ -53,6 +53,13 @@
 //! | `request` | request headers, `RequestContext`, `TokenProvider` | nothing |
 //! | `configure` | the token file, project overrides, turning off CLI-login refresh, a shared pool | nothing |
 //!
+//! # Other audiences and ids
+//!
+//! `oidc.token().audience("api://my-service")` exchanges the token for one
+//! with another audience (cached until it expires), and
+//! [`OidcClient::credentials`] adds the project and team ids for APIs that
+//! need them, falling back to `VERCEL_TOKEN`.
+//!
 //! # Verifying tokens
 //!
 //! With feature `verify`, a service that *receives* Vercel OIDC tokens checks
@@ -75,9 +82,11 @@
 mod claims;
 mod client;
 mod config;
+mod credentials;
 #[cfg(feature = "verify")]
 mod crypto;
 mod error;
+mod exchange;
 mod file;
 #[cfg(feature = "verify")]
 mod jwks;
@@ -88,6 +97,7 @@ mod verify;
 
 pub use claims::Claims;
 pub use client::{OidcClient, OidcClientBuilder, TokenRequest};
+pub use credentials::{Credentials, CredentialsRequest};
 pub use error::{Error, Result};
 /// The request being handled, from `vercel-context`: scope it once per
 /// request and token lookups that are not given headers use its token.

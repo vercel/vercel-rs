@@ -19,8 +19,11 @@ pub(crate) struct Env {
     /// `VERCEL_TOKEN_STORAGE`: where the Vercel CLI keeps its login.
     pub(crate) token_storage: Option<String>,
     /// `VERCEL_PROJECT_ID`: this deployment's project.
-    #[cfg_attr(not(feature = "verify"), allow(dead_code))]
     pub(crate) project_id: Option<String>,
+    /// `VERCEL_TEAM_ID`: the team of this deployment's project.
+    pub(crate) team_id: Option<String>,
+    /// `VERCEL_TOKEN`: an account token, the fallback for credentials.
+    pub(crate) vercel_token: Option<Token>,
     /// `VERCEL_TARGET_ENV`, else `VERCEL_ENV`: this deployment's environment.
     #[cfg_attr(not(feature = "verify"), allow(dead_code))]
     pub(crate) target_env: Option<String>,
@@ -40,10 +43,12 @@ impl Env {
         let absolute = |name: &str| env.path(name).filter(|p| p.is_absolute());
         Ok(Self {
             oidc_token: env.token(OidcClient::ENV_VAR)?,
+            vercel_token: env.token("VERCEL_TOKEN")?,
             token_file: env.path(OidcClient::TOKEN_FILE_VAR),
             on_vercel: env.on_vercel(),
             token_storage: env.get("VERCEL_TOKEN_STORAGE").map(str::to_owned),
             project_id: env.get("VERCEL_PROJECT_ID").map(str::to_owned),
+            team_id: env.get("VERCEL_TEAM_ID").map(str::to_owned),
             target_env: env
                 .get("VERCEL_TARGET_ENV")
                 .or_else(|| env.get("VERCEL_ENV"))

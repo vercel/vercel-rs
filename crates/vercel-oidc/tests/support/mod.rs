@@ -21,6 +21,7 @@ pub struct Recorded {
     /// Path and query.
     pub uri: String,
     pub headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
 }
 
 impl Recorded {
@@ -29,6 +30,10 @@ impl Recorded {
             .iter()
             .find(|(k, _)| k.eq_ignore_ascii_case(name))
             .map(|(_, v)| v.as_str())
+    }
+
+    pub fn json(&self) -> Value {
+        serde_json::from_slice(&self.body).unwrap()
     }
 }
 
@@ -77,7 +82,11 @@ impl MockServer {
 
     async fn respond(&self, request: Request<Incoming>) -> Response<Full<Bytes>> {
         let (parts, body) = request.into_parts();
-        let _ = body.collect().await;
+        let body = body
+            .collect()
+            .await
+            .map(|b| b.to_bytes().to_vec())
+            .unwrap_or_default();
         let recorded = Recorded {
             method: parts.method.to_string(),
             uri: parts
@@ -95,6 +104,7 @@ impl MockServer {
                     )
                 })
                 .collect(),
+            body,
         };
         let mut reply = (self.handler)(&recorded);
         self.requests.lock().unwrap().push(recorded);

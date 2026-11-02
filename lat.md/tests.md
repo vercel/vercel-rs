@@ -462,6 +462,18 @@ A token naming a newly published key triggers one refetch and verifies; a key th
 
 `identity` returns the digest the reference implementation computes, including sorted audiences and escaped non-ASCII claims, and still rejects expired or tampered tokens.
 
+### Exchanges for an audience and caches until expiry
+
+The exchange posts the deployment's token, audience and `jti` to `/~token`, reuses the result for the same inputs until its `expiry`, exchanges again for other inputs or with `skip_cache`, and never caches results without `expiry`.
+
+### Exchange failures keep their status
+
+A `503` is retried; a `400` is not and keeps its status; `jti` without an audience fails before any request.
+
+### Credentials come from values, OIDC, then VERCEL_TOKEN
+
+Explicit values are used as given; an OIDC token (from the environment or the request) takes its ids from the environment, else its claims; otherwise `VERCEL_TOKEN` needs both ids, and `Debug` never shows the token.
+
 ### Cached tokens are private from creation
 
 A minted token is written to a new `0600` file in a `0700` directory and renamed over the cache entry, so another local user never gets a window to open it and no temporary files remain.

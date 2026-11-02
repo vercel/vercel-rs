@@ -15,6 +15,9 @@ use crate::config::Env;
 use crate::file::TokenFile;
 use crate::{Claims, Error, Result};
 
+/// Vercel's OIDC service: token exchange and signing keys.
+pub(crate) const DEFAULT_OIDC_URL: &str = "https://oidc.vercel.com";
+
 /// Environment tokens with less than this left yield to a local refresh when
 /// it has one.
 pub(crate) const REFRESH_BUFFER: Duration = Duration::from_secs(15 * 60);
@@ -32,10 +35,6 @@ pub(crate) struct Http {
 }
 
 impl Http {
-    #[cfg_attr(
-        not(any(feature = "local-refresh", feature = "verify")),
-        allow(dead_code)
-    )]
     pub(crate) fn client(&self) -> Result<reqwest::Client> {
         if let Some(client) = &self.configured {
             return Ok(client.clone());
@@ -70,14 +69,13 @@ pub struct OidcClient {
 
 pub(crate) struct Inner {
     pub(crate) env: Env,
-    #[cfg_attr(
-        not(any(feature = "local-refresh", feature = "verify")),
-        allow(dead_code)
-    )]
     pub(crate) http: Http,
     file: TokenFile,
     expiration_buffer: Duration,
     target: Target,
+    oidc_url: reqwest::Url,
+    retry: vercel_core::RetryPolicy,
+    exchanged: crate::exchange::ExchangeCache,
     #[cfg(feature = "local-refresh")]
     refresh: crate::refresh::LocalRefresh,
     #[cfg(feature = "verify")]
@@ -126,6 +124,7 @@ impl OidcClient {
             header: None,
             expiration_buffer: None,
             target: self.inner.target.clone(),
+            exchange: crate::exchange::Exchange::default(),
         }
     }
 }
@@ -146,6 +145,7 @@ pub struct TokenRequest {
     header: Option<Option<Token>>,
     expiration_buffer: Option<Duration>,
     target: Target,
+    exchange: crate::exchange::Exchange,
 }
 
 impl fmt::Debug for TokenRequest {
@@ -193,6 +193,26 @@ impl TokenRequest {
         self
     }
 
+    /// Exchanges the token for one with this audience at Vercel's OIDC
+    /// service; exchanged tokens are cached until they expire.
+    pub fn audience(mut self, audience: impl Into<String>) -> Self {
+        self.exchange.audience = Some(audience.into());
+        self
+    }
+
+    /// The `jti` to set on the exchanged token (with [`audience`](Self::audience)).
+    pub fn jti(mut self, jti: impl Into<String>) -> Self {
+        self.exchange.jti = Some(jti.into());
+        self
+    }
+
+    /// Exchanges again instead of using a cached exchanged token (with
+    /// [`audience`](Self::audience)).
+    pub fn skip_cache(mut self) -> Self {
+        self.exchange.skip_cache = true;
+        self
+    }
+
     /// Looks up the token. Fails with [`Error::Missing`] when no source has
     /// one. The future owns everything it uses, so it is `Send + 'static`.
     pub fn send(self) -> impl Future<Output = Result<Token>> + Send + 'static {
@@ -201,6 +221,7 @@ impl TokenRequest {
             header,
             expiration_buffer,
             target,
+            exchange,
         } = self;
         async move {
             // Read when the future first runs, inside the caller's scope.
@@ -208,8 +229,27 @@ impl TokenRequest {
                 Some(header) => header,
                 None => RequestContext::current().and_then(|ctx| header_token(ctx.headers())),
             };
-            let buffer = expiration_buffer.unwrap_or(client.inner.expiration_buffer);
-            client.inner.resolve(header, buffer, &target).await
+            let inner = &client.inner;
+            let buffer = expiration_buffer.unwrap_or(inner.expiration_buffer);
+            let Some(audience) = &exchange.audience else {
+                if exchange.jti.is_some() || exchange.skip_cache {
+                    return Err(Error::Core(vercel_core::Error::config(
+                        "`jti` and `skip_cache` need an `audience` to exchange for",
+                    )));
+                }
+                return inner.resolve(header, buffer, &target, true).await;
+            };
+            let token = inner.resolve(header, buffer, &target, true).await?;
+            crate::exchange::exchange(
+                &inner.http.client()?,
+                &inner.oidc_url,
+                &inner.retry,
+                &inner.exchanged,
+                &token,
+                audience,
+                &exchange,
+            )
+            .await
         }
     }
 }
@@ -223,7 +263,7 @@ impl IntoFuture for TokenRequest {
     }
 }
 
-fn header_token(headers: &HeaderMap) -> Option<Token> {
+pub(crate) fn header_token(headers: &HeaderMap) -> Option<Token> {
     headers
         .get(OidcClient::HEADER)
         .and_then(|value| value.to_str().ok())
@@ -233,14 +273,15 @@ fn header_token(headers: &HeaderMap) -> Option<Token> {
 
 impl Inner {
     // @lat: [[oidc#Token Chain]]
-    async fn resolve(
+    pub(crate) async fn resolve(
         &self,
         header: Option<Token>,
         buffer: Duration,
         target: &Target,
+        refresh: bool,
     ) -> Result<Token> {
         #[cfg(not(feature = "local-refresh"))]
-        let _ = target;
+        let _ = (target, refresh);
         let now = SystemTime::now();
         let need = now.checked_add(buffer).unwrap_or(now);
         let fresh = now.checked_add(REFRESH_BUFFER.max(buffer)).unwrap_or(need);
@@ -269,14 +310,17 @@ impl Inner {
             }
         }
         #[cfg(feature = "local-refresh")]
-        let refreshed = match self
-            .refresh
-            .token(&self.http, &self.env, target, need, fresh)
-            .await
-        {
-            Ok(Some(token)) => return Ok(token),
-            Ok(None) => None,
-            Err(err) => Some(err),
+        let refreshed = match refresh {
+            false => None,
+            true => match self
+                .refresh
+                .token(&self.http, &self.env, target, need, fresh)
+                .await
+            {
+                Ok(Some(token)) => return Ok(token),
+                Ok(None) => None,
+                Err(err) => Some(err),
+            },
         };
         // An environment token close to expiry beats none, or a failed
         // refresh, while it still lasts.
@@ -303,8 +347,8 @@ pub struct OidcClientBuilder {
     expiration_buffer: Duration,
     no_local_refresh: bool,
     http: Option<reqwest::Client>,
-    #[cfg(feature = "verify")]
     oidc_url: Option<String>,
+    retry: Option<vercel_core::RetryPolicy>,
     #[cfg(feature = "local-refresh")]
     local: LocalOptions,
 }
@@ -313,7 +357,6 @@ pub struct OidcClientBuilder {
 #[derive(Default)]
 struct LocalOptions {
     api_url: Option<String>,
-    retry: Option<vercel_core::RetryPolicy>,
     project: Option<String>,
     team: Option<String>,
     project_dir: Option<PathBuf>,
@@ -369,28 +412,25 @@ impl OidcClientBuilder {
         self
     }
 
-    /// Connection pool for the client's own requests (minting, Vercel's
-    /// signing keys); by default one is built when first needed.
+    /// Connection pool for the client's own requests (minting, exchanges,
+    /// Vercel's signing keys); by default one is built when first needed.
     pub fn http_client(mut self, client: reqwest::Client) -> Self {
         self.http = Some(client);
         self
     }
 
-    /// Vercel's OIDC service, where signing keys are published (default
-    /// `https://oidc.vercel.com`). The issuers tokens must carry stay
-    /// Vercel's own.
-    #[cfg(feature = "verify")]
-    #[cfg_attr(docsrs, doc(cfg(feature = "verify")))]
+    /// Vercel's OIDC service, which exchanges tokens and publishes signing
+    /// keys (default `https://oidc.vercel.com`). The issuers verified tokens
+    /// must carry stay Vercel's own.
     pub fn oidc_url(mut self, url: impl Into<String>) -> Self {
         self.oidc_url = Some(url.into());
         self
     }
 
-    /// Retries for minting (default: vercel-core's default policy).
-    #[cfg(feature = "local-refresh")]
-    #[cfg_attr(docsrs, doc(cfg(feature = "local-refresh")))]
+    /// Retries for minting and exchanges (default: vercel-core's default
+    /// policy): transport errors, 429 and 5xx.
     pub fn retry(mut self, retry: vercel_core::RetryPolicy) -> Self {
-        self.local.retry = Some(retry);
+        self.retry = Some(retry);
         self
     }
 
@@ -460,7 +500,7 @@ impl OidcClientBuilder {
             })?;
             let mut refresh = crate::refresh::LocalRefresh::new(api_url);
             refresh.enabled = !self.no_local_refresh;
-            refresh.retry = local.retry.unwrap_or_default();
+            refresh.retry = self.retry.clone().unwrap_or_default();
             refresh.project_dir = local.project_dir;
             refresh.data_dir = local.data_dir;
             refresh.cli_config_dir = local.cli_config_dir;
@@ -472,17 +512,10 @@ impl OidcClientBuilder {
         };
         #[cfg(not(feature = "local-refresh"))]
         let (target, _) = (Target::default(), self.no_local_refresh);
-        #[cfg(feature = "verify")]
-        let jwks = {
-            let oidc_url = self
-                .oidc_url
-                .as_deref()
-                .unwrap_or(crate::verify::DEFAULT_OIDC_URL);
-            let oidc_url = reqwest::Url::parse(oidc_url).map_err(|_| {
-                vercel_core::Error::config(format!("invalid Vercel OIDC URL: {oidc_url}"))
-            })?;
-            crate::jwks::Jwks::new(&oidc_url)
-        };
+        let oidc_url = self.oidc_url.as_deref().unwrap_or(DEFAULT_OIDC_URL);
+        let oidc_url = reqwest::Url::parse(oidc_url).map_err(|_| {
+            vercel_core::Error::config(format!("invalid Vercel OIDC URL: {oidc_url}"))
+        })?;
         Ok(OidcClient {
             inner: Arc::new(Inner {
                 env,
@@ -491,10 +524,13 @@ impl OidcClientBuilder {
                     built: arc_swap::ArcSwapOption::empty(),
                 },
                 #[cfg(feature = "verify")]
-                jwks,
+                jwks: crate::jwks::Jwks::new(&oidc_url),
                 file: TokenFile::new(token_file),
                 expiration_buffer: self.expiration_buffer,
                 target,
+                oidc_url,
+                retry: self.retry.unwrap_or_default(),
+                exchanged: crate::exchange::ExchangeCache::default(),
                 #[cfg(feature = "local-refresh")]
                 refresh,
             }),
@@ -535,7 +571,7 @@ mod tests {
             .unwrap()
     }
 
-    async fn resolve(request: TokenRequest) -> String {
+    pub(crate) async fn resolve(request: TokenRequest) -> String {
         request.await.unwrap().expose().to_owned()
     }
 

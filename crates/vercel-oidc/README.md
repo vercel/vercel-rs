@@ -24,7 +24,8 @@ let claims = vercel_oidc::Claims::decode(&token)?;
 # drop(claims); Ok(()) }
 ```
 
-With feature `verify`, services that receive Vercel OIDC tokens verify them
+`oidc.token().audience(..)` exchanges the token for another audience, and
+`oidc.credentials()` adds project and team ids. With feature `verify`, services that receive Vercel OIDC tokens verify them
 against Vercel's published keys (`oidc.verify(token)`) and derive stable
 identities (`oidc.identity(token)`).
 
