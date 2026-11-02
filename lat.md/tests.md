@@ -390,6 +390,14 @@ Empty values are unset; credential variables are reachable only as `Token`s, `_F
 
 `Env::from_env` copies only `VERCEL_*` and the data-directory variables, whatever else the process environment holds.
 
+## vercel-headers
+
+The request scope, tested on the current-thread runtime.
+
+### Request scopes nest and do not leak
+
+The innermost scope wins, the context is gone after its future completes, and spawned tasks do not inherit it.
+
 ## Release notices
 
 Guards that keep what users see on crates.io and docs.rs consistent with the release channel.

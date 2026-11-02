@@ -17,6 +17,7 @@ portable static binaries.
 | [`vercel`](crates/vercel) | One dependency with each service behind a cargo feature |
 | [`vercel-blob`](crates/vercel-blob) | [Vercel Blob](https://vercel.com/docs/vercel-blob) object storage |
 | [`vercel-env`](crates/vercel-env) | Deployment configuration (`VERCEL_*` env) as a value |
+| [`vercel-headers`](crates/vercel-headers) | The current request's Vercel headers, scoped to a future |
 | [`vercel-core`](crates/vercel-core) | Shared HTTP, TLS, retry, credential and error plumbing |
 
 Start with [`vercel-blob`](crates/vercel-blob/README.md) and its

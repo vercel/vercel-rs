@@ -21,6 +21,7 @@ categories = ["api-bindings", "web-programming"]
 vercel-core = { path = "crates/vercel-core", version = "=0.1.0-alpha.1", default-features = false }
 vercel-blob = { path = "crates/vercel-blob", version = "=0.1.0-alpha.1", default-features = false }
 vercel-env = { path = "crates/vercel-env", version = "=0.1.0-alpha.1", default-features = false }
+vercel-headers = { path = "crates/vercel-headers", version = "=0.1.0-alpha.1", default-features = false }
 
 # --- third party (pure Rust, musl-friendly) ---------------------------------
 # Retry loop + exponential backoff with jitter (deps: fastrand, tokio timer).
