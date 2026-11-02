@@ -24,6 +24,10 @@ let claims = vercel_oidc::Claims::decode(&token)?;
 # drop(claims); Ok(()) }
 ```
 
+With feature `verify`, services that receive Vercel OIDC tokens verify them
+against Vercel's published keys (`oidc.verify(token)`) and derive stable
+identities (`oidc.identity(token)`).
+
 See the [examples](https://github.com/vercel/vercel-rs/tree/main/crates/vercel-oidc/examples)
 for request handlers, configuration and errors.
 

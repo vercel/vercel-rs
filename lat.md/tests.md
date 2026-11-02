@@ -442,6 +442,26 @@ An expired OAuth login fails without a request, a `--token` login without `expir
 
 With `VERCEL` set, local refresh is skipped: no project walk, no CLI login and no request.
 
+### Verifies signature, issuer, time and claims
+
+A token signed by a published key verifies with the deployment's project and environment, narrows by owner, audience and accepted values, needs `Issuer::Passport` for Passport tokens, and all of it costs one key fetch.
+
+### Rejects forged, stale and confused tokens
+
+Expired, not-yet-valid, future-issued, lookalike-issuer, `exp`-less and tampered tokens are rejected; a missing `kid`, a `crit` header, a non-RS256 `alg` or a non-JWT fail before any key is fetched.
+
+### Verification fails closed without expectations
+
+Without a known project or environment, verification fails before any request; `Expect::Any` for the project needs an expected owner or audience.
+
+### Key rotations are fetched, unknown keys throttled
+
+A token naming a newly published key triggers one refetch and verifies; a key that is never published costs one fetch per throttle interval; concurrent misses share one fetch.
+
+### Identities match the other SDKs
+
+`identity` returns the digest the reference implementation computes, including sorted audiences and escaped non-ASCII claims, and still rejects expired or tampered tokens.
+
 ### Cached tokens are private from creation
 
 A minted token is written to a new `0600` file in a `0700` directory and renamed over the cache entry, so another local user never gets a window to open it and no temporary files remain.

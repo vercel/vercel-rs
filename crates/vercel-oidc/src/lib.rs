@@ -53,17 +53,38 @@
 //! | `request` | request headers, `RequestContext`, `TokenProvider` | nothing |
 //! | `configure` | the token file, project overrides, turning off CLI-login refresh, a shared pool | nothing |
 //!
-//! Tokens are only decoded here, never verified: this crate finds credentials
-//! to send, it does not authenticate callers.
+//! # Verifying tokens
+//!
+//! With feature `verify`, a service that *receives* Vercel OIDC tokens checks
+//! them with `OidcClient::verify` (signature against Vercel's published
+//! keys, issuer, time and Vercel claims) and derives a stable identity with
+//! `OidcClient::identity`. Without it, tokens are only decoded
+//! ([`Claims::decode`]): fine for tokens this process sends, never for ones
+//! it accepts.
+//!
+//! ```no_run
+//! # #[cfg(feature = "verify")]
+//! # async fn run(oidc: vercel_oidc::OidcClient, headers: http::HeaderMap) -> vercel_oidc::Result<()> {
+//! let token = vercel_oidc::bearer_token(&headers)?;
+//! let claims = oidc.verify(token).owner_id("team_1").await?;
+//! let caller = oidc.identity(vercel_oidc::bearer_token(&headers)?).await?; // stable, safe to log
+//! # Ok(()) }
+//! ```
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
 mod claims;
 mod client;
 mod config;
+#[cfg(feature = "verify")]
+mod crypto;
 mod error;
 mod file;
+#[cfg(feature = "verify")]
+mod jwks;
 #[cfg(feature = "local-refresh")]
 mod refresh;
+#[cfg(feature = "verify")]
+mod verify;
 
 pub use claims::Claims;
 pub use client::{OidcClient, OidcClientBuilder, TokenRequest};
@@ -71,6 +92,9 @@ pub use error::{Error, Result};
 /// The request being handled, from `vercel-context`: scope it once per
 /// request and token lookups that are not given headers use its token.
 pub use vercel_context::RequestContext;
+#[cfg(feature = "verify")]
+#[cfg_attr(docsrs, doc(cfg(feature = "verify")))]
+pub use verify::{Expect, IdentityRequest, Issuer, VerifyRequest, bearer_token};
 
 /// The README's examples compile.
 #[cfg(doctest)]

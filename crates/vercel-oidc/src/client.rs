@@ -23,6 +23,32 @@ const MISSING: &str = "the `x-vercel-oidc-token` request header, `VERCEL_OIDC_TO
     `VERCEL_OIDC_TOKEN_FILE` are not set. On Vercel, pass the request headers; locally, run \
     `vercel link` and `vercel env pull` (or `vercel login` for automatic refresh)";
 
+/// The connection pool for requests the client makes: the configured one,
+/// or one built when first needed.
+#[derive(Default)]
+pub(crate) struct Http {
+    configured: Option<reqwest::Client>,
+    built: arc_swap::ArcSwapOption<reqwest::Client>,
+}
+
+impl Http {
+    #[cfg_attr(
+        not(any(feature = "local-refresh", feature = "verify")),
+        allow(dead_code)
+    )]
+    pub(crate) fn client(&self) -> Result<reqwest::Client> {
+        if let Some(client) = &self.configured {
+            return Ok(client.clone());
+        }
+        if let Some(client) = self.built.load_full() {
+            return Ok((*client).clone());
+        }
+        let client = vercel_core::http::build_client()?;
+        self.built.store(Some(Arc::new(client.clone())));
+        Ok(client)
+    }
+}
+
 /// Which project to mint for, beyond (or instead of) the linked one; only
 /// local refresh uses it.
 #[derive(Clone, Debug, Default)]
@@ -39,16 +65,23 @@ pub(crate) struct Target {
 /// [`TokenProvider`], so it can be handed to SDK clients directly.
 #[derive(Clone)]
 pub struct OidcClient {
-    inner: Arc<Inner>,
+    pub(crate) inner: Arc<Inner>,
 }
 
-struct Inner {
-    env: Env,
+pub(crate) struct Inner {
+    pub(crate) env: Env,
+    #[cfg_attr(
+        not(any(feature = "local-refresh", feature = "verify")),
+        allow(dead_code)
+    )]
+    pub(crate) http: Http,
     file: TokenFile,
     expiration_buffer: Duration,
     target: Target,
     #[cfg(feature = "local-refresh")]
     refresh: crate::refresh::LocalRefresh,
+    #[cfg(feature = "verify")]
+    pub(crate) jwks: crate::jwks::Jwks,
 }
 
 impl fmt::Debug for OidcClient {
@@ -236,7 +269,11 @@ impl Inner {
             }
         }
         #[cfg(feature = "local-refresh")]
-        let refreshed = match self.refresh.token(&self.env, target, need, fresh).await {
+        let refreshed = match self
+            .refresh
+            .token(&self.http, &self.env, target, need, fresh)
+            .await
+        {
             Ok(Some(token)) => return Ok(token),
             Ok(None) => None,
             Err(err) => Some(err),
@@ -265,6 +302,9 @@ pub struct OidcClientBuilder {
     token_file: Option<PathBuf>,
     expiration_buffer: Duration,
     no_local_refresh: bool,
+    http: Option<reqwest::Client>,
+    #[cfg(feature = "verify")]
+    oidc_url: Option<String>,
     #[cfg(feature = "local-refresh")]
     local: LocalOptions,
 }
@@ -273,7 +313,6 @@ pub struct OidcClientBuilder {
 #[derive(Default)]
 struct LocalOptions {
     api_url: Option<String>,
-    http: Option<reqwest::Client>,
     retry: Option<vercel_core::RetryPolicy>,
     project: Option<String>,
     team: Option<String>,
@@ -330,12 +369,20 @@ impl OidcClientBuilder {
         self
     }
 
-    /// Connection pool for minting; by default one is built when first
-    /// needed.
-    #[cfg(feature = "local-refresh")]
-    #[cfg_attr(docsrs, doc(cfg(feature = "local-refresh")))]
+    /// Connection pool for the client's own requests (minting, Vercel's
+    /// signing keys); by default one is built when first needed.
     pub fn http_client(mut self, client: reqwest::Client) -> Self {
-        self.local.http = Some(client);
+        self.http = Some(client);
+        self
+    }
+
+    /// Vercel's OIDC service, where signing keys are published (default
+    /// `https://oidc.vercel.com`). The issuers tokens must carry stay
+    /// Vercel's own.
+    #[cfg(feature = "verify")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "verify")))]
+    pub fn oidc_url(mut self, url: impl Into<String>) -> Self {
+        self.oidc_url = Some(url.into());
         self
     }
 
@@ -413,7 +460,6 @@ impl OidcClientBuilder {
             })?;
             let mut refresh = crate::refresh::LocalRefresh::new(api_url);
             refresh.enabled = !self.no_local_refresh;
-            refresh.http = local.http;
             refresh.retry = local.retry.unwrap_or_default();
             refresh.project_dir = local.project_dir;
             refresh.data_dir = local.data_dir;
@@ -426,9 +472,26 @@ impl OidcClientBuilder {
         };
         #[cfg(not(feature = "local-refresh"))]
         let (target, _) = (Target::default(), self.no_local_refresh);
+        #[cfg(feature = "verify")]
+        let jwks = {
+            let oidc_url = self
+                .oidc_url
+                .as_deref()
+                .unwrap_or(crate::verify::DEFAULT_OIDC_URL);
+            let oidc_url = reqwest::Url::parse(oidc_url).map_err(|_| {
+                vercel_core::Error::config(format!("invalid Vercel OIDC URL: {oidc_url}"))
+            })?;
+            crate::jwks::Jwks::new(&oidc_url)
+        };
         Ok(OidcClient {
             inner: Arc::new(Inner {
                 env,
+                http: Http {
+                    configured: self.http,
+                    built: arc_swap::ArcSwapOption::empty(),
+                },
+                #[cfg(feature = "verify")]
+                jwks,
                 file: TokenFile::new(token_file),
                 expiration_buffer: self.expiration_buffer,
                 target,

@@ -18,6 +18,12 @@ pub(crate) struct Env {
     pub(crate) on_vercel: bool,
     /// `VERCEL_TOKEN_STORAGE`: where the Vercel CLI keeps its login.
     pub(crate) token_storage: Option<String>,
+    /// `VERCEL_PROJECT_ID`: this deployment's project.
+    #[cfg_attr(not(feature = "verify"), allow(dead_code))]
+    pub(crate) project_id: Option<String>,
+    /// `VERCEL_TARGET_ENV`, else `VERCEL_ENV`: this deployment's environment.
+    #[cfg_attr(not(feature = "verify"), allow(dead_code))]
+    pub(crate) target_env: Option<String>,
     xdg_data_home: Option<PathBuf>,
     xdg_data_dirs: Vec<PathBuf>,
     home: Option<PathBuf>,
@@ -37,6 +43,11 @@ impl Env {
             token_file: env.path(OidcClient::TOKEN_FILE_VAR),
             on_vercel: env.on_vercel(),
             token_storage: env.get("VERCEL_TOKEN_STORAGE").map(str::to_owned),
+            project_id: env.get("VERCEL_PROJECT_ID").map(str::to_owned),
+            target_env: env
+                .get("VERCEL_TARGET_ENV")
+                .or_else(|| env.get("VERCEL_ENV"))
+                .map(str::to_owned),
             xdg_data_home: absolute("XDG_DATA_HOME"),
             xdg_data_dirs: env
                 .get_os("XDG_DATA_DIRS")

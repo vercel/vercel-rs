@@ -2080,6 +2080,7 @@ name = "vercel-oidc"
 version = "0.1.0-alpha.1"
 dependencies = [
  "arc-swap",
+ "aws-lc-rs",
  "base64",
  "bytes",
  "http",
@@ -2087,6 +2088,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "reqwest",
+ "ring",
  "secrecy",
  "serde",
  "serde_json",
