@@ -21,9 +21,9 @@ const FILE_RETRY_SECS: u64 = 30;
 /// the token file and a local refresh, as vercel-py's `is_expired` does.
 pub(crate) const REFRESH_BUFFER: Duration = Duration::from_secs(15 * 60);
 
-const MISSING: &str = "the `x-vercel-oidc-token` request header and `VERCEL_OIDC_TOKEN` are \
-    not set. On Vercel, pass the request headers; locally, run `vercel link` and \
-    `vercel env pull` (or `vercel login` for automatic refresh)";
+const MISSING: &str = "the `x-vercel-oidc-token` request header, `VERCEL_OIDC_TOKEN` and \
+    `VERCEL_OIDC_TOKEN_FILE` are not set. On Vercel, pass the request headers; locally, run \
+    `vercel link` and `vercel env pull` (or `vercel login` for automatic refresh)";
 
 /// Finds the deployment's Vercel OIDC token; see the [crate docs](crate) for
 /// the lookup order.

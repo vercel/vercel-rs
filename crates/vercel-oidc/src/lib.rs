@@ -40,6 +40,17 @@
 //! # Ok(()) }
 //! ```
 //!
+//! # Examples
+//!
+//! [Runnable programs](https://github.com/vercel/vercel-rs/tree/main/crates/vercel-oidc/examples):
+//! from a clone of the repository, run `cargo run -p vercel-oidc --example <name>`.
+//!
+//! | Example | Shows | Needs |
+//! |---|---|---|
+//! | `quickstart` | finding the token, reading its claims, missing-token errors | a linked project, or `VERCEL_OIDC_TOKEN` |
+//! | `request` | request headers, later work without them, `TokenProvider`, `observe` | nothing |
+//! | `configure` | the token file, turning off CLI-login refresh, a shared pool | nothing |
+//!
 //! Tokens are only decoded, never verified: this crate finds credentials to
 //! send, it does not authenticate callers.
 #![cfg_attr(docsrs, feature(doc_cfg))]

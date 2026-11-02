@@ -39,6 +39,11 @@ vercel-core.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "fs"] }
 
+# Examples are built by `cargo test`, so they only use existing dev-dependencies.
+[[example]]
+name = "configure"
+required-features = ["local-refresh"]
+
 [lints]
 workspace = true
 

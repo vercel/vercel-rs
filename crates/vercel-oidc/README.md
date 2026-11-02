@@ -24,4 +24,7 @@ let claims = vercel_oidc::Claims::decode(&token)?;
 # drop(claims); Ok(()) }
 ```
 
+See the [examples](https://github.com/vercel/vercel-rs/tree/main/crates/vercel-oidc/examples)
+for request handlers, configuration and errors.
+
 Minimum supported Rust version: 1.88. Licensed under the [Apache License, Version 2.0](LICENSE).

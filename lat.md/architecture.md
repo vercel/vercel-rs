@@ -87,6 +87,8 @@ Finds the deployment's Vercel OIDC token for service crates, ported from vercel-
 
 [[crates/vercel-oidc/src/token.rs#OidcTokenProvider]] walks the chain (request header, cached token, `VERCEL_OIDC_TOKEN`, `VERCEL_OIDC_TOKEN_FILE`, CLI-login refresh with feature `local-refresh`) and implements [[crates/vercel-core/src/token.rs#TokenProvider]]. [[crates/vercel-oidc/src/claims.rs#Claims#decode]] decodes unverified claims.
 
+Examples: `quickstart` needs a linked project or `VERCEL_OIDC_TOKEN`; `request` and `configure` run anywhere. The crate docs index them.
+
 ### vercel facade
 
 The `vercel` crate re-exports service crates behind cargo features (`blob` today), so users can depend on one crate and pick services.
