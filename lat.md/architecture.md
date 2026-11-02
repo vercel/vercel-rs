@@ -6,6 +6,8 @@ vercel-rs is a Cargo workspace of small, focused SDK crates for Vercel services.
 
 The first milestone ships only Vercel Blob: [[architecture#Crates#vercel-core]], [[architecture#Crates#vercel-blob]] and the [[architecture#Crates#vercel facade]].
 
+[[architecture#Crates#vercel-env]] adds deployment configuration as a value, the base for upcoming credential crates.
+
 Other Vercel services offered by other-language SDKs (headers, oidc, cache, functions, projects/deployments API, sandbox, queue, workflow, connect) are deferred. Blob authenticates with `BLOB_READ_WRITE_TOKEN` only, so headers and oidc are not blob dependencies.
 
 Sandbox is in planning: [[sandbox]] collects the wire protocol from the TypeScript and Python SDKs and a proposed crate shape. No sandbox crate exists yet.
@@ -22,6 +24,7 @@ vercel-rs/
 ├── lat.md/               # this knowledge graph (start at lat.md/lat.md)
 └── crates/
     ├── vercel-core/      # shared plumbing
+    ├── vercel-env/       # deployment configuration (Env)
     ├── vercel-blob/      # Blob SDK (async + `blocking` feature)
     │   ├── tests/        # wire-level tests against a scripted local server
     │   └── examples/     # one small runnable program per feature area
@@ -32,7 +35,7 @@ This mirrors google-cloud-rust (shared `gax` core + per-service crates) and asyn
 
 ## Crates
 
-Each crate has a single responsibility; the dependency graph is `vercel` → `vercel-blob` → `vercel-core`.
+Each crate has a single responsibility; the dependency graph is `vercel` → `vercel-blob` → `vercel-core`, and `vercel-env` → `vercel-core`.
 
 ### vercel-core
 
@@ -51,6 +54,12 @@ It owns the [[portability#TLS]] decisions so every service crate inherits the sa
 vercel-core holds no global state: there is no process-wide pool. A component with its own runtime (the blocking facade) builds its own pool so pooled connections never outlive their runtime.
 
 vercel-blob's transfer plumbing (`idle` timeouts, `progress`, `StreamBody`, capped body reads) is service-agnostic by design but stays in vercel-blob. It uses Blob's error variants and Blob-specific limits (the storage allowance), so moving it now would grow core's public API for one consumer. It moves to core, with its own error type, when a second service crate streams bodies.
+
+### vercel-env
+
+Deployment configuration as a value; behaviour follows [[env]]. It depends only on vercel-core, for [[crates/vercel-core/src/token.rs#Token]].
+
+It lives in `crates/vercel-env`, publishes as `vercel-env` and is imported as `vercel_env`. Its single type, [[crates/vercel-env/src/env.rs#Env]], is the immutable configuration snapshot SDK builders accept; [[crates/vercel-env/src/env.rs#EnvBuilder]] builds one by hand.
 
 ### vercel-blob
 

@@ -105,3 +105,4 @@ Intentional interface differences from other-language Vercel SDKs, so future wor
 | Multipart progress throttled to 150 ms | Every 64 KiB frame reports; callers filter | No timer per upload; filtering is one line |
 | `getDownloadUrl` accepts any URL | `download_url` refuses pathnames and non-Blob hosts | Mistakes fail loudly instead of producing a dead link |
 | `get(.., { headers })` raw escape hatch | Not offered | Documented as rarely needed and able to override auth; typed setters instead |
+| Configuration read from the process environment on demand | An explicit `Env` snapshot passed to client builders ([[env#Configuration As A Value]]) | Visible, testable configuration without mutating the process env (`set_var` is `unsafe`) |

@@ -378,6 +378,18 @@ Two live private sync runs change `hello` to `jello` without changing the file s
 
 Against the live service: a file and a stream, each in one request and in parts, read back byte for byte through `save_to`.
 
+## vercel-env
+
+Configuration snapshots, tested without touching the process environment.
+
+### Env normalizes values and hides secrets
+
+Empty values are unset; credential variables are reachable only as `Token`s, `_FILE` paths are not credentials, and `Debug` shows names but no values.
+
+### Process snapshots keep only SDK variables
+
+`Env::from_env` copies only `VERCEL_*` and the data-directory variables, whatever else the process environment holds.
+
 ## Release notices
 
 Guards that keep what users see on crates.io and docs.rs consistent with the release channel.

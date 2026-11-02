@@ -8,6 +8,7 @@ This directory defines the high-level concepts, business logic, and architecture
 - [[build-speed]] — dependency policy, crate splitting, profiles, CI and release
 - [[releases]] — release-plz automation, Cargo alpha/stable versions, release review and tool-native cancellation/retry
 - [[pr-policy-tests]] — small workflow checks for migration notes and explicit release acknowledgment
+- [[env]] — deployment configuration as an `Env` value: snapshotting, secrets, accessors
 - [[blob]] — Vercel Blob behaviour: auth, endpoints, headers, retries, multipart, errors
 - [[sandbox]] — planning notes for a future Sandbox crate: wire protocol, SDK divergences, proposed shape
 - [[standards]] — lints, secrets handling, input validation, docs, commit conventions

@@ -1,0 +1,22 @@
+[package]
+name = "vercel-env"
+description = "Experimental alpha: Vercel deployment configuration from the environment, as a value, for the Rust SDKs"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+keywords = ["vercel", "sdk", "config", "environment"]
+categories.workspace = true
+
+[dependencies]
+secrecy.workspace = true
+vercel-core.workspace = true
+
+[lints]
+workspace = true
+
+[package.metadata.docs.rs]
+rustdoc-args = ["--cfg", "docsrs"]
