@@ -15,19 +15,28 @@ The TypeScript reference read is `github.com/vercel/vercel` `packages/oidc` at `
 The order used to find the deployment's OIDC token, following vercel-py; claims are decoded but not verified.
 
 1. The request's `x-vercel-oidc-token` header, used as is while unexpired. Rust passes headers explicitly ([[api-design#Rust Idioms]]); `OidcToken::observe` records a header seen outside token resolution.
-2. The most recent valid token seen, kept per `OidcToken` value (no global state). The latest wins rather than the longest-lived, so a forged far-future `exp` cannot stick. Within 60 s of expiry it yields to the steps below when they have a token.
+2. The most recent valid token seen, kept per `OidcToken` value (no global state).
 3. `VERCEL_OIDC_TOKEN`, set in builds and by `vercel env pull`.
-4. `/var/run/secrets/vercel.com/token`, re-read 60 s before its token expires and at most every 30 s after a failed read; between re-reads its last token is served.
+4. The file named by `VERCEL_OIDC_TOKEN_FILE` (`OidcTokenBuilder::token_file` overrides it), re-read 60 s before its token expires and at most every 30 s after a failed read; between re-reads its last token is served.
 5. Local refresh, only next to a `.vercel/project.json` ([[oidc#Local Refresh]]).
 
-A failed refresh falls back to a remembered token that is still valid. Only missing credentials (including a rejected CLI login) become vercel-core's `MissingCredentials`; other refresh failures stay retryable.
+As in vercel-py, tokens from steps 2 and 3 with less than 15 minutes left yield to steps 4 and 5. Only missing credentials (including a rejected CLI login) become vercel-core's `MissingCredentials`; other refresh failures stay retryable.
+
+### Differences From vercel-py
+
+Deliberate differences, so they are not "fixed" back to Python's behaviour.
+
+- A valid request header is used as is; Python returns a cached token instead when it outlives the header. Claims are unverified, so under Python's rule a forged far-future `exp` would stick; the remembered token is the latest seen, not the longest-lived.
+- A token with less than 15 minutes left is still served while valid when steps 4 and 5 have nothing, and a failed refresh falls back to it; Python raises.
+- A minted token is kept in memory, never written to `os.environ` (`set_var` is `unsafe`), and the cache file is created `0600` rather than chmod-ed after the write.
+- Not ported yet: `get_credentials()` (token, project and team; Sandbox will add it), token verification (`verify_vercel_oidc_token`, JWKS) and a blocking API.
 
 ## Local Refresh
 
 Outside Vercel a token is minted from the developer's CLI login, as vercel-py does, so `vercel link` and `vercel login` are the only setup.
 
 1. Project and team come from `.vercel/project.json` (`projectId`, `orgId`), walking up from the current directory; ids that are not plain names are ignored.
-2. A cached token in `<data dir>/com.vercel.token/<projectId>.json`, the cache the other SDKs share, is used until 60 s before it expires, and after that only if minting fails.
+2. A cached token in `<data dir>/com.vercel.token/<projectId>.json`, the cache the other SDKs share, is used until 15 minutes before it expires, and after that only if minting fails (then not again for 30 s).
 3. Otherwise the CLI's `auth.json` token mints one with `POST https://api.vercel.com/v1/projects/<id>/token?source=vercel-oidc-refresh&teamId=<team>`. The result is written to a new `0600` file in a `0700` directory and renamed into place.
 
 It never runs the `vercel` binary, never refreshes or writes CLI files and does not read the OS keyring; those cases fail with an error naming `vercel login` or `vercel env pull`. The process environment is never modified.

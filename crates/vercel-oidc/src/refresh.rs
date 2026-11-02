@@ -68,10 +68,11 @@ impl LocalRefresh {
             .as_deref()
             .and_then(read_cached)
             .filter(|token| valid_at(token, now));
-        // A cached token is reused until shortly before it expires, and
-        // after a failed mint until the retry delay passes.
+        // A cached token is reused until 15 minutes before it expires (as
+        // vercel-py does), and after a failed mint until the retry delay
+        // passes.
         if let Some(cached) = &cached
-            && (valid_at(cached, now + crate::token::EXPIRY_LEEWAY)
+            && (valid_at(cached, now + crate::token::REFRESH_BUFFER)
                 || now_secs < self.next_mint.load(Ordering::Relaxed))
         {
             return Ok(Some(cached.clone()));

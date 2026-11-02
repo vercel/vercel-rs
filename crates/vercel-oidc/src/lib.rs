@@ -19,12 +19,15 @@
 //!
 //! 1. the `x-vercel-oidc-token` header of the current request, which Vercel
 //!    adds to every function request ([`OidcToken::token_for`]);
-//! 2. the most recent valid token seen, unless it expires within 60 s and a
-//!    later source has a fresher one;
+//! 2. the most recent valid token seen;
 //! 3. the `VERCEL_OIDC_TOKEN` environment variable (`vercel env pull` writes it);
-//! 4. the mounted token file `/var/run/secrets/vercel.com/token`;
+//! 4. the file named by `VERCEL_OIDC_TOKEN_FILE`, re-read as it rotates;
 //! 5. with feature `local-refresh` (default), next to a `.vercel/project.json`
 //!    from `vercel link`: a token minted with the Vercel CLI login.
+//!
+//! As in vercel-py, tokens 2 and 3 yield to 4 and 5 within 15 minutes of
+//! expiry; unlike vercel-py, they are still used while valid when 4 and 5
+//! have nothing.
 //!
 //! ```no_run
 //! # async fn run(headers: http::HeaderMap) -> vercel_oidc::Result<()> {

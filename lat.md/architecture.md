@@ -85,7 +85,7 @@ Still planned: see [[blob#Implementation Status]].
 
 Finds the deployment's Vercel OIDC token for service crates, ported from vercel-py's `vercel-oidc`; behaviour is in [[oidc]].
 
-[[crates/vercel-oidc/src/token.rs#OidcToken]] walks the chain (request header, cached token, `VERCEL_OIDC_TOKEN`, mounted file, CLI-login refresh with feature `local-refresh`) and implements [[crates/vercel-core/src/token.rs#TokenProvider]]. [[crates/vercel-oidc/src/claims.rs#claims]] decodes unverified claims.
+[[crates/vercel-oidc/src/token.rs#OidcToken]] walks the chain (request header, cached token, `VERCEL_OIDC_TOKEN`, `VERCEL_OIDC_TOKEN_FILE`, CLI-login refresh with feature `local-refresh`) and implements [[crates/vercel-core/src/token.rs#TokenProvider]]. [[crates/vercel-oidc/src/claims.rs#claims]] decodes unverified claims.
 
 ### vercel facade
 

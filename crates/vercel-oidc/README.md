@@ -14,7 +14,7 @@ ported from vercel-py's `vercel-oidc`.
 Service crates such as [`vercel-flags-core`](https://crates.io/crates/vercel-flags-core)
 use it to find the deployment's OIDC token, in this order: the request's
 `x-vercel-oidc-token` header, the most recent valid token seen, `VERCEL_OIDC_TOKEN`,
-the mounted token file, and (feature `local-refresh`) a token minted from the
+the file named by `VERCEL_OIDC_TOKEN_FILE`, and (feature `local-refresh`) a token minted from the
 Vercel CLI login next to a `vercel link`ed project.
 
 ```rust,no_run

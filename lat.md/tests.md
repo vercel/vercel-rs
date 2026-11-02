@@ -386,6 +386,10 @@ OIDC token lookup and local refresh ([[oidc]]).
 
 A minted token is written to a new `0600` file in a `0700` directory and renamed over the cache entry, so another local user never gets a window to open it and no temporary files remain.
 
+### Tokens near expiry yield to fresher sources
+
+A remembered token with more than 15 minutes left is used without reading the token file; with less, the file's token is preferred, and with no fresher source the old token is still served while valid.
+
 ## Release notices
 
 Guards that keep what users see on crates.io and docs.rs consistent with the release channel.

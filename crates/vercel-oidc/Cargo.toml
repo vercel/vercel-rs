@@ -1,6 +1,6 @@
 [package]
 name = "vercel-oidc"
-description = "Experimental alpha Vercel OIDC token lookup for the Vercel Rust SDKs: request header, environment, mounted token, CLI login"
+description = "Experimental alpha Vercel OIDC token lookup for the Vercel Rust SDKs: request header, environment, token file, CLI login"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

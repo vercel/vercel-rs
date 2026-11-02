@@ -13,15 +13,15 @@ use vercel_core::{Token, TokenProvider};
 
 use crate::{Claims, Error, HEADER, Result, claims};
 
-/// The token file some Vercel runtimes mount, read by vercel-py.
-const MOUNTED_TOKEN: &str = "/var/run/secrets/vercel.com/token";
-/// Re-read the mounted file this long before its token expires.
-const MOUNTED_REFRESH_BUFFER_SECS: u64 = 60;
+/// Names a file holding the token, which some runtimes rotate in place.
+pub(crate) const TOKEN_FILE_VAR: &str = "VERCEL_OIDC_TOKEN_FILE";
+/// Re-read the token file this long before its token expires.
+const FILE_REFRESH_BUFFER_SECS: u64 = 60;
 /// After a failed read, wait this long before trying the file again.
-const MOUNTED_RETRY_SECS: u64 = 30;
-/// A remembered token this close to expiry is replaced from the sources
-/// below it when they have one.
-pub(crate) const EXPIRY_LEEWAY: Duration = Duration::from_secs(MOUNTED_REFRESH_BUFFER_SECS);
+const FILE_RETRY_SECS: u64 = 30;
+/// A remembered, environment or cached token this close to expiry yields to
+/// the token file and a local refresh, as vercel-py's `is_expired` does.
+pub(crate) const REFRESH_BUFFER: Duration = Duration::from_secs(15 * 60);
 
 const MISSING: &str = "the `x-vercel-oidc-token` request header and `VERCEL_OIDC_TOKEN` are \
     not set. On Vercel, pass the request headers; locally, run `vercel link` and \
@@ -41,7 +41,7 @@ pub struct OidcToken {
 struct Inner {
     /// The most recent valid token seen (header, file or refresh).
     cached: ArcSwapOption<Cached>,
-    mounted: MountedFile,
+    file: TokenFile,
     #[cfg(not(feature = "local-refresh"))]
     _no_local_refresh: bool,
     #[cfg(feature = "local-refresh")]
@@ -118,6 +118,7 @@ impl Inner {
     // @lat: [[oidc#Token Chain]]
     async fn resolve(&self, header: Option<Token>) -> Result<Token> {
         let now = SystemTime::now();
+        let fresh = now + REFRESH_BUFFER;
         // 1. The request's own header, unless it has expired; a token that is
         //    not a JWT is passed through, as vercel-py does.
         if let Some(token) = header
@@ -125,20 +126,27 @@ impl Inner {
         {
             return Ok(token);
         }
-        // 2. The most recent token seen, while it is not about to expire.
-        if let Some(cached) = self.cached_at(now + EXPIRY_LEEWAY) {
-            return Ok(cached);
+        // 2. The most recent token seen, and 3. VERCEL_OIDC_TOKEN: used while
+        //    they have more than the refresh buffer left; otherwise kept as a
+        //    fallback for when the sources below have nothing.
+        let mut fallback = self.cached_at(now);
+        if let Some(cached) = &fallback
+            && self.cached_at(fresh).is_some()
+        {
+            return Ok(cached.clone());
         }
-        // 3. VERCEL_OIDC_TOKEN, while unexpired.
         if let Some(token) = vercel_core::env::token(crate::ENV_VAR)? {
             match claims(&token) {
                 Err(_) => return Ok(token),
-                Ok(claims) if !claims.is_expired_at(now) => return Ok(token),
+                Ok(claims) if !claims.is_expired_at(fresh) => return Ok(token),
+                Ok(claims) if !claims.is_expired_at(now) && fallback.is_none() => {
+                    fallback = Some(token);
+                }
                 Ok(_) => {}
             }
         }
-        // 4. The mounted token file.
-        if let Some((token, claims)) = self.mounted.read(now).await {
+        // 4. The file named by VERCEL_OIDC_TOKEN_FILE.
+        if let Some((token, claims)) = self.file.read(now).await {
             self.remember(&token, &claims);
             return Ok(token);
         }
@@ -154,9 +162,12 @@ impl Inner {
             Ok(None) => None,
             Err(err) => Some(err),
         };
-        // A remembered token close to expiry beats none, or a failed refresh.
-        if let Some(cached) = self.cached_at(SystemTime::now()) {
-            return Ok(cached);
+        // A token close to expiry beats none, or a failed refresh (vercel-py
+        // raises instead).
+        let still_valid =
+            |token: &Token| claims(token).is_ok_and(|c| !c.is_expired_at(SystemTime::now()));
+        if let Some(token) = fallback.filter(still_valid) {
+            return Ok(token);
         }
         #[cfg(feature = "local-refresh")]
         if let Some(err) = refreshed {
@@ -201,17 +212,17 @@ impl Inner {
 #[derive(Debug, Default)]
 #[must_use]
 pub struct OidcTokenBuilder {
-    mounted: Option<PathBuf>,
+    token_file: Option<PathBuf>,
     no_local_refresh: bool,
     #[cfg(feature = "local-refresh")]
     http_client: Option<reqwest::Client>,
 }
 
 impl OidcTokenBuilder {
-    /// Reads the mounted token from `path` instead of
-    /// `/var/run/secrets/vercel.com/token`.
-    pub fn mounted_token_path(mut self, path: impl Into<PathBuf>) -> Self {
-        self.mounted = Some(path.into());
+    /// Reads the token file at `path` instead of the one named by
+    /// `VERCEL_OIDC_TOKEN_FILE`.
+    pub fn token_file(mut self, path: impl Into<PathBuf>) -> Self {
+        self.token_file = Some(path.into());
         self
     }
 
@@ -236,7 +247,7 @@ impl OidcTokenBuilder {
         OidcToken {
             inner: Arc::new(Inner {
                 cached: ArcSwapOption::empty(),
-                mounted: MountedFile::new(self.mounted.unwrap_or_else(|| MOUNTED_TOKEN.into())),
+                file: TokenFile::new(self.token_file),
                 #[cfg(not(feature = "local-refresh"))]
                 _no_local_refresh: self.no_local_refresh,
                 #[cfg(feature = "local-refresh")]
@@ -249,9 +260,11 @@ impl OidcTokenBuilder {
     }
 }
 
-/// The mounted token file, re-read only when its token nears expiry.
-struct MountedFile {
-    path: PathBuf,
+/// The token file, re-read only when its token nears expiry.
+struct TokenFile {
+    /// Fixed by the builder; otherwise `VERCEL_OIDC_TOKEN_FILE`, read each
+    /// time the file is due.
+    path: Option<PathBuf>,
     /// Seconds since the epoch before which the file is not read again.
     next_read: AtomicU64,
     /// The token last read, served until the file is due again, so a token
@@ -259,8 +272,8 @@ struct MountedFile {
     last: ArcSwapOption<(Token, Claims)>,
 }
 
-impl MountedFile {
-    fn new(path: PathBuf) -> Self {
+impl TokenFile {
+    fn new(path: Option<PathBuf>) -> Self {
         Self {
             path,
             next_read: AtomicU64::new(0),
@@ -277,7 +290,11 @@ impl MountedFile {
                 .filter(|last| !last.1.is_expired_at(now))
                 .map(|last| (*last).clone());
         }
-        let found = read_token_file(&self.path)
+        let path = self
+            .path
+            .clone()
+            .or_else(|| std::env::var_os(TOKEN_FILE_VAR).map(PathBuf::from))?;
+        let found = read_token_file(&path)
             .and_then(|token| claims(&token).ok().map(|claims| (token, claims)))
             .filter(|(_, claims)| !claims.is_expired_at(now));
         let next = match &found {
@@ -285,9 +302,9 @@ impl MountedFile {
                 .expires_at()
                 .and_then(|exp| exp.duration_since(UNIX_EPOCH).ok())
                 .map_or(now_secs, |exp| {
-                    exp.as_secs().saturating_sub(MOUNTED_REFRESH_BUFFER_SECS)
+                    exp.as_secs().saturating_sub(FILE_REFRESH_BUFFER_SECS)
                 }),
-            None => now_secs + MOUNTED_RETRY_SECS,
+            None => now_secs + FILE_RETRY_SECS,
         };
         self.next_read.store(next, Ordering::Relaxed);
         match found {
@@ -321,9 +338,9 @@ mod tests {
 
     const NO_FILE: &str = "/nonexistent/token";
 
-    fn chain(mounted: impl Into<PathBuf>) -> OidcToken {
+    fn chain(token_file: impl Into<PathBuf>) -> OidcToken {
         OidcToken::builder()
-            .mounted_token_path(mounted)
+            .token_file(token_file)
             .without_local_refresh()
             .build()
     }
@@ -380,7 +397,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn mounted_tokens_outlast_expiring_ones() {
+    async fn file_tokens_outlast_expiring_ones() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("token");
         let expiring = expiring_in(20);
@@ -388,14 +405,37 @@ mod tests {
         let oidc = chain(&path);
         assert!(oidc.observe(&expiring));
         assert_eq!(resolve(&oidc).await, expiring.expose());
-        // Near its expiry, the mounted token replaces it…
-        let mounted = jwt(r#"{"exp":4102444800}"#);
-        std::fs::write(&path, format!("{}\n", mounted.expose())).unwrap();
+        // Near its expiry, the file's token replaces it…
+        let from_file = jwt(r#"{"exp":4102444800}"#);
+        std::fs::write(&path, format!("{}\n", from_file.expose())).unwrap();
         let oidc = chain(&path);
         assert!(oidc.observe(&expiring));
-        assert_eq!(resolve(&oidc).await, mounted.expose());
+        assert_eq!(resolve(&oidc).await, from_file.expose());
         // …and stays served between re-reads, even after a later header.
         assert!(oidc.observe(&expiring_in(20)));
-        assert_eq!(resolve(&oidc).await, mounted.expose());
+        assert_eq!(resolve(&oidc).await, from_file.expose());
+    }
+
+    // @lat: [[tests#vercel-oidc#Tokens near expiry yield to fresher sources]]
+    #[tokio::test]
+    async fn tokens_near_expiry_yield_to_fresher_sources() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("token");
+        let from_file = jwt(r#"{"exp":4102444800}"#);
+        std::fs::write(&path, from_file.expose()).unwrap();
+        // More than 15 minutes left: used without reading the file.
+        let oidc = chain(&path);
+        let lasting = expiring_in(20 * 60);
+        assert!(oidc.observe(&lasting));
+        assert_eq!(resolve(&oidc).await, lasting.expose());
+        // Less: the file's token is preferred…
+        let oidc = chain(&path);
+        assert!(oidc.observe(&expiring_in(10 * 60)));
+        assert_eq!(resolve(&oidc).await, from_file.expose());
+        // …but with no fresher source the old token is still served.
+        let oidc = chain(NO_FILE);
+        let expiring = expiring_in(10 * 60);
+        assert!(oidc.observe(&expiring));
+        assert_eq!(resolve(&oidc).await, expiring.expose());
     }
 }
