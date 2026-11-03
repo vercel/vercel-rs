@@ -12,17 +12,22 @@ use vercel_oidc::{Claims, OidcClient};
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    // The header and environment variables the chain reads.
+    // The header and environment variables the chain reads, in order.
     println!(
         "reads {}, {} and {}",
         OidcClient::HEADER,
-        OidcClient::ENV_VAR,
-        OidcClient::TOKEN_FILE_VAR
+        OidcClient::TOKEN_FILE_VAR,
+        OidcClient::ENV_VAR
     );
 
-    // Deployed code: never mint from a CLI login. (Building without the
-    // `local-refresh` feature removes that code entirely.)
-    let deployed = OidcClient::builder().without_local_refresh().build()?;
+    // One snapshot of the environment, taken at start-up and shared by every
+    // SDK client. Deployed code: never mint from a CLI login. (Building
+    // without the `local-refresh` feature removes that code entirely.)
+    let env = vercel_core::env::Env::from_process();
+    let deployed = OidcClient::builder()
+        .env(env.clone())
+        .without_local_refresh()
+        .build()?;
 
     // A token file elsewhere than `$VERCEL_OIDC_TOKEN_FILE`, and tokens that
     // must stay valid for at least five minutes.

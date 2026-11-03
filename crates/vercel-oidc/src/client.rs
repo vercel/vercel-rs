@@ -1,6 +1,5 @@
 //! [`OidcClient`], its builder, and the [`TokenRequest`] builder.
 
-use std::collections::HashMap;
 use std::fmt;
 use std::future::IntoFuture;
 use std::path::PathBuf;
@@ -8,6 +7,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use http::HeaderMap;
+use vercel_context::RequestContext;
 use vercel_core::token::BoxFuture;
 use vercel_core::{Token, TokenProvider};
 
@@ -15,8 +15,8 @@ use crate::config::Env;
 use crate::file::TokenFile;
 use crate::{Claims, Error, Result};
 
-/// Environment and file tokens with less than this left yield to fresher
-/// sources (the token file, a local refresh) when they have one.
+/// Environment tokens with less than this left yield to a local refresh when
+/// it has one.
 pub(crate) const REFRESH_BUFFER: Duration = Duration::from_secs(15 * 60);
 
 const MISSING: &str = "the `x-vercel-oidc-token` request header, `VERCEL_OIDC_TOKEN` and \
@@ -30,10 +30,6 @@ const MISSING: &str = "the `x-vercel-oidc-token` request header, `VERCEL_OIDC_TO
 pub(crate) struct Target {
     pub(crate) project: Option<String>,
     pub(crate) team: Option<String>,
-}
-
-tokio::task_local! {
-    static REQUEST_TOKEN: Option<Token>;
 }
 
 /// Finds the Vercel OIDC token of this deployment (or, in development, of the
@@ -177,7 +173,7 @@ impl TokenRequest {
             // Read when the future first runs, inside the caller's scope.
             let header = match header {
                 Some(header) => header,
-                None => REQUEST_TOKEN.try_with(Clone::clone).ok().flatten(),
+                None => RequestContext::current().and_then(|ctx| header_token(ctx.headers())),
             };
             let buffer = expiration_buffer.unwrap_or(client.inner.expiration_buffer);
             client.inner.resolve(header, buffer, &target).await
@@ -191,53 +187,6 @@ impl IntoFuture for TokenRequest {
 
     fn into_future(self) -> Self::IntoFuture {
         Box::pin(self.send())
-    }
-}
-
-/// The OIDC token of the request being handled, for code that looks up
-/// tokens without seeing the request's headers (an SDK client holding the
-/// [`OidcClient`] as a [`TokenProvider`]).
-///
-/// The token is visible only inside [`scope`](Self::scope), so one request's
-/// token is never used for another.
-///
-/// ```no_run
-/// # async fn run(oidc: vercel_oidc::OidcClient, headers: http::HeaderMap) {
-/// use vercel_oidc::RequestContext;
-///
-/// let response = RequestContext::from_headers(&headers)
-///     .scope(async {
-///         // Every token lookup in here uses this request's token.
-///         oidc.token().await
-///     })
-///     .await;
-/// # }
-/// ```
-#[derive(Clone, Default)]
-pub struct RequestContext {
-    token: Option<Token>,
-}
-
-impl fmt::Debug for RequestContext {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("RequestContext")
-            .field("token", &self.token.as_ref().map(|_| "***"))
-            .finish()
-    }
-}
-
-impl RequestContext {
-    /// The context of a request with these headers.
-    pub fn from_headers(headers: &HeaderMap) -> Self {
-        Self {
-            token: header_token(headers),
-        }
-    }
-
-    /// Runs `future` with this request's token visible to token lookups
-    /// that are not given headers.
-    pub fn scope<F: Future>(self, future: F) -> impl Future<Output = F::Output> {
-        REQUEST_TOKEN.scope(self.token, future)
     }
 }
 
@@ -269,6 +218,13 @@ impl Inner {
         {
             return Ok(token);
         }
+        // The file is the source that rotates, so it beats the environment
+        // token, which never changes for the life of the process.
+        if let Some((token, claims)) = self.file.read(now).await
+            && !claims.is_expired_at(need)
+        {
+            return Ok(token);
+        }
         let mut fallback = None;
         if let Some(token) = &self.env.oidc_token {
             match valid_at(token, fresh) {
@@ -278,11 +234,6 @@ impl Inner {
                 }
                 Ok(false) => {}
             }
-        }
-        if let Some((token, claims)) = self.file.read(now).await
-            && !claims.is_expired_at(need)
-        {
-            return Ok(token);
         }
         #[cfg(feature = "local-refresh")]
         let refreshed = match self.refresh.token(&self.env, target, need, fresh).await {
@@ -310,7 +261,7 @@ impl Inner {
 #[derive(Default)]
 #[must_use]
 pub struct OidcClientBuilder {
-    env: Option<HashMap<String, String>>,
+    env: Option<vercel_core::env::Env>,
     token_file: Option<PathBuf>,
     expiration_buffer: Duration,
     no_local_refresh: bool,
@@ -342,19 +293,11 @@ impl fmt::Debug for OidcClientBuilder {
 }
 
 impl OidcClientBuilder {
-    /// Reads configuration from these variables instead of the process
-    /// environment, and the working directory is not used: for tests and
-    /// embedders. Unset variables are absent.
-    pub fn env<K, V>(mut self, vars: impl IntoIterator<Item = (K, V)>) -> Self
-    where
-        K: Into<String>,
-        V: Into<String>,
-    {
-        self.env = Some(
-            vars.into_iter()
-                .map(|(k, v)| (k.into(), v.into()))
-                .collect(),
-        );
+    /// Reads configuration from this snapshot instead of the process
+    /// environment: share one [`Env`](vercel_core::env::Env) between every
+    /// SDK client, or build one from pairs in tests.
+    pub fn env(mut self, env: vercel_core::env::Env) -> Self {
+        self.env = Some(env);
         self
     }
 
@@ -405,7 +348,8 @@ impl OidcClientBuilder {
     }
 
     /// Mints for this project (an id or slug) instead of the linked one;
-    /// enough on its own when nothing is linked.
+    /// enough on its own when nothing is linked. Tokens minted for explicit
+    /// projects or teams are kept in memory, not in the shared disk cache.
     #[cfg(feature = "local-refresh")]
     #[cfg_attr(docsrs, doc(cfg(feature = "local-refresh")))]
     pub fn project(mut self, project: impl Into<String>) -> Self {
@@ -449,12 +393,12 @@ impl OidcClientBuilder {
         self
     }
 
-    /// Builds the client, reading the process environment now unless
-    /// [`env`](Self::env) was given. Does no other I/O.
+    /// Builds the client, taking a snapshot of the process environment now
+    /// unless [`env`](Self::env) was given. Does no other I/O.
     pub fn build(self) -> Result<OidcClient> {
         let env = match self.env {
-            Some(vars) => Env::from_vars(vars),
-            None => Env::from_process()?,
+            Some(env) => Env::new(&env)?,
+            None => Env::new(&vercel_core::env::Env::from_process())?,
         };
         let token_file = self.token_file.or_else(|| env.token_file.clone());
         #[cfg(feature = "local-refresh")]
@@ -522,7 +466,7 @@ mod tests {
     /// A client that reads only `vars` and never mints.
     fn client(vars: &[(&str, &str)]) -> OidcClient {
         OidcClient::builder()
-            .env(vars.iter().copied())
+            .env(vars.iter().copied().collect())
             .without_local_refresh()
             .build()
             .unwrap()
@@ -568,29 +512,36 @@ mod tests {
         );
     }
 
-    // @lat: [[tests#vercel-oidc#Tokens near expiry yield to fresher sources]]
+    // @lat: [[tests#vercel-oidc#The token file beats the environment]]
     #[tokio::test]
-    async fn tokens_near_expiry_yield_to_fresher_sources() {
+    async fn the_token_file_beats_the_environment() {
         let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("token");
-        let from_file = expiring_in(3600);
-        std::fs::write(&file, from_file.expose()).unwrap();
-        let file = file.to_str().unwrap();
-        // More than 15 minutes left: the environment token is used.
-        let lasting = expiring_in(20 * 60);
+        let path = dir.path().join("token");
+        let file = path.to_str().unwrap();
+        let env_token = expiring_in(3600);
         let oidc = client(&[
-            (OidcClient::ENV_VAR, lasting.expose()),
+            (OidcClient::ENV_VAR, env_token.expose()),
             (OidcClient::TOKEN_FILE_VAR, file),
         ]);
-        assert_eq!(resolve(oidc.token()).await, lasting.expose());
-        // Less: the file's token is preferred…
-        let expiring = expiring_in(10 * 60);
+        // No file yet: the environment token is used.
+        assert_eq!(resolve(oidc.token()).await, env_token.expose());
+        // The file rotates, so its token wins over the environment's.
+        let from_file = expiring_in(3600);
+        std::fs::write(&path, from_file.expose()).unwrap();
         let oidc = client(&[
-            (OidcClient::ENV_VAR, expiring.expose()),
+            (OidcClient::ENV_VAR, env_token.expose()),
             (OidcClient::TOKEN_FILE_VAR, file),
         ]);
         assert_eq!(resolve(oidc.token()).await, from_file.expose());
-        // …but with no fresher source the old token is still served.
+        // An expired file token falls through to the environment.
+        std::fs::write(&path, jwt(r#"{"exp":1}"#).expose()).unwrap();
+        let oidc = client(&[
+            (OidcClient::ENV_VAR, env_token.expose()),
+            (OidcClient::TOKEN_FILE_VAR, file),
+        ]);
+        assert_eq!(resolve(oidc.token()).await, env_token.expose());
+        // With nothing fresher, an environment token near expiry is served.
+        let expiring = expiring_in(10 * 60);
         let oidc = client(&[(OidcClient::ENV_VAR, expiring.expose())]);
         assert_eq!(resolve(oidc.token()).await, expiring.expose());
     }

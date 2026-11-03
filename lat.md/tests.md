@@ -386,9 +386,9 @@ OIDC token lookup and local refresh ([[oidc]]).
 
 A request's header token wins for that request and is never stored: later lookups use the environment, and inside a `RequestContext` scope (also through `TokenProvider`) only that request's token is seen.
 
-### Tokens near expiry yield to fresher sources
+### The token file beats the environment
 
-An environment token with more than 15 minutes left is used; with less, the token file's is preferred, and with no fresher source the old token is still served while valid.
+A valid token file wins over `VERCEL_OIDC_TOKEN`; a missing or expired file falls through to it, and with no fresher source an environment token near expiry is still served.
 
 ### Expiration buffers skip short-lived tokens
 
@@ -397,6 +397,14 @@ A token that would expire within the requested `expiration_buffer` is skipped, w
 ### Token files are re-read as they rotate
 
 A missing file is tried again after the retry delay; within 60 s of expiry a rotated file is read, earlier rotations wait until the file is due, and a failed re-read keeps the last valid token.
+
+### Token files near expiry are read at most every 30 s
+
+Inside a token's final 60 s an unrotated file is not re-read on every lookup: the next read waits for the 30 s retry window, and a rotation is picked up once it has passed.
+
+### Refresh failures stay retryable through vercel-core
+
+Converted to vercel-core's error (what `TokenProvider` callers see), a failed refresh becomes retryable `CredentialsUnavailable` with the original error as its source; missing credentials stay `MissingCredentials`.
 
 ### Mints for the linked project and caches it
 
@@ -409,6 +417,18 @@ Builder `project`/`team` mint without reading `.vercel/project.json`, a request 
 ### Mint failures retry, back off and fall back
 
 `503` and `429` are retried, a rejected login (401) or one without access to the project (403) is not and says what to check, and when minting keeps failing a still-valid cached token is served and minting pauses for 30 s.
+
+### Failed mints throttle every lookup
+
+After a failed mint, lookups within 30 s fail at once without a request even when no cached token exists; a rejected login (401) stays a missing-credentials error while throttled.
+
+### Team overrides never share tokens
+
+The same project slug for two teams mints two tokens; each is reused from memory for its own target only, and neither is written to the shared disk cache.
+
+### Expiring environment tokens yield to a local refresh
+
+An environment token with more than 15 minutes left is used without minting; with less, a linked project gets a freshly minted token instead.
 
 ### Concurrent lookups share one mint
 
@@ -425,6 +445,14 @@ With `VERCEL` set, local refresh is skipped: no project walk, no CLI login and n
 ### Cached tokens are private from creation
 
 A minted token is written to a new `0600` file in a `0700` directory and renamed over the cache entry, so another local user never gets a window to open it and no temporary files remain.
+
+## vercel-context
+
+The shared request scope ([[architecture#Crates#vercel-context]]).
+
+### Contexts stay with their scope
+
+`RequestContext::current()` sees the innermost scope across `.await`s and nothing outside it; a spawned task sees no context unless wrapped in the scope again.
 
 ## Release notices
 

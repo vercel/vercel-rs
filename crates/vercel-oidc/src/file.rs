@@ -64,13 +64,16 @@ impl TokenFile {
             .await
             .and_then(|token| Claims::decode(&token).ok().map(|claims| (token, claims)))
             .filter(|(_, claims)| !claims.is_expired_at(now));
+        let retry = now_secs.saturating_add(self.retry_after.as_secs());
         let next = match &found {
+            // Inside the final 60 s the file is due already: until it is
+            // rotated, look again at most every `retry_after`.
             Some((_, claims)) => claims
                 .expires_at()
                 .and_then(|exp| exp.checked_sub(REFRESH_BUFFER))
                 .and_then(|due| due.duration_since(UNIX_EPOCH).ok())
-                .map_or(now_secs, |due| due.as_secs()),
-            None => now_secs.saturating_add(self.retry_after.as_secs()),
+                .map_or(retry, |due| due.as_secs().max(retry)),
+            None => retry,
         };
         self.next_read.store(next, Ordering::Relaxed);
         match found {
@@ -137,5 +140,27 @@ mod tests {
         std::fs::remove_file(&path).unwrap();
         let (token, _) = file.read(SystemTime::now()).await.unwrap();
         assert_eq!(token.expose(), first.expose());
+    }
+
+    // @lat: [[tests#vercel-oidc#Token files near expiry are read at most every 30 s]]
+    #[tokio::test]
+    async fn token_files_near_expiry_are_read_at_most_every_30_s() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("token");
+        let file = TokenFile::new(Some(path.clone()));
+        let now = SystemTime::now();
+        let expiring = expiring_in(30);
+        std::fs::write(&path, expiring.expose()).unwrap();
+        file.read(now).await.unwrap();
+        // Rotated within the final 60 s: not looked at again at once…
+        let rotated = expiring_in(3600);
+        std::fs::write(&path, rotated.expose()).unwrap();
+        let (token, _) = file.read(now + Duration::from_secs(1)).await.unwrap();
+        assert_eq!(token.expose(), expiring.expose());
+        let (token, _) = file.read(now + Duration::from_secs(29)).await.unwrap();
+        assert_eq!(token.expose(), expiring.expose());
+        // …but picked up once the 30 s retry window has passed.
+        let (token, _) = file.read(now + Duration::from_secs(31)).await.unwrap();
+        assert_eq!(token.expose(), rotated.expose());
     }
 }

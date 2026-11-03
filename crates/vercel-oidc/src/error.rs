@@ -21,8 +21,9 @@ pub enum Error {
     #[error("invalid Vercel OIDC token: {0}")]
     Invalid(Cow<'static, str>),
 
-    /// Minting a token from the Vercel CLI login returned an unusable
-    /// response.
+    /// Minting a token from the Vercel CLI login failed for now (an
+    /// unusable response, or a recent failure still throttling it); a later
+    /// lookup may succeed.
     #[error("failed to refresh the Vercel OIDC token: {0}")]
     Refresh(Cow<'static, str>),
 
@@ -59,13 +60,39 @@ impl Error {
     }
 }
 
+/// How callers that see only vercel-core's error (through `TokenProvider`)
+/// tell the kinds apart: missing credentials stay missing, a failed refresh
+/// is retryable `CredentialsUnavailable` carrying this error as its source.
 impl From<Error> for vercel_core::Error {
     fn from(err: Error) -> Self {
         match err {
             Error::Core(err) => err,
             Error::Missing(message) => vercel_core::Error::missing_credentials(message),
-            // Not "missing": a failed refresh may succeed on retry.
-            other => vercel_core::Error::config(other.to_string()),
+            err @ Error::Refresh(_) => vercel_core::Error::credentials_unavailable(err),
+            // Only `Claims::decode` reports a malformed token: the chain
+            // passes tokens it cannot decode on as they are.
+            err @ Error::Invalid(_) => vercel_core::Error::config(err.to_string()),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::error::Error as _;
+
+    use super::*;
+
+    // @lat: [[tests#vercel-oidc#Refresh failures stay retryable through vercel-core]]
+    #[test]
+    fn refresh_failures_stay_retryable_through_vercel_core() {
+        let core: vercel_core::Error = Error::Refresh("the response is too large".into()).into();
+        assert!(
+            matches!(core, vercel_core::Error::CredentialsUnavailable(_)),
+            "{core:?}"
+        );
+        let source = core.source().unwrap();
+        assert!(source.to_string().contains("too large"), "{source}");
+        let core: vercel_core::Error = Error::missing("run `vercel login`").into();
+        assert!(matches!(core, vercel_core::Error::MissingCredentials(_)));
     }
 }

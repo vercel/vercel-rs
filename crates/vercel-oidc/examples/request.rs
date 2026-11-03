@@ -42,7 +42,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // One client for the whole app, kept in its state (it is an `Arc`). The
     // empty environment makes the example behave the same everywhere.
     let oidc = OidcClient::builder()
-        .env(std::iter::empty::<(String, String)>())
+        .env(vercel_core::env::Env::default())
         .without_local_refresh()
         .build()?;
 

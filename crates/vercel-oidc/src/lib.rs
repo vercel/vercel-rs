@@ -19,15 +19,17 @@
 //! 1. the `x-vercel-oidc-token` header of the request being handled, which
 //!    Vercel adds to every function request ([`TokenRequest::headers`], or
 //!    [`RequestContext::scope`] for code that cannot see the headers);
-//! 2. the `VERCEL_OIDC_TOKEN` environment variable (`vercel env pull` writes it);
-//! 3. the file named by `VERCEL_OIDC_TOKEN_FILE`, re-read as it rotates;
+//! 2. the file named by `VERCEL_OIDC_TOKEN_FILE`, re-read as it rotates;
+//! 3. the `VERCEL_OIDC_TOKEN` environment variable (`vercel env pull` writes it);
 //! 4. with feature `local-refresh` (default), outside Vercel: a token minted
 //!    from the Vercel CLI login for the project linked with `vercel link` (or
 //!    one named on the builder), cached on disk.
 //!
-//! An environment token with less than 15 minutes left yields to sources 3
-//! and 4 when they have one, and is still used while valid when they do not.
-//! The environment is read once, when the client is built.
+//! An environment token with less than 15 minutes left yields to source 4
+//! when it has one, and is still used while valid when it does not. The
+//! environment is read once, when the client is built; pass one
+//! [`vercel_core::env::Env`] snapshot to every SDK client with
+//! [`OidcClientBuilder::env`].
 //!
 //! ```no_run
 //! # async fn run(headers: http::HeaderMap) -> vercel_oidc::Result<()> {
@@ -64,8 +66,11 @@ mod file;
 mod refresh;
 
 pub use claims::Claims;
-pub use client::{OidcClient, OidcClientBuilder, RequestContext, TokenRequest};
+pub use client::{OidcClient, OidcClientBuilder, TokenRequest};
 pub use error::{Error, Result};
+/// The request being handled, from `vercel-context`: scope it once per
+/// request and token lookups that are not given headers use its token.
+pub use vercel_context::RequestContext;
 
 /// The README's examples compile.
 #[cfg(doctest)]

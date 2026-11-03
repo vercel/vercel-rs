@@ -1,16 +1,14 @@
-//! What the client reads from its environment, taken once when it is built:
-//! environment variables, the home directory and the working directory.
+//! What the client reads from its environment: the values it needs from a
+//! [`vercel_core::env::Env`] snapshot, taken once when it is built.
 
-use std::collections::HashMap;
-use std::ffi::OsString;
 use std::path::PathBuf;
 
 use vercel_core::Token;
 
 use crate::{OidcClient, Result};
 
-/// A snapshot of the environment, read once at build so the chain never
-/// reads process state per call, and tests can supply their own.
+/// The values the client uses from the environment snapshot, so the chain
+/// never reads process state per call and tests can supply their own.
 #[derive(Clone, Default)]
 #[cfg_attr(not(feature = "local-refresh"), allow(dead_code))]
 pub(crate) struct Env {
@@ -29,48 +27,33 @@ pub(crate) struct Env {
 }
 
 impl Env {
-    /// The process environment, home and working directory.
-    pub(crate) fn from_process() -> Result<Self> {
-        let var = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty());
-        let mut env = Self::from_lookup(|name| var(name));
-        env.oidc_token = vercel_core::env::token(OidcClient::ENV_VAR)?;
-        env.home = env.home.or_else(std::env::home_dir);
-        env.cwd = std::env::current_dir().ok();
-        Ok(env)
-    }
-
-    /// Only the given variables: nothing is read from the process.
-    pub(crate) fn from_vars(vars: HashMap<String, String>) -> Self {
-        let mut env = Self::from_lookup(|name| vars.get(name).map(OsString::from));
-        env.oidc_token = vars
-            .get(OidcClient::ENV_VAR)
-            .filter(|v| !v.is_empty())
-            .map(|v| Token::from(v.as_str()));
-        env
-    }
-
-    fn from_lookup(var: impl Fn(&str) -> Option<OsString>) -> Self {
-        let path = |name: &str| var(name).map(PathBuf::from);
+    /// The values this crate reads from `env`; fails only if
+    /// `VERCEL_OIDC_TOKEN` is not valid UTF-8.
+    pub(crate) fn new(env: &vercel_core::env::Env) -> Result<Self> {
         // The XDG spec ignores relative values.
-        let absolute = |name: &str| path(name).filter(|p| p.is_absolute());
-        Self {
-            oidc_token: None,
-            token_file: path(OidcClient::TOKEN_FILE_VAR),
-            on_vercel: var("VERCEL").is_some(),
-            token_storage: var("VERCEL_TOKEN_STORAGE").and_then(|v| v.into_string().ok()),
+        let absolute = |name: &str| env.path(name).filter(|p| p.is_absolute());
+        Ok(Self {
+            oidc_token: env.token(OidcClient::ENV_VAR)?,
+            token_file: env.path(OidcClient::TOKEN_FILE_VAR),
+            on_vercel: env.on_vercel(),
+            token_storage: env.get("VERCEL_TOKEN_STORAGE").map(str::to_owned),
             xdg_data_home: absolute("XDG_DATA_HOME"),
-            xdg_data_dirs: var("XDG_DATA_DIRS")
+            xdg_data_dirs: env
+                .get_os("XDG_DATA_DIRS")
                 .map(|dirs| {
-                    std::env::split_paths(&dirs)
+                    std::env::split_paths(dirs)
                         .filter(|p| p.is_absolute())
                         .collect()
                 })
                 .unwrap_or_default(),
-            home: path("HOME").or_else(|| path("USERPROFILE")),
-            app_data: path("APPDATA"),
-            local_app_data: path("LOCALAPPDATA"),
-            cwd: None,
-        }
+            home: env
+                .path("HOME")
+                .or_else(|| env.path("USERPROFILE"))
+                .or_else(|| env.home_dir().map(PathBuf::from)),
+            app_data: env.path("APPDATA"),
+            local_app_data: env.path("LOCALAPPDATA"),
+            cwd: env.current_dir().map(PathBuf::from),
+        })
     }
 
     #[cfg_attr(not(feature = "local-refresh"), allow(dead_code))]
@@ -130,11 +113,7 @@ mod tests {
     use super::*;
 
     fn env(vars: &[(&str, &str)]) -> Env {
-        Env::from_vars(
-            vars.iter()
-                .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
-                .collect(),
-        )
+        Env::new(&vars.iter().copied().collect()).unwrap()
     }
 
     #[test]

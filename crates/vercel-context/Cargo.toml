@@ -1,0 +1,26 @@
+[package]
+name = "vercel-context"
+description = "Experimental alpha: the request being handled, shared by the Vercel Rust SDKs"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+keywords = ["vercel", "sdk", "request", "headers", "context"]
+categories.workspace = true
+
+[dependencies]
+http.workspace = true
+# `rt` provides the task-local behind `RequestContext::scope`.
+tokio = { workspace = true, features = ["rt"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt"] }
+
+[lints]
+workspace = true
+
+[package.metadata.docs.rs]
+rustdoc-args = ["--cfg", "docsrs"]

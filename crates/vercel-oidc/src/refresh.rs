@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use arc_swap::ArcSwapOption;
+use arc_swap::{ArcSwap, ArcSwapOption};
 use http::StatusCode;
 use secrecy::zeroize::Zeroizing;
 use tokio::sync::Notify;
@@ -29,6 +29,8 @@ const TIMEOUT: Duration = Duration::from_secs(10);
 const RETRY_AFTER: Duration = Duration::from_secs(30);
 /// Mint responses are tiny; anything bigger is not one.
 const MAX_RESPONSE_BYTES: usize = 64 * 1024;
+/// Targets whose minted tokens are kept in memory.
+const MAX_MINTED: usize = 16;
 
 pub(crate) struct LocalRefresh {
     pub(crate) enabled: bool,
@@ -49,13 +51,25 @@ pub(crate) struct LocalRefresh {
 struct Flight {
     busy: AtomicBool,
     done: Notify,
-    minted: ArcSwapOption<Minted>,
+    /// Tokens minted by this client, newest first, at most one per target.
+    minted: ArcSwap<Vec<Arc<Minted>>>,
+    /// Why the last mint failed, repeated while minting is throttled.
+    failure: ArcSwapOption<Failure>,
 }
 
+/// A token minted for one project of one team: slugs are unique only within
+/// a team, so the team is part of the key.
 struct Minted {
     project: String,
+    team: Option<String>,
     token: Token,
     expires_at: SystemTime,
+}
+
+/// A failed mint, as far as it can be repeated to later callers.
+struct Failure {
+    missing: bool,
+    message: String,
 }
 
 /// Releases the flight when the minting caller finishes or is dropped.
@@ -72,6 +86,9 @@ impl Drop for Release<'_> {
 struct Project {
     id: String,
     team: Option<String>,
+    /// Exactly the linked project: its id is globally unique, so its token
+    /// is cached on disk under the name other Vercel tools share.
+    linked: bool,
 }
 
 /// The Vercel CLI's login, as far as it can be used here.
@@ -121,13 +138,16 @@ impl LocalRefresh {
         let valid_at = |token: &Token, at: SystemTime| {
             Claims::decode(token).is_ok_and(|claims| !claims.is_expired_at(at))
         };
-        if let Some(minted) = self.flight.minted.load_full()
-            && minted.project == project.id
-            && minted.expires_at > fresh
-        {
-            return Ok(Some(minted.token.clone()));
+        if let Some(token) = self.minted(&project, fresh) {
+            return Ok(Some(token));
         }
-        let cache = self.data_dir.clone().or_else(|| env.data_dir()).map(|dir| {
+        // Explicit targets are kept in memory only: a slug names a project
+        // only within its team.
+        let cache = match project.linked {
+            true => self.data_dir.clone().or_else(|| env.data_dir()),
+            false => None,
+        }
+        .map(|dir| {
             dir.join("com.vercel.token")
                 .join(format!("{}.json", project.id))
         });
@@ -151,7 +171,7 @@ impl LocalRefresh {
                 };
             }
         };
-        match self.mint_shared(&login, &project).await {
+        match self.mint_shared(&login, &project, need, fresh).await {
             Ok(token) => {
                 if let Some(path) = cache {
                     save_cached(path, token.clone()).await;
@@ -170,6 +190,56 @@ impl LocalRefresh {
         now_secs() < self.next_mint.load(Ordering::Relaxed)
     }
 
+    /// While a recent failure throttles minting, that failure again.
+    fn throttled_error(&self) -> Option<Error> {
+        if !self.throttled() {
+            return None;
+        }
+        Some(match self.flight.failure.load_full() {
+            Some(failure) if failure.missing => Error::missing(failure.message.clone()),
+            Some(failure) => Error::Refresh(
+                format!(
+                    "minting a token from the Vercel CLI login failed moments ago: {}",
+                    failure.message
+                )
+                .into(),
+            ),
+            None => Error::Refresh(
+                "minting a token from the Vercel CLI login failed moments ago".into(),
+            ),
+        })
+    }
+
+    /// A token this client minted for `project` that is valid after `at`.
+    fn minted(&self, project: &Project, at: SystemTime) -> Option<Token> {
+        self.flight
+            .minted
+            .load()
+            .iter()
+            .find(|minted| minted.project == project.id && minted.team == project.team)
+            .filter(|minted| minted.expires_at > at)
+            .map(|minted| minted.token.clone())
+    }
+
+    fn remember(&self, project: &Project, token: &Token, expires_at: SystemTime) {
+        let minted = Arc::new(Minted {
+            project: project.id.clone(),
+            team: project.team.clone(),
+            token: token.clone(),
+            expires_at,
+        });
+        self.flight.minted.rcu(|all| {
+            let others = all
+                .iter()
+                .filter(|m| m.project != minted.project || m.team != minted.team)
+                .take(MAX_MINTED - 1)
+                .cloned();
+            std::iter::once(minted.clone())
+                .chain(others)
+                .collect::<Vec<_>>()
+        });
+    }
+
     /// The project to mint for: explicit ids win over `.vercel/project.json`,
     /// which fills in whichever is missing; an explicit project alone is
     /// enough when nothing is linked.
@@ -178,6 +248,7 @@ impl LocalRefresh {
             return Some(Project {
                 id: id.clone(),
                 team: Some(team.clone()),
+                linked: false,
             })
             .filter(|p| is_name(&p.id));
         }
@@ -186,12 +257,17 @@ impl LocalRefresh {
             Some(start) => find_project(&start).await,
             None => None,
         };
+        let explicit = target.project.is_some() || target.team.is_some();
         let id = target
             .project
             .clone()
             .or_else(|| linked.as_ref().map(|p| p.id.clone()))?;
         let team = target.team.clone().or_else(|| linked.and_then(|p| p.team));
-        is_name(&id).then_some(Project { id, team })
+        is_name(&id).then_some(Project {
+            id,
+            team,
+            linked: !explicit,
+        })
     }
 
     /// Reads the CLI's login from its configuration directory.
@@ -254,10 +330,20 @@ impl LocalRefresh {
     }
 
     /// Mints once for concurrent callers; a failure throttles minting before
-    /// waiters are released, so they do not all retry at once.
-    async fn mint_shared(&self, login: &Token, project: &Project) -> Result<Token> {
+    /// waiters are released, so they do not all retry at once, and later
+    /// callers get the same failure until the throttle ends.
+    async fn mint_shared(
+        &self,
+        login: &Token,
+        project: &Project,
+        need: SystemTime,
+        fresh: SystemTime,
+    ) -> Result<Token> {
         let flight = &self.flight;
         loop {
+            if let Some(err) = self.throttled_error() {
+                return Err(err);
+            }
             let mut done = pin!(flight.done.notified());
             done.as_mut().enable();
             if flight
@@ -266,36 +352,36 @@ impl LocalRefresh {
                 .is_ok()
             {
                 let _release = Release(flight);
+                // Another caller may have minted since this one last looked.
+                if let Some(token) = self.minted(project, fresh) {
+                    return Ok(token);
+                }
                 let minted = self.mint(login, project).await;
                 match &minted {
                     Ok(token) => {
                         if let Ok(claims) = Claims::decode(token)
                             && let Some(expires_at) = claims.expires_at()
                         {
-                            flight.minted.store(Some(Arc::new(Minted {
-                                project: project.id.clone(),
-                                token: token.clone(),
-                                expires_at,
-                            })));
+                            self.remember(project, token, expires_at);
                         }
                     }
-                    Err(_) => self
-                        .next_mint
-                        .store(now_secs() + RETRY_AFTER.as_secs(), Ordering::Relaxed),
+                    Err(err) => {
+                        flight.failure.store(Some(Arc::new(Failure {
+                            missing: err.is_missing_credentials(),
+                            message: match err {
+                                Error::Missing(message) => message.to_string(),
+                                other => other.to_string(),
+                            },
+                        })));
+                        self.next_mint
+                            .store(now_secs() + RETRY_AFTER.as_secs(), Ordering::Relaxed);
+                    }
                 }
                 return minted;
             }
             done.await;
-            if let Some(minted) = flight.minted.load_full()
-                && minted.project == project.id
-                && minted.expires_at > SystemTime::now()
-            {
-                return Ok(minted.token.clone());
-            }
-            if self.throttled() {
-                return Err(Error::Refresh(
-                    "minting a token from the Vercel CLI login failed moments ago".into(),
-                ));
+            if let Some(token) = self.minted(project, need) {
+                return Ok(token);
             }
         }
     }
@@ -322,10 +408,10 @@ impl LocalRefresh {
                     let project = project.id.clone();
                     async move { mint_once(request, &project).await }
                 },
-                Failure::decision,
+                Attempt::decision,
             )
             .await
-            .map_err(Failure::into_error)
+            .map_err(Attempt::into_error)
     }
 
     fn client(&self) -> Result<reqwest::Client> {
@@ -358,13 +444,13 @@ impl Login {
 
 /// A failed mint attempt and whether to retry it: transport failures, 429
 /// and 5xx retry; a rejected login and other responses do not.
-enum Failure {
+enum Attempt {
     Retry(Error),
     RetryAfter(Error, Duration),
     Stop(Error),
 }
 
-impl Failure {
+impl Attempt {
     fn decision(&self) -> RetryDecision {
         match self {
             Self::Retry(_) => RetryDecision::Retry,
@@ -383,14 +469,14 @@ impl Failure {
 async fn mint_once(
     request: reqwest::RequestBuilder,
     project: &str,
-) -> std::result::Result<Token, Failure> {
+) -> std::result::Result<Token, Attempt> {
     let transport = |err: reqwest::Error| {
         let transient = retry::is_transient(&err);
         let err = Error::Core(vercel_core::Error::Http(err));
         if transient {
-            Failure::Retry(err)
+            Attempt::Retry(err)
         } else {
-            Failure::Stop(err)
+            Attempt::Stop(err)
         }
     };
     let response = request.send().await.map_err(transport)?;
@@ -398,12 +484,12 @@ async fn mint_once(
     // Retrying cannot fix either: the login is rejected, or it cannot read
     // this project.
     if status == StatusCode::UNAUTHORIZED {
-        return Err(Failure::Stop(Error::missing(
+        return Err(Attempt::Stop(Error::missing(
             "the Vercel API rejected the CLI login (401); run `vercel login`",
         )));
     }
     if status == StatusCode::FORBIDDEN {
-        return Err(Failure::Stop(Error::missing(format!(
+        return Err(Attempt::Stop(Error::missing(format!(
             "the Vercel CLI login cannot mint a token for project `{project}` (403); check \
              the project and team, or run `vercel login` with an account that has access"
         ))));
@@ -411,20 +497,20 @@ async fn mint_once(
     let headers = response.headers().clone();
     let body = read_capped(response).await.map_err(|err| match err {
         Error::Core(vercel_core::Error::Http(err)) => transport(err),
-        other => Failure::Stop(other),
+        other => Attempt::Stop(other),
     })?;
     if status.is_success() {
         return token_field(&body)
-            .ok_or_else(|| Failure::Stop(Error::Refresh("the response has no token".into())));
+            .ok_or_else(|| Attempt::Stop(Error::Refresh("the response has no token".into())));
     }
     let err = Error::Core(vercel_core::ApiError::from_parts(status, &headers, &body).into());
     Err(match status {
         StatusCode::TOO_MANY_REQUESTS => match retry::retry_after(&headers) {
-            Some(delay) => Failure::RetryAfter(err, delay),
-            None => Failure::Retry(err),
+            Some(delay) => Attempt::RetryAfter(err, delay),
+            None => Attempt::Retry(err),
         },
-        status if status.is_server_error() => Failure::Retry(err),
-        _ => Failure::Stop(err),
+        status if status.is_server_error() => Attempt::Retry(err),
+        _ => Attempt::Stop(err),
     })
 }
 
@@ -454,7 +540,11 @@ async fn find_project(start: &Path) -> Option<Project> {
                 .get("orgId")
                 .and_then(serde_json::Value::as_str)
                 .map(str::to_owned);
-            return Some(Project { id, team });
+            return Some(Project {
+                id,
+                team,
+                linked: true,
+            });
         }
     }
     None

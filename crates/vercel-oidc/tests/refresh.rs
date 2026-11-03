@@ -11,6 +11,7 @@ use base64::Engine as _;
 use serde_json::json;
 use support::{MockServer, Reply};
 use vercel_core::RetryPolicy;
+use vercel_core::env::Env;
 use vercel_oidc::{OidcClient, OidcClientBuilder};
 
 /// An unsigned JWT for `project` expiring `secs` from now.
@@ -64,7 +65,10 @@ impl Dev {
 
     fn builder(&self, server: &MockServer) -> OidcClientBuilder {
         OidcClient::builder()
-            .env([("HOME", self.dir.path().to_str().unwrap())])
+            .env(Env::from_iter([(
+                "HOME",
+                self.dir.path().to_str().unwrap(),
+            )]))
             .project_dir(self.path("project/src"))
             .data_dir(self.path("data"))
             .cli_config_dir(self.path("cli"))
@@ -262,10 +266,10 @@ async fn cli_logins_are_read_where_the_cli_keeps_them() {
     )
     .unwrap();
     let oidc = OidcClient::builder()
-        .env([
+        .env(Env::from_iter([
             ("HOME", dev.dir.path().to_str().unwrap()),
             ("XDG_DATA_HOME", xdg.to_str().unwrap()),
-        ])
+        ]))
         .project_dir(dev.path("project"))
         .api_url(server.url())
         .build()
@@ -283,7 +287,10 @@ async fn deployments_never_look_for_a_linked_project() {
     let dev = Dev::new();
     let server = MockServer::start(|_| minted("prj_1")).await;
     let oidc = OidcClient::builder()
-        .env([("VERCEL", "1"), ("HOME", dev.dir.path().to_str().unwrap())])
+        .env(Env::from_iter([
+            ("VERCEL", "1"),
+            ("HOME", dev.dir.path().to_str().unwrap()),
+        ]))
         .project_dir(dev.path("project"))
         .cli_config_dir(dev.path("cli"))
         .api_url(server.url())
@@ -303,4 +310,80 @@ async fn cached_tokens_are_reused_before_minting() {
     let oidc = dev.builder(&server).build().unwrap();
     assert_eq!(token(&oidc).await, cached);
     assert!(server.requests().is_empty());
+}
+
+// @lat: [[tests#vercel-oidc#Team overrides never share tokens]]
+#[tokio::test]
+async fn team_overrides_never_share_tokens() {
+    let dev = Dev::new();
+    let server = MockServer::start(|request: &support::Recorded| {
+        let team = if request.uri.contains("teamId=a") {
+            "team-a"
+        } else {
+            "team-b"
+        };
+        Reply::Json(200, json!({ "token": jwt(team, 3600) }))
+    })
+    .await;
+    let oidc = dev.builder(&server).build().unwrap();
+    let a = oidc.token().project("web").team("a").await.unwrap();
+    let b = oidc.token().project("web").team("b").await.unwrap();
+    assert_ne!(a.expose(), b.expose());
+    // Each target's token is reused from memory…
+    let again = oidc.token().project("web").team("a").await.unwrap();
+    assert_eq!(again.expose(), a.expose());
+    assert_eq!(server.requests().len(), 2);
+    // …but never cached on disk, where only the linked project's id names
+    // a file.
+    assert!(!dev.cache("web").exists());
+    let other = dev.builder(&server).build().unwrap();
+    other.token().project("web").team("b").await.unwrap();
+    assert_eq!(server.requests().len(), 3);
+}
+
+// @lat: [[tests#vercel-oidc#Failed mints throttle every lookup]]
+#[tokio::test]
+async fn failed_mints_throttle_every_lookup() {
+    // Without a cached token to fall back on, a failure still throttles.
+    let dev = Dev::new();
+    let server = MockServer::start(|_| Reply::Status(500, vec![])).await;
+    let oidc = dev.builder(&server).build().unwrap();
+    let first = oidc.token().await.unwrap_err();
+    assert!(!first.is_missing_credentials(), "{first}");
+    assert_eq!(server.requests().len(), 3, "three attempts");
+    let second = oidc.token().await.unwrap_err();
+    assert!(second.to_string().contains("moments ago"), "{second}");
+    assert_eq!(server.requests().len(), 3, "throttled");
+    // A rejected login stays a missing-credentials error while throttled.
+    let dev = Dev::new();
+    let server = MockServer::start(|_| Reply::Status(401, vec![])).await;
+    let oidc = dev.builder(&server).build().unwrap();
+    for _ in 0..2 {
+        let err = oidc.token().await.unwrap_err();
+        assert!(err.is_missing_credentials(), "{err}");
+        assert!(err.to_string().contains("rejected the CLI login"), "{err}");
+    }
+    assert_eq!(server.requests().len(), 1);
+}
+
+// @lat: [[tests#vercel-oidc#Expiring environment tokens yield to a local refresh]]
+#[tokio::test]
+async fn expiring_environment_tokens_yield_to_a_local_refresh() {
+    let dev = Dev::new();
+    let server = MockServer::start(|_| minted("prj_1")).await;
+    let builder = |env_token: &str| {
+        dev.builder(&server).env(Env::from_iter([
+            ("HOME", dev.dir.path().to_str().unwrap()),
+            (OidcClient::ENV_VAR, env_token),
+        ]))
+    };
+    // More than 15 minutes left: the environment token is used.
+    let lasting = jwt("prj_env", 20 * 60);
+    assert_eq!(token(&builder(&lasting).build().unwrap()).await, lasting);
+    assert!(server.requests().is_empty());
+    // Less: a fresh one is minted.
+    let expiring = jwt("prj_env", 10 * 60);
+    let fresh = token(&builder(&expiring).build().unwrap()).await;
+    assert_ne!(fresh, expiring);
+    assert_eq!(server.requests().len(), 1);
 }

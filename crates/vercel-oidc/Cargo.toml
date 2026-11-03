@@ -12,12 +12,18 @@ keywords = ["vercel", "sdk", "oidc", "credentials"]
 categories.workspace = true
 
 [features]
-default = ["rustls-aws-lc-rs", "native-roots", "webpki-roots", "local-refresh"]
+default = ["rustls-aws-lc-rs", "native-roots", "webpki-roots", "compression", "local-refresh"]
 
+# TLS and protocol features are forwarded to vercel-core; see its docs and
+# lat.md/portability.md for the trade-offs.
 rustls-aws-lc-rs = ["vercel-core/rustls-aws-lc-rs"]
 rustls-ring = ["vercel-core/rustls-ring"]
 native-roots = ["vercel-core/native-roots"]
 webpki-roots = ["vercel-core/webpki-roots"]
+compression = ["vercel-core/compression"]
+http2 = ["vercel-core/http2"]
+hickory-dns = ["vercel-core/hickory-dns"]
+system-proxy = ["vercel-core/system-proxy"]
 # Mint tokens from the Vercel CLI login (`vercel link` + `vercel login`) in
 # local development: reads `.vercel/project.json` and the CLI's `auth.json`,
 # calls the Vercel API and caches the token on disk.
@@ -34,6 +40,7 @@ serde_json.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["fs", "rt", "sync", "time"] }
 tracing.workspace = true
+vercel-context.workspace = true
 vercel-core.workspace = true
 
 [dev-dependencies]
@@ -53,5 +60,5 @@ required-features = ["local-refresh"]
 workspace = true
 
 [package.metadata.docs.rs]
-features = ["rustls-aws-lc-rs", "native-roots", "webpki-roots", "local-refresh"]
+features = ["rustls-aws-lc-rs", "native-roots", "webpki-roots", "compression", "local-refresh"]
 rustdoc-args = ["--cfg", "docsrs"]

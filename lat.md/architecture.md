@@ -8,7 +8,7 @@ The first milestone ships only Vercel Blob: [[architecture#Crates#vercel-core]],
 
 Other Vercel services offered by other-language SDKs (headers, cache, functions, projects/deployments API, sandbox, queue, workflow, connect) are deferred. Blob authenticates with `BLOB_READ_WRITE_TOKEN` only, so headers and oidc are not blob dependencies.
 
-OIDC token lookup lives in one crate, [[oidc]], shared by service crates that authenticate with the deployment's token (Flags first, then Sandbox, Queue and Workflow), as in the other SDKs.
+OIDC token lookup lives in one crate, [[oidc]], shared by service crates that authenticate with the deployment's token (Flags first, then Sandbox, Queue and Workflow), as in the other SDKs. The request being handled is shared the same way, through [[architecture#Crates#vercel-context]].
 
 Sandbox is in planning: [[sandbox]] collects the wire protocol from the TypeScript and Python SDKs and a proposed crate shape. No sandbox crate exists yet.
 
@@ -27,6 +27,7 @@ vercel-rs/
     ├── vercel-blob/      # Blob SDK (async + `blocking` feature)
     │   ├── tests/        # wire-level tests against a scripted local server
     │   └── examples/     # one small runnable program per feature area
+    ├── vercel-context/   # the request being handled (shared scope)
     ├── vercel-oidc/      # Vercel OIDC token lookup
     └── vercel/           # facade, re-exports behind features
 ```
@@ -35,7 +36,7 @@ This mirrors google-cloud-rust (shared `gax` core + per-service crates) and asyn
 
 ## Crates
 
-Each crate has a single responsibility; the dependency graph is `vercel` → `vercel-blob` → `vercel-core`.
+Each crate has a single responsibility; the dependency graph is `vercel` → `vercel-blob` → `vercel-core`, and `vercel-oidc` → `vercel-core` and `vercel-context`.
 
 ### vercel-core
 
@@ -48,10 +49,18 @@ It owns the [[portability#TLS]] decisions so every service crate inherits the sa
 - `retry`: [[crates/vercel-core/src/retry.rs#RetryPolicy#run]] drives retries with capped exponential backoff and 0–100% jitter. It is built on `backon`, which stays out of the public API. Services pass only a classifier returning a [[crates/vercel-core/src/retry.rs#RetryDecision]] (stop / retry / retry after a server delay). reqwest's built-in protocol-level retries stay enabled underneath.
 - `token`: [[crates/vercel-core/src/token.rs#Token]] (zeroized on drop, redacted `Debug`; see [[standards#Secrets Handling]]) and [[crates/vercel-core/src/token.rs#TokenProvider]], resolved before every attempt.
 - `error`: [[crates/vercel-core/src/error.rs#Error]] and [[crates/vercel-core/src/error.rs#ApiError]], parsed from Vercel's `{"error": {"code", "message"}}` bodies.
-- `env`: [[crates/vercel-core/src/env.rs#token]] and [[crates/vercel-core/src/env.rs#is_set]] read the environment without leaving secret copies.
+- `env`: [[crates/vercel-core/src/env.rs#token]] and [[crates/vercel-core/src/env.rs#is_set]] read the environment without leaving secret copies; [[crates/vercel-core/src/env.rs#Env]] is the shared snapshot ([[architecture#Crates#vercel-core#Environment Snapshot]]).
 - `agent`: [[crates/vercel-core/src/agent.rs#detect_agent_name]] mirrors `@vercel/detect-agent`, reading values only of non-secret variables.
 
 vercel-core holds no global state: there is no process-wide pool. A component with its own runtime (the blocking facade) builds its own pool so pooled connections never outlive their runtime.
+
+#### Environment Snapshot
+
+`Env` is one immutable snapshot of the environment (variables, home and working directory), taken at the edge of the app and handed to every SDK client's builder, so each value is read once and tests build one `Env` for all clients.
+
+- `Env::from_process()` reads the process; `Env::from_iter(pairs)` reads nothing else (no home or working directory unless set with `with_home_dir`/`with_current_dir`).
+- Values are held as `Token`s, wiped when the last clone drops, and `Debug` lists names only, so a snapshot can hold credentials. Empty values count as unset; non-UTF-8 values serve only as paths.
+- It lives in vercel-core rather than its own crate: every service crate already depends on core, which already owns environment reading, and the type adds no dependency.
 
 vercel-blob's transfer plumbing (`idle` timeouts, `progress`, `StreamBody`, capped body reads) is service-agnostic by design but stays in vercel-blob. It uses Blob's error variants and Blob-specific limits (the storage allowance), so moving it now would grow core's public API for one consumer. It moves to core, with its own error type, when a second service crate streams bodies.
 
@@ -81,11 +90,20 @@ Examples, one per feature area so each stays short: `quickstart`, `upload_option
 
 Still planned: see [[blob#Implementation Status]].
 
+### vercel-context
+
+The request being handled, shared by every SDK crate: [[crates/vercel-context/src/lib.rs#RequestContext]] holds its headers and scopes them over a future.
+
+- `RequestContext::new(headers).scope(future)` sets a tokio task-local; `RequestContext::current()` reads it, also across `.await`s. Apps scope once per request instead of once per SDK crate.
+- Spawned tasks do not inherit the scope; background work is wrapped in `ctx.scope(..)` again.
+- `Debug` prints header names only: values such as `x-vercel-oidc-token` are credentials.
+- Its own crate (http and tokio's `rt` only) rather than part of vercel-core, which stays free of tokio's runtime and of request state.
+
 ### vercel-oidc
 
 Finds the deployment's Vercel OIDC token for service crates; behaviour is in [[oidc]].
 
-[[crates/vercel-oidc/src/client.rs#OidcClient]] walks the chain (request header, `VERCEL_OIDC_TOKEN`, `VERCEL_OIDC_TOKEN_FILE`, CLI-login refresh with feature `local-refresh`) and implements [[crates/vercel-core/src/token.rs#TokenProvider]]; [[crates/vercel-oidc/src/client.rs#RequestContext]] scopes a request's token. [[crates/vercel-oidc/src/claims.rs#Claims#decode]] decodes unverified claims.
+[[crates/vercel-oidc/src/client.rs#OidcClient]] walks the chain (request header, `VERCEL_OIDC_TOKEN_FILE`, `VERCEL_OIDC_TOKEN`, CLI-login refresh with feature `local-refresh`) and implements [[crates/vercel-core/src/token.rs#TokenProvider]]; it reads the request token from the shared `RequestContext`, which it re-exports. [[crates/vercel-oidc/src/claims.rs#Claims#decode]] decodes unverified claims.
 
 Examples: `quickstart` needs a linked project or `VERCEL_OIDC_TOKEN`; `request` and `configure` run anywhere. The crate docs index them.
 
