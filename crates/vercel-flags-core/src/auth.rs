@@ -38,9 +38,11 @@ impl fmt::Debug for Auth {
 /// last one a Vercel request carried (for reports and `sync()`, which run
 /// outside requests), else the OIDC client's chain.
 ///
-/// Request tokens reach it only on Vercel, where the platform sets the
-/// header (`take_snapshot` drops it elsewhere), and stay with this Flags
-/// client.
+/// Request tokens reach it only when `VERCEL` is set, where the platform
+/// sets the header (`take_snapshot` drops it elsewhere, whatever the
+/// freshness mode), and stay with this Flags client. Unlike the shared
+/// `OidcClient`, it must remember one: a usage report sent after the
+/// request ended has no other way to name the deployment.
 #[derive(Clone)]
 pub(crate) struct DeploymentOidc {
     client: OidcClient,

@@ -44,6 +44,7 @@ serde_json.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["sync", "time"] }
 tracing.workspace = true
+vercel-headers.workspace = true
 vercel-core.workspace = true
 vercel-oidc.workspace = true
 xxhash-rust.workspace = true

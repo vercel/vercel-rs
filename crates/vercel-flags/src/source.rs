@@ -4,8 +4,9 @@ use std::fmt;
 use std::marker::PhantomData;
 use std::time::Duration;
 
+use vercel_flags_core::vercel_core::env::Env;
 use vercel_flags_core::{
-    Datafile, FlagsClient, FlagsClientBuilder, MetricEnvironment, RetryPolicy, Token,
+    Datafile, FlagsClient, FlagsClientBuilder, MetricEnvironment, OidcClient, RetryPolicy, Token,
 };
 
 use crate::evaluator::EvaluatorRequest;
@@ -195,6 +196,11 @@ macro_rules! forward {
 
 impl<S: SourceMarker> VercelSourceBuilder<S> {
     forward! {
+        /// Reads configuration from this environment snapshot instead of the
+        /// process environment.
+        env(env: Env);
+        /// Looks up the deployment's OIDC token with this shared client.
+        oidc(client: OidcClient);
         /// Authenticates with this SDK key instead of `FLAGS` or OIDC.
         sdk_key(key: impl Into<Token>);
         /// Reads another project's flags with this deployment's OIDC token.

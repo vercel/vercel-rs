@@ -116,11 +116,12 @@ pub(crate) fn now_ms() -> u64 {
 
 impl Reports {
     pub(crate) fn new(
+        env: &vercel_core::env::Env,
         evaluations: bool,
         client_name: Option<String>,
         metric_environment: Option<HeaderValue>,
     ) -> Self {
-        let env = |name: &str| std::env::var(name).ok().filter(|v| !v.is_empty());
+        let env = |name: &str| env.get(name).map(str::to_owned);
         Self {
             evaluations,
             client_name,

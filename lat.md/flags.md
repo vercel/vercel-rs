@@ -29,7 +29,8 @@ JSON over HTTPS against `https://flags.vercel.com`. The client downloads the who
 A bearer credential is either an SDK key or the deployment's Vercel OIDC token; the server derives project and environment from it. OIDC lookup is the shared chain in [[oidc#Token Chain]].
 
 - SDK key: `vf_server_…` or `vf_client_…`, or a connection string `flags:…&sdkKey=vf_…` from which the key is extracted; anything else is a configuration error. Read from `FLAGS` by default.
-- A missing OIDC token is not retried; its error suggests setting `FLAGS`.
+- A missing OIDC token is not retried; its error suggests setting `FLAGS`. Other credential failures (a failed refresh, vercel-core's `CredentialsUnavailable` from a provider) are retried like transport errors.
+- `FlagsClientBuilder::oidc` takes the app's shared `OidcClient`; otherwise one is built from the client's `Env` (never minting from a CLI login when an SDK key is set).
 - `X-Vercel-Flags-Project-Id` names another project to read with this OIDC token.
 
 ### Endpoints
@@ -155,7 +156,8 @@ let r = snapshot.evaluate("checkout", "classic", &entities);   // synchronous
 ```
 
 - `Evaluation<T>`: `value`, `reason` (`Paused`, `TargetMatch`, `RuleMatch`, `Fallthrough`, `Error`), `variant_id` and `error` (`FlagNotFound`, `TypeMismatch`, `Unavailable`, `InvalidDefinition`).
-- `headers` supplies what Node reads from the ambient request context, copied so futures stay `Send + 'static`. On Vercel the Flags client keeps the last request's OIDC token (even on cache hits), so later work without a request (reports, `sync()`) authenticates with it; it stays in that client, never in the shared `OidcClient` ([[oidc#Request Scope]]). Elsewhere any client could send that header, so it is ignored.
+- `headers` supplies what Node reads from the ambient request context, copied so futures stay `Send + 'static`. Without it, a read takes the headers of the enclosing `RequestContext` scope ([[architecture#Crates#vercel-headers]]), when the future first runs; the blocking API has no scope and needs `headers`.
+- On Vercel (`VERCEL` set) the Flags client keeps the last request's OIDC token (even on cache hits), so later work without a request (reports, a spawned `sync()`) authenticates with it; it stays in that client, never in the shared `OidcClient` ([[oidc#Request Scope]]). Elsewhere any client could send that header, so it is ignored, whatever the freshness mode: trust follows the platform, not `version_headers`.
 - `Error` follows the repo's error conventions ([[api-design#Rust Idioms]]): a `#[non_exhaustive]` enum with `status`, `api_error`, `is_unauthorized`, `is_missing_credentials` and `is_timeout`, which also look through `Shared` (one fetch failure seen by several readers). `vercel_flags::Error` forwards the same predicates.
 - `Snapshot` is the seam for higher layers: one datafile revision, evaluated without awaiting, each evaluation counted. `evaluate_with` takes the caller's value conversion, so the counted outcome is the one served.
 
@@ -189,7 +191,8 @@ Config reads are always reported; evaluation counts unless `evaluation_metrics(f
 
 | Setting | Builder | Environment | Default |
 |---|---|---|---|
-| credential | `sdk_key`, `token_provider` | `FLAGS`, then [[oidc#Token Chain]] | OIDC; a missing token fails the first fetch |
+| environment | `env` | one vercel-core `Env` snapshot, also passed to the OIDC client ([[architecture#Crates#vercel-core#Environment Snapshot]]) | taken from the process at `build()` |
+| credential | `sdk_key`, `token_provider`, `oidc` | `FLAGS`, then [[oidc#Token Chain]] | OIDC; a missing token fails the first fetch |
 | source project | `project` | — | the credential's project |
 | bootstrap | `datafile` | — | none |
 | mode | `offline`, `version_headers` | `VERCEL=1` selects header mode | stream with `sync()`, else on-read |

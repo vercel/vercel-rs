@@ -13,6 +13,7 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 use tokio::time::Instant;
 use vercel_core::token::BoxFuture;
+use vercel_headers::RequestContext;
 
 use crate::cache::Origin;
 use crate::client::Inner;
@@ -34,10 +35,14 @@ impl Context {
 }
 
 /// Loads a snapshot for one request and records the config read.
-pub(crate) async fn take_snapshot(inner: Arc<Inner>, mut request: Option<RequestInfo>) -> Snapshot {
+pub(crate) async fn take_snapshot(inner: Arc<Inner>, request: Option<RequestInfo>) -> Snapshot {
     let started = Instant::now();
+    // Without explicit headers, the enclosing request scope's, read when the
+    // future first runs.
+    let mut request = request
+        .or_else(|| RequestContext::current().map(|ctx| RequestInfo::from_headers(ctx.headers())));
     // Only Vercel sets `x-vercel-oidc-token`; elsewhere any client could.
-    if !inner.version_headers
+    if !inner.on_vercel
         && let Some(request) = &mut request
     {
         request.oidc_token = None;
@@ -103,7 +108,8 @@ macro_rules! context_setters {
 
         /// The incoming request's headers. On Vercel they carry the
         /// config-version header, the OIDC token and the request id; only
-        /// those values are kept.
+        /// those values are kept. Without this, the headers of the
+        /// enclosing [`RequestContext::scope`] are used, if any.
         pub fn headers(mut self, headers: &HeaderMap) -> Self {
             self.context.request = Some(RequestInfo::from_headers(headers));
             self

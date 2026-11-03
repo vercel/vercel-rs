@@ -578,7 +578,15 @@ A datafile given to the builder without `fetchedAt` has unknown age, so the firs
 
 On Vercel, an OIDC token from a request header is kept even when the read is served from the cache, so the usage report sent later without a request authenticates with it.
 
-Off Vercel the header is ignored. Reads outside Vercel requests (no `x-vercel-id`) record no config read.
+Off Vercel (`VERCEL` unset) the header is ignored, even with version headers turned on. Reads outside Vercel requests (no `x-vercel-id`) record no config read.
+
+### Request scopes supply headers
+
+An evaluation given no headers inside a `RequestContext` scope reads the scope's: its config read carries the scoped request id, and the later report authenticates with the scoped OIDC token.
+
+### Transient credential failures are retried
+
+A token provider failing once with `CredentialsUnavailable` does not fail the read: the fetch is retried and the flag evaluates from the fetched datafile.
 
 ### Older requests never renew a failing cache
 

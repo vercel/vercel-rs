@@ -11,7 +11,11 @@ use http::HeaderMap;
 use serde_json::json;
 use support::{MockServer, Reply, SDK_KEY, datafile, datafile_json, fetched_datafile, line, sale};
 use tokio::sync::mpsc;
-use vercel_flags_core::{EvaluationError, FlagsClient, Reason};
+use vercel_flags_core::vercel_core::env::Env;
+use vercel_flags_core::vercel_core::token::BoxFuture;
+use vercel_flags_core::{
+    EvaluationError, FlagsClient, Reason, RequestContext, Token, TokenProvider, vercel_core,
+};
 
 fn headers(pairs: &[(&'static str, &str)]) -> HeaderMap {
     let mut map = HeaderMap::new();
@@ -386,15 +390,16 @@ async fn request_oidc_tokens_authenticate_later_reports() {
     let server = MockServer::start(|_| Reply::Status(200, vec![])).await;
     // No SDK key: the client authenticates with OIDC. The datafile was
     // just fetched, so the read itself never resolves a token.
-    let on_vercel = |vercel: bool| {
+    let client_with = |env: Env, version_headers: bool| {
         FlagsClient::builder()
+            .env(env)
             .api_url(server.url())
-            .version_headers(vercel)
+            .version_headers(version_headers)
             .datafile(fetched_datafile(1, 1, sale(true)))
             .build()
             .unwrap()
     };
-    let client = on_vercel(true);
+    let client = client_with(Env::from_iter([("VERCEL", "1")]), true);
     let request = headers(&[
         ("x-vercel-oidc-token", REQUEST_OIDC_TOKEN),
         ("x-vercel-id", "iad1::req1"),
@@ -426,14 +431,85 @@ async fn request_oidc_tokens_authenticate_later_reports() {
         .count();
     assert_eq!(reads, 1);
 
-    // Off Vercel any client could send the header, so it is ignored.
-    let client = on_vercel(false);
-    client
-        .evaluate("summer-sale", false)
-        .headers(&request)
+    // Off Vercel any client could send the header, so it is ignored, even
+    // with version headers turned on.
+    for version_headers in [false, true] {
+        let client = client_with(Env::default(), version_headers);
+        client
+            .evaluate("summer-sale", false)
+            .headers(&request)
+            .await;
+        client.shutdown().await;
+        assert_eq!(server.requests_to("/v1/ingest").len(), 1);
+    }
+}
+
+// @lat: [[tests#vercel-flags-core#Request scopes supply headers]]
+#[tokio::test]
+async fn request_scopes_supply_headers() {
+    let server = MockServer::start(|_| Reply::Status(200, vec![])).await;
+    let client = FlagsClient::builder()
+        .env(Env::from_iter([("VERCEL", "1")]))
+        .api_url(server.url())
+        .datafile(fetched_datafile(1, 1, sale(true)))
+        .build()
+        .unwrap();
+    let request = headers(&[
+        ("x-vercel-oidc-token", REQUEST_OIDC_TOKEN),
+        ("x-vercel-id", "iad1::scoped"),
+    ]);
+    // No `.headers()`: the evaluation reads the enclosing scope's.
+    let value = RequestContext::new(request)
+        .scope(async { *client.evaluate("summer-sale", false).await.value() })
         .await;
+    assert!(value);
     client.shutdown().await;
-    assert_eq!(server.requests_to("/v1/ingest").len(), 1);
+    let ingest = server.requests_to("/v1/ingest");
+    assert_eq!(ingest.len(), 1);
+    assert_eq!(
+        ingest[0].header("authorization"),
+        Some(format!("Bearer {REQUEST_OIDC_TOKEN}").as_str())
+    );
+    let events = ingest[0].json();
+    let read = events
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["type"] == "FLAGS_CONFIG_READ")
+        .unwrap()
+        .clone();
+    assert_eq!(read["payload"]["vercelRequestId"], "iad1::scoped", "{read}");
+}
+
+/// Fails with a transient credential error once, then returns the SDK key.
+struct FlakyProvider(AtomicUsize);
+
+impl TokenProvider for FlakyProvider {
+    fn token(&self) -> BoxFuture<'static, vercel_core::Result<Token>> {
+        let first = self.0.fetch_add(1, Ordering::SeqCst) == 0;
+        Box::pin(async move {
+            if first {
+                Err(vercel_core::Error::credentials_unavailable(
+                    "token refresh timed out",
+                ))
+            } else {
+                Ok(Token::from(SDK_KEY))
+            }
+        })
+    }
+}
+
+// @lat: [[tests#vercel-flags-core#Transient credential failures are retried]]
+#[tokio::test]
+async fn transient_credential_failures_are_retried() {
+    let server = MockServer::start(|_| Reply::Json(200, datafile_json(1, 1, sale(true)))).await;
+    let client = server
+        .builder()
+        .token_provider(FlakyProvider(AtomicUsize::new(0)))
+        .build()
+        .unwrap();
+    assert!(*client.evaluate("summer-sale", false).await.value());
+    assert_eq!(server.requests_to("/v1/datafile").len(), 1);
 }
 
 // Real time; see above.

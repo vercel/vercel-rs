@@ -1,6 +1,6 @@
 //! What a request contributes on Vercel: the config-version header, the OIDC
-//! token and the request id. Rust has no ambient request context, so callers
-//! pass the headers.
+//! token and the request id. Callers pass the headers, or scope them with
+//! `vercel_headers::RequestContext`.
 
 use http::HeaderMap;
 use vercel_core::Token;

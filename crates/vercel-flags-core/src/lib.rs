@@ -110,6 +110,10 @@ pub use snapshot::Snapshot;
 /// Shared plumbing, re-exported so applications can configure pools and TLS.
 pub use vercel_core;
 pub use vercel_core::{RetryPolicy, TlsConfig, Token, TokenProvider};
+/// The request scope: headers scoped here reach evaluations not given any.
+pub use vercel_headers::{self, RequestContext};
+/// The OIDC token lookup, re-exported for [`FlagsClientBuilder::oidc`].
+pub use vercel_oidc::{self, OidcClient};
 
 /// The README's examples compile.
 #[cfg(doctest)]

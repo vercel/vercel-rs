@@ -17,6 +17,7 @@ use hyper_util::rt::TokioIo;
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
+use vercel_flags_core::vercel_core::env::Env;
 use vercel_flags_core::{Datafile, FlagsClient, FlagsClientBuilder, RetryPolicy};
 
 pub const SDK_KEY: &str = "vf_server_test_key";
@@ -147,6 +148,8 @@ impl MockServer {
     /// A builder pointed at this server with the test SDK key and fast retries.
     pub fn builder(&self) -> FlagsClientBuilder {
         FlagsClient::builder()
+            // Nothing from the process environment.
+            .env(Env::default())
             .sdk_key(SDK_KEY)
             .api_url(self.url())
             .version_headers(false)

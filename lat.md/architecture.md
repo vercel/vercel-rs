@@ -117,7 +117,7 @@ The Vercel Flags engine and client, a port of `@vercel/flags-core`: imperative a
 
 - `engine/`: the compiled datafile model (`model`), evaluation (`eval`, a port of `evaluate.ts`) and the JavaScript semantics it needs (`js`).
 - [[crates/vercel-flags-core/src/datafile.rs#Datafile]], [[crates/vercel-flags-core/src/snapshot.rs#Snapshot]], [[crates/vercel-flags-core/src/client.rs#FlagsClient]] with request builders in `ops`.
-- `cache` (freshness, shared refreshes), `fetch` (retries through vercel-core), `stream` (`sync()`), `report` (usage ingest), `auth`, `request` (headers a request contributes), `blocking`.
+- `cache` (freshness, shared refreshes), `fetch` (retries through vercel-core), `stream` (`sync()`), `report` (usage ingest), `auth`, `request` (headers a request contributes, given or from the request scope), `blocking`.
 
 ### vercel-flags
 

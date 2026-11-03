@@ -30,7 +30,9 @@ pub enum Error {
     #[error("invalid datafile: {0}")]
     InvalidDatafile(Cow<'static, str>),
 
-    /// No OIDC token could be found.
+    /// Looking up the OIDC token failed: none is configured
+    /// ([`is_missing_credentials`](Self::is_missing_credentials)), or a
+    /// refresh failed for now and is retried.
     #[error(transparent)]
     Oidc(#[from] vercel_oidc::Error),
 

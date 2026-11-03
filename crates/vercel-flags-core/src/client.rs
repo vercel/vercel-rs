@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use http::HeaderValue;
 use serde::de::DeserializeOwned;
+use vercel_core::env::Env;
 use vercel_core::{RetryPolicy, TlsConfig, Token, TokenProvider};
 use vercel_oidc::OidcClient;
 
@@ -57,6 +58,9 @@ pub(crate) struct Inner {
     pub(crate) timeout: Duration,
     /// Use per-request config-version headers (Vercel mode).
     pub(crate) version_headers: bool,
+    /// `VERCEL` is set: request OIDC headers come from the platform, so
+    /// they can be trusted and kept for work outside requests.
+    pub(crate) on_vercel: bool,
     pub(crate) offline: bool,
     pub(crate) swr: Duration,
     pub(crate) stale_if_error: Option<Duration>,
@@ -158,6 +162,10 @@ impl FlagsClient {
     /// reports on schedule. Runs until [`shutdown`](Self::shutdown) (or until
     /// dropped); spawn it: `tokio::spawn(client.sync())`. Nothing else in the
     /// client spawns tasks.
+    ///
+    /// A spawned task runs outside any request scope. With OIDC on Vercel it
+    /// authenticates with the last request token this client saw, else the
+    /// token file or `VERCEL_OIDC_TOKEN`.
     pub fn sync(&self) -> impl Future<Output = ()> + Send + 'static + use<> {
         Arc::clone(&self.inner).run_sync()
     }
@@ -223,8 +231,10 @@ impl MetricEnvironment {
 #[derive(Default)]
 #[must_use]
 pub struct FlagsClientBuilder {
+    env: Option<Env>,
     sdk_key: Option<Token>,
     token_provider: Option<Arc<dyn TokenProvider>>,
+    oidc: Option<OidcClient>,
     project: Option<String>,
     datafile: Option<Datafile>,
     http_client: Option<reqwest::Client>,
@@ -253,6 +263,24 @@ impl fmt::Debug for FlagsClientBuilder {
 }
 
 impl FlagsClientBuilder {
+    /// Reads configuration (`FLAGS`, `VERCEL`, `VERCEL_ENV`, …) from this
+    /// snapshot instead of the process environment: share one
+    /// [`Env`] between every SDK client, or build one from pairs in tests.
+    /// The OIDC client this builder creates reads it too.
+    pub fn env(mut self, env: Env) -> Self {
+        self.env = Some(env);
+        self
+    }
+
+    /// Looks up the deployment's OIDC token with this client instead of
+    /// one built from the environment, so the app's SDK clients share one
+    /// token file, mint and configuration. Used for authentication without
+    /// an SDK key, and for the deployment token reports carry with one.
+    pub fn oidc(mut self, client: OidcClient) -> Self {
+        self.oidc = Some(client);
+        self
+    }
+
     /// Authenticates with this SDK key (`vf_server_…`, or a `flags:`
     /// connection string) instead of `FLAGS` or OIDC. Needed outside Vercel,
     /// or to read another project's flags.
@@ -366,31 +394,44 @@ impl FlagsClientBuilder {
         self
     }
 
-    /// Builds the client. Does no I/O; fails only on invalid configuration,
-    /// e.g. an `FLAGS` value that is not an SDK key.
+    /// Builds the client, taking a snapshot of the process environment
+    /// unless [`env`](Self::env) was given. Does no I/O; fails only on
+    /// invalid configuration, e.g. an `FLAGS` value that is not an SDK key.
     pub fn build(self) -> Result<FlagsClient> {
-        let env = |name: &str| std::env::var(name).ok().filter(|v| !v.is_empty());
+        let env = self.env.unwrap_or_else(Env::from_process);
         let http = match self.http_client {
             Some(client) => client,
             None => vercel_core::http::build_client_with_tls(&self.tls.unwrap_or_default())?,
         };
         // A deployment's own token: never minted from a CLI login.
-        let deployment = || -> Result<auth::DeploymentOidc> {
-            let client = OidcClient::builder().without_local_refresh().build()?;
+        let deployment = |oidc: Option<OidcClient>| -> Result<auth::DeploymentOidc> {
+            let client = match oidc {
+                Some(client) => client,
+                None => OidcClient::builder()
+                    .env(env.clone())
+                    .without_local_refresh()
+                    .build()?,
+            };
             Ok(auth::DeploymentOidc::new(client))
         };
         let auth = if let Some(provider) = self.token_provider {
             Auth::Provider(provider)
         } else if let Some(key) = &self.sdk_key {
-            Auth::SdkKey(auth::parse_sdk_key(key)?, deployment()?)
-        } else if let Some(key) = vercel_core::env::token(auth::SDK_KEY_ENV)? {
-            Auth::SdkKey(auth::parse_sdk_key(&key)?, deployment()?)
+            Auth::SdkKey(auth::parse_sdk_key(key)?, deployment(self.oidc)?)
+        } else if let Some(key) = env.token(auth::SDK_KEY_ENV)? {
+            Auth::SdkKey(auth::parse_sdk_key(&key)?, deployment(self.oidc)?)
         } else {
-            let builder = OidcClient::builder();
-            // Minting from a CLI login reuses the client's pool.
-            #[cfg(feature = "local-refresh")]
-            let builder = builder.http_client(http.clone());
-            Auth::Oidc(auth::DeploymentOidc::new(builder.build()?))
+            let client = match self.oidc {
+                Some(client) => client,
+                None => {
+                    let builder = OidcClient::builder().env(env.clone());
+                    // Minting from a CLI login reuses the client's pool.
+                    #[cfg(feature = "local-refresh")]
+                    let builder = builder.http_client(http.clone());
+                    builder.build()?
+                }
+            };
+            Auth::Oidc(auth::DeploymentOidc::new(client))
         };
         let api_url = self
             .api_url
@@ -402,7 +443,7 @@ impl FlagsClientBuilder {
             "flags",
             env!("CARGO_PKG_VERSION"),
         ))?;
-        let vercel_env = env("VERCEL_ENV").map(|v| header_value(&v)).transpose()?;
+        let vercel_env = env.get("VERCEL_ENV").map(header_value).transpose()?;
         let metric_environment = match self.metric_environment {
             Some(env) => Some(HeaderValue::from_static(env.as_str())),
             None => vercel_env.clone(),
@@ -422,7 +463,8 @@ impl FlagsClientBuilder {
                 timeout: self.timeout.unwrap_or(FlagsClient::DEFAULT_TIMEOUT),
                 version_headers: self
                     .version_headers
-                    .unwrap_or_else(|| env("VERCEL").as_deref() == Some("1")),
+                    .unwrap_or_else(|| env.get("VERCEL") == Some("1")),
+                on_vercel: env.on_vercel(),
                 offline: self.offline,
                 swr: self
                     .swr
@@ -430,6 +472,7 @@ impl FlagsClientBuilder {
                 stale_if_error: self.stale_if_error,
                 cache: Cache::new(self.datafile),
                 reports: Reports::new(
+                    &env,
                     self.evaluation_metrics.unwrap_or(true),
                     self.client_name,
                     metric_environment,

@@ -270,6 +270,8 @@ macro_rules! forward {
 
 impl FlagsClientBuilder {
     forward! {
+        /// See [`crate::FlagsClientBuilder::env`].
+        env(env: vercel_core::env::Env);
         /// See [`crate::FlagsClientBuilder::sdk_key`].
         sdk_key(key: impl Into<Token>);
         /// See [`crate::FlagsClientBuilder::token_provider`].
