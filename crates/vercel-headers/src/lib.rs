@@ -1,4 +1,4 @@
-//! The request being handled, shared by the Vercel Rust SDKs.
+//! The current request's headers, shared by the Vercel Rust SDKs.
 //!
 //! <div class="warning">
 //!
@@ -22,7 +22,7 @@
 //!
 //! ```
 //! # async fn handle(headers: http::HeaderMap) {
-//! use vercel_context::RequestContext;
+//! use vercel_headers::RequestContext;
 //!
 //! RequestContext::new(headers)
 //!     .scope(async {
@@ -40,7 +40,7 @@
 //!
 //! ```
 //! # async fn handle() {
-//! use vercel_context::RequestContext;
+//! use vercel_headers::RequestContext;
 //!
 //! # let work = async {};
 //! let task = match RequestContext::current() {
@@ -65,7 +65,7 @@ tokio::task_local! {
     static CURRENT: RequestContext;
 }
 
-// @lat: [[architecture#Crates#vercel-context]]
+// @lat: [[architecture#Crates#vercel-headers]]
 /// The headers of the request being handled.
 ///
 /// Cheap to clone (an `Arc` inside). `Debug` prints header names, never
@@ -113,7 +113,7 @@ impl RequestContext {
     /// future, such as a callback or `spawn_blocking` work.
     ///
     /// ```
-    /// use vercel_context::RequestContext;
+    /// use vercel_headers::RequestContext;
     ///
     /// let ctx = RequestContext::new(http::HeaderMap::new());
     /// assert!(ctx.sync_scope(|| RequestContext::current().is_some()));
@@ -163,7 +163,7 @@ mod tests {
         RequestContext::current().and_then(|ctx| ctx.header("x-vercel-id").map(str::to_owned))
     }
 
-    // @lat: [[tests#vercel-context#Contexts stay with their scope]]
+    // @lat: [[tests#vercel-headers#Contexts stay with their scope]]
     #[tokio::test]
     async fn contexts_stay_with_their_scope() {
         assert_eq!(current_id(), None);

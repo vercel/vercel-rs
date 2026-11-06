@@ -1,6 +1,6 @@
-# vercel-context
+# vercel-headers
 
-The request being handled, shared by the [Vercel Rust SDKs](https://github.com/vercel/vercel-rs).
+The current request's headers, shared by the [Vercel Rust SDKs](https://github.com/vercel/vercel-rs).
 
 > **Experimental alpha.** This SDK is in early development and is published
 > only as alpha prereleases (`0.1.0-alpha.N`). Any release, including the next
@@ -15,7 +15,7 @@ the deployment's OIDC token, the request id, Flags' config versions.
 
 ```rust,no_run
 # async fn handle(headers: http::HeaderMap) {
-vercel_context::RequestContext::new(headers)
+vercel_headers::RequestContext::new(headers)
     .scope(async {
         // SDK calls in here see this request's headers.
     })

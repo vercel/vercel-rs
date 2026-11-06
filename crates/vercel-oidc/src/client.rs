@@ -7,9 +7,9 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use http::HeaderMap;
-use vercel_context::RequestContext;
 use vercel_core::token::BoxFuture;
 use vercel_core::{Token, TokenProvider};
+use vercel_headers::RequestContext;
 
 use crate::config::Env;
 use crate::file::TokenFile;

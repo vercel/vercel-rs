@@ -100,9 +100,9 @@ pub use claims::Claims;
 pub use client::{OidcClient, OidcClientBuilder, TokenRequest};
 pub use credentials::{Credentials, CredentialsRequest};
 pub use error::{Error, Result};
-/// The request being handled, from `vercel-context`: scope it once per
+/// The current request's headers, from `vercel-headers`: scope it once per
 /// request and token lookups that are not given headers use its token.
-pub use vercel_context::RequestContext;
+pub use vercel_headers::RequestContext;
 #[cfg(feature = "verify")]
 #[cfg_attr(docsrs, doc(cfg(feature = "verify")))]
 pub use verify::{Expect, IdentityRequest, VerifyRequest, bearer_token};

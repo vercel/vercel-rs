@@ -2045,14 +2045,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "vercel-context"
-version = "0.1.0-alpha.1"
-dependencies = [
- "http",
- "tokio",
-]
-
-[[package]]
 name = "vercel-core"
 version = "0.1.0-alpha.1"
 dependencies = [
@@ -2076,6 +2068,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "vercel-headers"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "http",
+ "tokio",
+]
+
+[[package]]
 name = "vercel-oidc"
 version = "0.1.0-alpha.1"
 dependencies = [
@@ -2096,8 +2096,8 @@ dependencies = [
  "thiserror",
  "tokio",
  "tracing",
- "vercel-context",
  "vercel-core",
+ "vercel-headers",
 ]
 
 [[package]]

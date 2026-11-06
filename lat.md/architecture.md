@@ -8,7 +8,7 @@ The first milestone ships only Vercel Blob: [[architecture#Crates#vercel-core]],
 
 Other Vercel services offered by other-language SDKs (headers, cache, functions, projects/deployments API, sandbox, queue, workflow, connect) are deferred. Blob authenticates with `BLOB_READ_WRITE_TOKEN` only, so headers and oidc are not blob dependencies.
 
-OIDC token lookup lives in one crate, [[oidc]], shared by service crates that authenticate with the deployment's token (Flags first, then Sandbox, Queue and Workflow), as in the other SDKs. The request being handled is shared the same way, through [[architecture#Crates#vercel-context]].
+OIDC token lookup lives in one crate, [[oidc]], shared by service crates that authenticate with the deployment's token (Flags first, then Sandbox, Queue and Workflow), as in the other SDKs. The current request's headers are shared the same way, through [[architecture#Crates#vercel-headers]].
 
 Sandbox is in planning: [[sandbox]] collects the wire protocol from the TypeScript and Python SDKs and a proposed crate shape. No sandbox crate exists yet.
 
@@ -27,7 +27,7 @@ vercel-rs/
     ├── vercel-blob/      # Blob SDK (async + `blocking` feature)
     │   ├── tests/        # wire-level tests against a scripted local server
     │   └── examples/     # one small runnable program per feature area
-    ├── vercel-context/   # the request being handled (shared scope)
+    ├── vercel-headers/   # the current request's headers (shared scope)
     ├── vercel-oidc/      # Vercel OIDC token lookup
     └── vercel/           # facade, re-exports behind features
 ```
@@ -36,7 +36,7 @@ This mirrors google-cloud-rust (shared `gax` core + per-service crates) and asyn
 
 ## Crates
 
-Each crate has a single responsibility; the dependency graph is `vercel` → `vercel-blob` → `vercel-core`, and `vercel-oidc` → `vercel-core` and `vercel-context`.
+Each crate has a single responsibility; the dependency graph is `vercel` → `vercel-blob` → `vercel-core`, and `vercel-oidc` → `vercel-core` and `vercel-headers`.
 
 ### vercel-core
 
@@ -90,14 +90,15 @@ Examples, one per feature area so each stays short: `quickstart`, `upload_option
 
 Still planned: see [[blob#Implementation Status]].
 
-### vercel-context
+### vercel-headers
 
-The request being handled, shared by every SDK crate: [[crates/vercel-context/src/lib.rs#RequestContext]] holds its headers and scopes them over a future.
+The current request's headers, shared by every SDK crate: [[crates/vercel-headers/src/lib.rs#RequestContext]] holds them and scopes them over a future.
 
 - `RequestContext::new(headers).scope(future)` sets a tokio task-local; `RequestContext::current()` reads it, also across `.await`s. Apps scope once per request instead of once per SDK crate.
 - Spawned tasks do not inherit the scope; background work is wrapped in `ctx.scope(..)` again. Synchronous code (a callback, `spawn_blocking` work) enters it with `ctx.sync_scope(|| ..)`.
 - `Debug` prints header names only: values such as `x-vercel-oidc-token` are credentials.
 - Its own crate (http and tokio's `rt` only) rather than part of vercel-core, which stays free of tokio's runtime and of request state.
+- Named like vercel-py's `vercel-headers`, which holds the request headers in one context variable for its OIDC, Passport and cache packages, so the SDKs share one name for the concept.
 
 ### vercel-oidc
 

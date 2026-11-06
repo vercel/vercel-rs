@@ -5,9 +5,9 @@ use std::future::IntoFuture;
 use std::time::Duration;
 
 use http::HeaderMap;
-use vercel_context::RequestContext;
 use vercel_core::Token;
 use vercel_core::token::BoxFuture;
+use vercel_headers::RequestContext;
 
 use crate::client::{Target, header_token};
 use crate::{Claims, Error, OidcClient, Result};

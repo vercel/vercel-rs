@@ -490,9 +490,9 @@ Explicit values are used as given; an OIDC token (environment or request) takes 
 
 A minted token is written to a new `0600` file in a `0700` directory and renamed over the cache entry, so another local user never gets a window to open it and no temporary files remain.
 
-## vercel-context
+## vercel-headers
 
-The shared request scope ([[architecture#Crates#vercel-context]]).
+The shared request scope ([[architecture#Crates#vercel-headers]]).
 
 ### Contexts stay with their scope
 

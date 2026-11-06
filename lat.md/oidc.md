@@ -24,7 +24,7 @@ The order in which `OidcClient` looks for a token; claims are decoded but not ve
 
 A request's header token is used for that request only, never stored on the client: off Vercel any client can send that header, and a stored one would authenticate other requests, or every later one if its `exp` were forged.
 
-The scope is the shared [[architecture#Crates#vercel-context]] `RequestContext` (re-exported here): `RequestContext::new(headers).scope(future)` makes the request's headers visible, through a tokio task-local, to lookups that cannot see them (an SDK client holding the `OidcClient` as a `TokenProvider`), which read `x-vercel-oidc-token` from `RequestContext::current()`. Apps scope once per request and every SDK crate sees the same headers.
+The scope is the shared [[architecture#Crates#vercel-headers]] `RequestContext` (re-exported here): `RequestContext::new(headers).scope(future)` makes the request's headers visible, through a tokio task-local, to lookups that cannot see them (an SDK client holding the `OidcClient` as a `TokenProvider`), which read `x-vercel-oidc-token` from `RequestContext::current()`. Apps scope once per request and every SDK crate sees the same headers.
 
 Explicit `.headers()` wins over the scope. Passing values explicitly stays the default ([[api-design#Rust Idioms]]); the scope exists because `TokenProvider::token()` takes no request. `tokio::spawn` inside a scope does not inherit it: background work must be wrapped in the scope again, or it falls back to the file and environment.
 

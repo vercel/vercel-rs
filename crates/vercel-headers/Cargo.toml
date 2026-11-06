@@ -1,6 +1,6 @@
 [package]
-name = "vercel-context"
-description = "Experimental alpha: the request being handled, shared by the Vercel Rust SDKs"
+name = "vercel-headers"
+description = "Experimental alpha: the current request's headers, shared by the Vercel Rust SDKs"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
