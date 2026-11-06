@@ -42,6 +42,8 @@ pub(crate) struct Jwks {
     throttled_until: AtomicU64,
     busy: AtomicBool,
     done: Notify,
+    /// Why the last fetch failed; cleared by a fetch that succeeds.
+    failure: ArcSwapOption<String>,
 }
 
 /// Releases the fetch when its caller finishes or is dropped.
@@ -67,11 +69,14 @@ impl Jwks {
             throttled_until: AtomicU64::new(0),
             busy: AtomicBool::new(false),
             done: Notify::new(),
+            failure: ArcSwapOption::empty(),
         }
     }
 
     /// The key named `kid`, fetching the key set when it is unknown or
-    /// stale; `None` if Vercel does not publish it.
+    /// stale; `None` if Vercel does not publish it. When the key set cannot
+    /// be fetched (now, or by the fetch still throttling others) and the key
+    /// is not cached, [`Error::KeysUnavailable`]: the token may be valid.
     pub(crate) async fn key(&self, http: &reqwest::Client, kid: &str) -> Result<Option<RsaKey>> {
         if let Some(key) = self.cached(kid)? {
             return Ok(Some(key));
@@ -86,6 +91,13 @@ impl Jwks {
         {
             let _release = Release(self);
             let fetched = self.fetch(http).await;
+            match &fetched {
+                Ok(()) => self.failure.store(None),
+                Err(Error::KeysUnavailable(why)) => {
+                    self.failure.store(Some(Arc::new(why.to_string())));
+                }
+                Err(_) => {}
+            }
             let key = fetched.and_then(|()| self.cached(kid));
             // Record the outcome before waiters are released.
             match &key {
@@ -99,7 +111,15 @@ impl Jwks {
         if self.busy.load(Ordering::Acquire) {
             let _ = tokio::time::timeout(TIMEOUT + Duration::from_secs(1), done).await;
         }
-        self.cached(kid)
+        match self.cached(kid)? {
+            Some(key) => Ok(Some(key)),
+            // Unknown because the keys could not be fetched, not because
+            // Vercel does not publish it.
+            None => match self.failure.load_full() {
+                Some(failure) => Err(Error::KeysUnavailable((*failure).clone().into())),
+                None => Ok(None),
+            },
+        }
     }
 
     fn throttled(&self) -> bool {
@@ -125,7 +145,7 @@ impl Jwks {
 
     async fn fetch(&self, http: &reqwest::Client) -> Result<()> {
         let failed = |what: &str| {
-            Error::Verification(format!("could not fetch {}: {what}", self.url).into())
+            Error::KeysUnavailable(format!("could not fetch {}: {what}", self.url).into())
         };
         let mut response = http
             .get(self.url.clone())

@@ -366,6 +366,51 @@ async fn failed_mints_throttle_every_lookup() {
     assert_eq!(server.requests().len(), 1);
 }
 
+// @lat: [[tests#vercel-oidc#A refused target throttles only itself]]
+#[tokio::test]
+async fn a_refused_target_throttles_only_itself() {
+    let dev = Dev::new();
+    let server = MockServer::start(|request: &support::Recorded| {
+        if request.uri.contains("/projects/denied/") {
+            Reply::Status(403, vec![])
+        } else if request.uri.contains("/projects/gone/") {
+            Reply::Status(404, vec![])
+        } else {
+            minted("ok")
+        }
+    })
+    .await;
+    let oidc = dev.builder(&server).build().unwrap();
+    let denied = oidc.token().project("denied").team("t").await.unwrap_err();
+    assert!(denied.to_string().contains("`denied`"), "{denied}");
+    let gone = oidc.token().project("gone").team("t").await.unwrap_err();
+    assert_eq!(gone.status().map(|s| s.as_u16()), Some(404), "{gone}");
+    // Another target still mints, and gets neither failure.
+    oidc.token().project("ok").team("t").await.unwrap();
+    assert_eq!(server.requests().len(), 3);
+    // The refused targets stay throttled, with their own failures.
+    let again = oidc.token().project("denied").team("t").await.unwrap_err();
+    assert!(again.to_string().contains("`denied`"), "{again}");
+    assert!(again.is_missing_credentials(), "{again}");
+    let again = oidc.token().project("gone").team("t").await.unwrap_err();
+    assert!(again.to_string().contains("moments ago"), "{again}");
+    // The same project in another team is another target.
+    oidc.token().project("denied").team("u").await.unwrap_err();
+    assert_eq!(server.requests().len(), 4);
+
+    // A rejected login throttles every target.
+    let dev = Dev::new();
+    let server = MockServer::start(|_| Reply::Status(401, vec![])).await;
+    let oidc = dev.builder(&server).build().unwrap();
+    oidc.token().project("a").team("t").await.unwrap_err();
+    let other = oidc.token().project("b").team("t").await.unwrap_err();
+    assert!(
+        other.to_string().contains("rejected the CLI login"),
+        "{other}"
+    );
+    assert_eq!(server.requests().len(), 1);
+}
+
 // @lat: [[tests#vercel-oidc#Expiring environment tokens yield to a local refresh]]
 #[tokio::test]
 async fn expiring_environment_tokens_yield_to_a_local_refresh() {

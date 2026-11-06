@@ -67,7 +67,8 @@
 //! keys, issuer, time and Vercel claims) and derives a stable identity with
 //! `OidcClient::identity`. Without it, tokens are only decoded
 //! ([`Claims::decode`]): fine for tokens this process sends, never for ones
-//! it accepts.
+//! it accepts. [`Error::KeysUnavailable`] means Vercel's keys could not be
+//! fetched, not that the token is bad: answer 503 rather than 401.
 //!
 //! ```no_run
 //! # #[cfg(feature = "verify")]
@@ -104,7 +105,7 @@ pub use error::{Error, Result};
 pub use vercel_context::RequestContext;
 #[cfg(feature = "verify")]
 #[cfg_attr(docsrs, doc(cfg(feature = "verify")))]
-pub use verify::{Expect, IdentityRequest, Issuer, VerifyRequest, bearer_token};
+pub use verify::{Expect, IdentityRequest, VerifyRequest, bearer_token};
 
 /// The README's examples compile.
 #[cfg(doctest)]

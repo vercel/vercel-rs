@@ -33,6 +33,12 @@ pub enum Error {
     #[error("the Vercel OIDC token failed verification: {0}")]
     Verification(Cow<'static, str>),
 
+    /// Vercel's signing keys could not be fetched (feature `verify`), so a
+    /// received token could not be checked either way: the token may well be
+    /// valid. Transient; a server should answer 503, not 401.
+    #[error("Vercel's signing keys are unavailable: {0}")]
+    KeysUnavailable(Cow<'static, str>),
+
     /// Shared plumbing failed: HTTP, an API error response, configuration.
     #[error(transparent)]
     Core(#[from] vercel_core::Error),
@@ -43,6 +49,24 @@ impl Error {
     /// transient failure; retrying will not help.
     pub fn is_missing_credentials(&self) -> bool {
         matches!(self, Self::Missing(_))
+    }
+
+    /// `true` if the failure is temporary and the same call may succeed
+    /// later: a failed refresh, unavailable signing keys, or a transport
+    /// error, timeout, 429 or 5xx from a Vercel service. `false` for missing
+    /// credentials, invalid or rejected tokens, and configuration errors.
+    pub fn is_transient(&self) -> bool {
+        match self {
+            Self::Refresh(_) | Self::KeysUnavailable(_) => true,
+            Self::Core(vercel_core::Error::CredentialsUnavailable(_)) => true,
+            Self::Core(err) => {
+                matches!(err, vercel_core::Error::Http(err) if vercel_core::retry::is_transient(err))
+                    || err.status().is_some_and(|status| {
+                        status.is_server_error() || status == StatusCode::TOO_MANY_REQUESTS
+                    })
+            }
+            _ => false,
+        }
     }
 
     /// The HTTP status, if the error came from a response.
@@ -74,7 +98,9 @@ impl From<Error> for vercel_core::Error {
         match err {
             Error::Core(err) => err,
             Error::Missing(message) => vercel_core::Error::missing_credentials(message),
-            err @ Error::Refresh(_) => vercel_core::Error::credentials_unavailable(err),
+            err @ (Error::Refresh(_) | Error::KeysUnavailable(_)) => {
+                vercel_core::Error::credentials_unavailable(err)
+            }
             // Only `Claims::decode` and verification report these: the
             // chain passes tokens it cannot decode on as they are.
             err @ (Error::Invalid(_) | Error::Verification(_)) => {

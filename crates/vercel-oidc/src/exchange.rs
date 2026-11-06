@@ -12,9 +12,10 @@ use arc_swap::ArcSwap;
 use http::StatusCode;
 use secrecy::zeroize::Zeroizing;
 use serde_json::Value;
+use vercel_core::Token;
 use vercel_core::retry::{self, RetryDecision};
-use vercel_core::{RetryPolicy, Token};
 
+use crate::client::Inner;
 use crate::{Error, Result};
 
 /// Exchanged tokens kept; the least recently used goes first.
@@ -63,14 +64,21 @@ impl ExchangeCache {
         self.hasher.hash_one((token.expose(), audience, jti))
     }
 
-    fn get(&self, token: &Token, audience: &str, jti: Option<&str>) -> Option<Token> {
+    /// The exchanged token for these inputs, if it is still valid at `need`.
+    fn get(
+        &self,
+        token: &Token,
+        audience: &str,
+        jti: Option<&str>,
+        need: SystemTime,
+    ) -> Option<Token> {
         let entries = self.entries.load();
         let entry = entries.get(&self.key(token, audience, jti))?;
         // The hash only finds the entry; the inputs must match exactly.
         let same = entry.token.expose() == token.expose()
             && entry.audience == audience
             && entry.jti.as_deref() == jti;
-        if !same || entry.expires_at <= SystemTime::now() {
+        if !same || entry.expires_at <= need {
             return None;
         }
         entry.used.store(
@@ -115,35 +123,32 @@ impl ExchangeCache {
     }
 }
 
-/// Exchanges `token` for one with `options.audience`, using the cache unless
-/// told to skip it.
+/// Exchanges `token` for one with `options.audience` that is valid at `need`
+/// (the caller's expiration buffer), using the cache unless told to skip it.
 pub(crate) async fn exchange(
-    http: &reqwest::Client,
-    url: &reqwest::Url,
-    retry: &RetryPolicy,
-    cache: &ExchangeCache,
+    client: &Inner,
     token: &Token,
     audience: &str,
     options: &Exchange,
+    need: SystemTime,
 ) -> Result<Token> {
+    let cache = &client.exchanged;
     let jti = options.jti.as_deref();
     if !options.skip_cache
-        && let Some(cached) = cache.get(token, audience, jti)
+        && let Some(cached) = cache.get(token, audience, jti, need)
     {
         return Ok(cached);
     }
-    let mut url = url.clone();
+    let http = client.http.client()?;
+    let mut url = client.oidc_url.clone();
     url.path_segments_mut()
         .map_err(|_| Error::Refresh("invalid OIDC URL".into()))?
         .pop_if_empty()
         .push("~token");
-    let mut body = serde_json::json!({ "token": token.expose(), "aud": audience });
-    if let Some(jti) = jti {
-        body["jti"] = Value::from(jti);
-    }
-    let body = Zeroizing::new(body.to_string());
+    let body = request_body(token, audience, jti)?;
     let user_agent = vercel_core::http::user_agent("oidc", env!("CARGO_PKG_VERSION"));
-    let (exchanged, expiry) = retry
+    let result = client
+        .retry
         .run(
             |_attempt| {
                 let request = http
@@ -152,20 +157,21 @@ pub(crate) async fn exchange(
                     .header(http::header::ACCEPT, "application/json")
                     .header(http::header::USER_AGENT, &user_agent)
                     .timeout(TIMEOUT)
-                    .body(body.to_string());
+                    // Shares the one buffer: no copy per attempt.
+                    .body(body.clone());
                 async move { exchange_once(request).await }
             },
             Failure::decision,
         )
-        .await
-        .map_err(Failure::into_error)?;
+        .await;
+    wipe(body);
+    let (exchanged, expiry) = result.map_err(Failure::into_error)?;
     // `expiry` is the exchanged token's `exp`; cached only when it is given
     // and in the future.
-    if let Some(expires_at) = expiry
+    let expires_at = expiry
         .and_then(|secs| Duration::try_from_secs_f64(secs).ok())
-        .and_then(|secs| UNIX_EPOCH.checked_add(secs))
-        .filter(|at| *at > SystemTime::now())
-    {
+        .and_then(|secs| UNIX_EPOCH.checked_add(secs));
+    if let Some(expires_at) = expires_at.filter(|at| *at > SystemTime::now()) {
         cache.insert(Entry {
             token: token.clone(),
             audience: audience.to_owned(),
@@ -175,7 +181,50 @@ pub(crate) async fn exchange(
             used: AtomicU64::new(0),
         });
     }
+    // The buffer is a hard requirement: a token the service issued for less
+    // time is not handed out (it stays cached for callers that need less).
+    if expires_at.is_some_and(|at| at <= need) {
+        return Err(Error::missing(
+            "the exchanged token expires within the requested expiration buffer",
+        ));
+    }
     Ok(exchanged)
+}
+
+#[derive(serde::Serialize)]
+struct RequestBody<'a> {
+    token: &'a str,
+    aud: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    jti: Option<&'a str>,
+}
+
+/// The request body, which holds the source token: written once into a
+/// buffer sized so it never reallocates (which would leave unwiped copies),
+/// then shared by every attempt and wiped by [`wipe`].
+fn request_body(token: &Token, audience: &str, jti: Option<&str>) -> Result<bytes::Bytes> {
+    let body = RequestBody {
+        token: token.expose(),
+        aud: audience,
+        jti,
+    };
+    // JSON escapes at most six bytes per input byte.
+    let inputs = body.token.len() + audience.len() + jti.map_or(0, str::len);
+    let mut buffer = Vec::with_capacity(inputs * 6 + 64);
+    if let Err(err) = serde_json::to_writer(&mut buffer, &body) {
+        secrecy::zeroize::Zeroize::zeroize(&mut buffer);
+        return Err(Error::Refresh(
+            format!("could not encode the exchange: {err}").into(),
+        ));
+    }
+    Ok(bytes::Bytes::from(buffer))
+}
+
+/// Wipes the request body once no attempt holds it any more.
+fn wipe(body: bytes::Bytes) {
+    if let Ok(mut buffer) = body.try_into_mut() {
+        secrecy::zeroize::Zeroize::zeroize(buffer.as_mut());
+    }
 }
 
 enum Failure {
@@ -271,8 +320,12 @@ mod tests {
         assert_eq!(cache.len(), MAX_ENTRIES);
         // The most recent entries stay.
         let last = Token::from(format!("t{}", MAX_ENTRIES + 4));
-        assert!(cache.get(&last, "aud", None).is_some());
-        assert!(cache.get(&last, "other", None).is_none());
-        assert!(cache.get(&last, "aud", Some("jti")).is_none());
+        let now = SystemTime::now();
+        assert!(cache.get(&last, "aud", None, now).is_some());
+        assert!(cache.get(&last, "other", None, now).is_none());
+        assert!(cache.get(&last, "aud", Some("jti"), now).is_none());
+        // Entries that would expire before the caller's buffer are misses.
+        let later = now + Duration::from_secs(120);
+        assert!(cache.get(&last, "aud", None, later).is_none());
     }
 }

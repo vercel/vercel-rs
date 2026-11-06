@@ -71,6 +71,31 @@ async fn exchanges_for_an_audience_and_caches_until_expiry() {
     assert_eq!(server.requests().len(), 4);
 }
 
+// @lat: [[tests#vercel-oidc#Exchanged tokens honour the expiration buffer]]
+#[tokio::test]
+async fn exchanged_tokens_honour_the_expiration_buffer() {
+    let soon = in_an_hour() - 3600 + 30;
+    let server =
+        MockServer::start(move |_| Reply::Json(200, json!({ "token": "short", "expiry": soon })))
+            .await;
+    let oidc = client(&server);
+    oidc.token().audience("api://x").await.unwrap();
+    // A cached token that would expire within the buffer is not served: the
+    // exchange runs again, and its 30-second token is refused too.
+    let err = oidc
+        .token()
+        .audience("api://x")
+        .expiration_buffer(Duration::from_secs(300))
+        .await
+        .unwrap_err();
+    assert!(err.is_missing_credentials(), "{err}");
+    assert!(err.to_string().contains("expiration buffer"), "{err}");
+    assert_eq!(server.requests().len(), 2);
+    // Callers needing less still get the cached one.
+    oidc.token().audience("api://x").await.unwrap();
+    assert_eq!(server.requests().len(), 2);
+}
+
 #[tokio::test]
 async fn tokens_without_expiry_are_not_cached() {
     let server = MockServer::start(|_| Reply::Json(200, json!({ "token": "exchanged" }))).await;

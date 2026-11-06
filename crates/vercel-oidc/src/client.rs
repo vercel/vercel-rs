@@ -73,9 +73,9 @@ pub(crate) struct Inner {
     file: TokenFile,
     expiration_buffer: Duration,
     target: Target,
-    oidc_url: reqwest::Url,
-    retry: vercel_core::RetryPolicy,
-    exchanged: crate::exchange::ExchangeCache,
+    pub(crate) oidc_url: reqwest::Url,
+    pub(crate) retry: vercel_core::RetryPolicy,
+    pub(crate) exchanged: crate::exchange::ExchangeCache,
     #[cfg(feature = "local-refresh")]
     refresh: crate::refresh::LocalRefresh,
     #[cfg(feature = "verify")]
@@ -240,16 +240,9 @@ impl TokenRequest {
                 return inner.resolve(header, buffer, &target, true).await;
             };
             let token = inner.resolve(header, buffer, &target, true).await?;
-            crate::exchange::exchange(
-                &inner.http.client()?,
-                &inner.oidc_url,
-                &inner.retry,
-                &inner.exchanged,
-                &token,
-                audience,
-                &exchange,
-            )
-            .await
+            let now = SystemTime::now();
+            let need = now.checked_add(buffer).unwrap_or(now);
+            crate::exchange::exchange(inner, &token, audience, &exchange, need).await
         }
     }
 }

@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use support::{MockServer, Reply};
-use vercel_oidc::{Expect, Issuer, OidcClient};
+use vercel_oidc::{Error, Expect, OidcClient};
 
 fn jwks(document: &str) -> Reply {
     Reply::Json(200, serde_json::from_str(document).unwrap())
@@ -65,12 +65,10 @@ async fn verifies_signature_issuer_time_and_claims() {
         .project_id(Expect::one_of(["prj_0", "prj_1"]))
         .await
         .unwrap();
-    // Passport tokens need the Passport issuer family.
-    assert!(oidc.verify(fixtures::PASSPORT).await.is_err());
-    oidc.verify(fixtures::PASSPORT)
-        .issuer(Issuer::Passport)
-        .await
-        .unwrap();
+    // Passport tokens share the signing key but are not OIDC tokens.
+    let err = oidc.verify(fixtures::PASSPORT).await.unwrap_err();
+    assert!(err.to_string().contains("issuer"), "{err}");
+    assert!(oidc.identity(fixtures::PASSPORT).await.is_err());
     // Keys are cached: one fetch for all of the above.
     assert_eq!(server.requests().len(), 1);
 }
@@ -182,6 +180,36 @@ async fn key_rotations_are_fetched_unknown_keys_throttled() {
         check.await.unwrap().unwrap();
     }
     assert_eq!(server.requests().len(), 1);
+}
+
+// @lat: [[tests#vercel-oidc#Unavailable keys are not invalid tokens]]
+#[tokio::test]
+async fn unavailable_keys_are_not_invalid_tokens() {
+    let server = MockServer::start(|_| Reply::Status(503, vec![])).await;
+    let oidc = client(&server, DEPLOYMENT);
+    for _ in 0..2 {
+        // Also while the failed fetch throttles fetching.
+        let err = oidc.verify(fixtures::VALID).await.unwrap_err();
+        assert!(matches!(err, Error::KeysUnavailable(_)), "{err:?}");
+        assert!(err.is_transient(), "{err}");
+        assert!(err.to_string().contains("503"), "{err}");
+    }
+    assert_eq!(server.requests().len(), 1);
+    // An unreadable key set is unavailable too.
+    let server = MockServer::start(|_| Reply::Json(200, serde_json::json!({ "nope": 1 }))).await;
+    let err = client(&server, DEPLOYMENT)
+        .identity(fixtures::VALID)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, Error::KeysUnavailable(_)), "{err:?}");
+    // A key Vercel does not publish is a verification failure.
+    let server = MockServer::start(|_| jwks(fixtures::JWKS_K1)).await;
+    let err = client(&server, DEPLOYMENT)
+        .verify(fixtures::ROTATED)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, Error::Verification(_)), "{err:?}");
+    assert!(!err.is_transient());
 }
 
 // @lat: [[tests#vercel-oidc#Identities match the other SDKs]]

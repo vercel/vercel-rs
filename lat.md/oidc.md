@@ -18,7 +18,7 @@ The order in which `OidcClient` looks for a token; claims are decoded but not ve
 - `expiration_buffer` (on the builder or per request, default zero) is a hard requirement: tokens expiring sooner are skipped, so a caller can ask for one that outlives a long job.
 - A token that is not a JWT has no expiry to check and is passed on as is.
 - The environment, home and working directory come from one vercel-core `Env` snapshot ([[architecture#Crates#vercel-core#Environment Snapshot]]), taken when the client is built unless `OidcClientBuilder::env` supplies one, so no lookup reads process state and every path is testable without touching it.
-- Through `TokenProvider`, missing credentials (including an expired, rejected or keyring CLI login) become vercel-core's `MissingCredentials`, and a failed refresh becomes `CredentialsUnavailable` with the original error as its source, so callers can tell a transient failure from a permanent one.
+- Through `TokenProvider`, missing credentials (including an expired, rejected or keyring CLI login) become vercel-core's `MissingCredentials`, and a failed refresh (or unavailable signing keys) becomes `CredentialsUnavailable` with the original error as its source, so callers can tell a transient failure from a permanent one.
 
 ## Request Scope
 
@@ -41,7 +41,7 @@ Outside Vercel (`VERCEL` unset) a token is minted from the developer's Vercel CL
 1. The project and team are the builder's or request's `project`/`team` (ids or slugs), which win over `.vercel/project.json` found by walking up from `project_dir` (default: the working directory); the file fills in whichever is missing, and a project alone is enough when nothing is linked. Names that could leave the cache directory are ignored.
 2. A token minted earlier by this client for the same project and team, or cached in `<data dir>/com.vercel.token/<project>.json`, is used until 15 minutes before it expires, and after that only if minting fails.
 3. Otherwise the CLI's login mints one with `POST <api_url>/v1/projects/<project>/token?source=vercel-oidc-refresh&teamId=<team>` (default `https://api.vercel.com`), retried through vercel-core's policy (transport errors, 429 after `Retry-After`, 5xx). A rejected login (401/403) is not retried. Concurrent lookups share one mint (a caller that wins the flight first checks for a token minted meanwhile), and the response body is capped and wiped.
-4. A failed mint pauses minting for 30 s, whether or not a cached token exists: lookups in that window get the same failure (a rejected login stays missing credentials) or the still-valid cached token, without a request.
+4. A failed mint pauses minting for 30 s, whether or not a cached token exists: lookups in that window get the same failure (a rejected login stays missing credentials) or the still-valid cached token, without a request. A failure about the login, the API or the network (401, 429, 5xx, transport) pauses every target; a refusal of one target's request (403, other 4xx) pauses only that project and team, so other targets still mint and never see its error.
 5. The token is written to a new `0600` file in a `0700` directory and renamed into place, on the blocking pool, so another local user never gets a window to open it and readers never see a partial file.
 
 The disk cache holds only the linked project's tokens, named by its id, which is globally unique and the name other Vercel tools share. Tokens for an explicit `project` or `team` are kept in memory, keyed by both (at most 16 targets): a slug names a project only within its team, so one file per slug could hand one team's token to another.
@@ -73,6 +73,8 @@ Each is left out on purpose, until a consumer needs it.
 
 - `POST <oidc_url>/~token` (default `https://oidc.vercel.com`) with `{token, aud, jti?}`, retried like the mint (transport errors, 429, 5xx); other failures keep their status.
 - Exchanged tokens are cached by token, audience and `jti` until the response's `expiry`, at most 1000 of them (least recently used evicted), in a lock-free copy-on-write map; responses without `expiry` are not cached, and `skip_cache()` exchanges again.
+- `expiration_buffer` holds here too: a cached token expiring within it is a miss, and a fresh one that does not outlast it is refused as missing credentials (it stays cached for callers that need less).
+- The request body holds the source token, so it is written once into a buffer that never reallocates, shared by every retry and wiped when the exchange ends.
 - `jti` and `skip_cache` without an audience are a configuration error.
 
 ## Credentials
@@ -80,7 +82,7 @@ Each is left out on purpose, until a consumer needs it.
 `oidc.credentials()` resolves a token with the project and team it acts for, for APIs that take ids (Sandbox).
 
 1. Explicit `token`, `project_id` and `team_id`, when all three are given.
-2. Else the OIDC token (request, the token file, `VERCEL_OIDC_TOKEN`; never a local refresh), with each id from an explicit value, `VERCEL_PROJECT_ID`/`VERCEL_TEAM_ID`, or the token's `project_id`/`owner_id` claims.
+2. Else the OIDC token (request, the token file, `VERCEL_OIDC_TOKEN`; never a local refresh). Explicit ids win; the others come as a pair from one source, `VERCEL_PROJECT_ID` and `VERCEL_TEAM_ID` when both are set, else the token's `project_id` and `owner_id` claims, so a project is never paired with another source's team.
 3. Else `VERCEL_TOKEN` with `VERCEL_PROJECT_ID` and `VERCEL_TEAM_ID`; anything missing is an error naming what to set.
 
 ## Verification
@@ -92,12 +94,14 @@ Feature `verify` checks tokens a service *receives*, and is deliberately narrow 
 1. The header must say `RS256` and name a `kid`; `crit` is rejected. The token's own `alg` never selects a verifier, so `none` and HMAC confusion cannot happen.
 2. The key is the RSA key Vercel publishes under that `kid` at `<oidc_url>/.well-known/jwks` (default `https://oidc.vercel.com`); no other key is tried, and the URL never comes from the token. The signature is checked with the TLS provider's crypto (aws-lc-rs, else ring), so no crates are added.
 3. Only then is the payload read: `exp` is required; `exp`, `nbf` and `iat` are checked with a 60 s leeway (`leeway`).
-4. The issuer is pinned to a closed family (`Issuer::Oidc`: `https://oidc.vercel.com` or `https://oidc.vercel.com/<team>`; `Issuer::Passport` likewise), so a lookalike host never matches.
+4. The issuer is pinned to `https://oidc.vercel.com` or `https://oidc.vercel.com/<team>`, so a lookalike host never matches.
 5. `aud` must contain an expected audience when any is given; `project_id` and `environment` must match their expectations (default `VERCEL_PROJECT_ID` and `VERCEL_TARGET_ENV`/`VERCEL_ENV`), and `owner_id` when given.
 
 - Verification fails closed before any request when the expected project or environment is unknown.
 - `Expect::Any` accepts any project only together with an expected owner or audience, so a token from any Vercel project cannot pass.
 - Keys are trusted for 10 minutes. An unknown `kid` triggers a refetch, so rotations are picked up at once, but a fetch that fails or still lacks the key throttles fetching for 30 s. Concurrent misses share one fetch; the key set is capped at 512 KiB.
+- A key set that cannot be fetched or read is `Error::KeysUnavailable`, never `Verification`, also for lookups during the throttle that follows: the token may be valid, so a server answers 503 rather than 401. `Error::is_transient` tells such failures from permanent ones.
+- Passport tokens are not accepted. They share the signing key, so keeping them apart needs `typ == "passport"` and their own claim shape; Passport verification can be added as its own request when a consumer needs it.
 
 `oidc.identity(token)` verifies signature, issuer and time only, and returns the SHA-256 (hex) of canonical JSON over `aud` (sorted), `environment`, `iss`, `owner_id`, `project_id` and `sub` (`null` when absent), with sorted keys, compact separators and non-ASCII escaped as `\uXXXX`. Every Vercel SDK computes the same digest, so identity-scoped state can be shared; it is not an authorization check.
 

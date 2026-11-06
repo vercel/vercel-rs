@@ -422,6 +422,10 @@ Builder `project`/`team` mint without reading `.vercel/project.json`, a request 
 
 After a failed mint, lookups within 30 s fail at once without a request even when no cached token exists; a rejected login (401) stays a missing-credentials error while throttled.
 
+### A refused target throttles only itself
+
+A 403 or 404 for one project and team throttles only that target, with its own error; other targets, including the same project in another team, still mint, while a rejected login (401) throttles every target.
+
 ### Team overrides never share tokens
 
 The same project slug for two teams mints two tokens; each is reused from memory for its own target only, and neither is written to the shared disk cache.
@@ -444,7 +448,7 @@ With `VERCEL` set, local refresh is skipped: no project walk, no CLI login and n
 
 ### Verifies signature, issuer, time and claims
 
-A token signed by a published key verifies with the deployment's project and environment, narrows by owner, audience and accepted values, needs `Issuer::Passport` for Passport tokens, and all of it costs one key fetch.
+A token signed by a published key verifies with the deployment's project and environment, narrows by owner, audience and accepted values, rejects Passport tokens signed with the same key, and all of it costs one key fetch.
 
 ### Rejects forged, stale and confused tokens
 
@@ -458,6 +462,10 @@ Without a known project or environment, verification fails before any request; `
 
 A token naming a newly published key triggers one refetch and verifies; a key that is never published costs one fetch per throttle interval; concurrent misses share one fetch.
 
+### Unavailable keys are not invalid tokens
+
+A key set that fails to fetch (503) or is unreadable is `KeysUnavailable` and transient, also during the throttle after it without a request; a key Vercel does not publish stays a `Verification` failure.
+
 ### Identities match the other SDKs
 
 `identity` returns the digest the reference implementation computes, including sorted audiences and escaped non-ASCII claims, and still rejects expired or tampered tokens.
@@ -466,13 +474,17 @@ A token naming a newly published key triggers one refetch and verifies; a key th
 
 The exchange posts the deployment's token, audience and `jti` to `/~token`, reuses the result for the same inputs until its `expiry`, exchanges again for other inputs or with `skip_cache`, and never caches results without `expiry`.
 
+### Exchanged tokens honour the expiration buffer
+
+A cached exchanged token that would expire within the requested buffer is not served: the exchange runs again, a fresh token that is still too short is refused as missing credentials, and callers needing less keep the cached one.
+
 ### Exchange failures keep their status
 
 A `503` is retried; a `400` is not and keeps its status; `jti` without an audience fails before any request.
 
 ### Credentials come from values, OIDC, then VERCEL_TOKEN
 
-Explicit values are used as given; an OIDC token (from the environment or the request) takes its ids from the environment, else its claims; otherwise `VERCEL_TOKEN` needs both ids, and `Debug` never shows the token.
+Explicit values are used as given; an OIDC token (environment or request) takes both ids from the environment when it has both, else both from its claims; otherwise `VERCEL_TOKEN` needs both ids. `Debug` hides the token.
 
 ### Cached tokens are private from creation
 
@@ -484,7 +496,7 @@ The shared request scope ([[architecture#Crates#vercel-context]]).
 
 ### Contexts stay with their scope
 
-`RequestContext::current()` sees the innermost scope across `.await`s and nothing outside it; a spawned task sees no context unless wrapped in the scope again.
+`RequestContext::current()` sees the innermost scope across `.await`s and nothing outside it; a spawned task sees no context unless wrapped in the scope again; synchronous code, also on the blocking pool, enters it with `sync_scope`.
 
 ## Release notices
 

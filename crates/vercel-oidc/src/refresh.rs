@@ -7,10 +7,10 @@
 use std::path::{Path, PathBuf};
 use std::pin::pin;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use arc_swap::{ArcSwap, ArcSwapOption};
+use arc_swap::ArcSwap;
 use http::StatusCode;
 use secrecy::zeroize::Zeroizing;
 use tokio::sync::Notify;
@@ -39,8 +39,6 @@ pub(crate) struct LocalRefresh {
     pub(crate) project_dir: Option<PathBuf>,
     pub(crate) data_dir: Option<PathBuf>,
     pub(crate) cli_config_dir: Option<PathBuf>,
-    /// Seconds since the epoch before which no mint is attempted.
-    next_mint: AtomicU64,
     flight: Flight,
 }
 
@@ -51,8 +49,9 @@ struct Flight {
     done: Notify,
     /// Tokens minted by this client, newest first, at most one per target.
     minted: ArcSwap<Vec<Arc<Minted>>>,
-    /// Why the last mint failed, repeated while minting is throttled.
-    failure: ArcSwapOption<Failure>,
+    /// Recent mint failures, repeated while they throttle minting: at most
+    /// one for the whole client and one per target.
+    failures: ArcSwap<Vec<Arc<Failure>>>,
 }
 
 /// A token minted for one project of one team: slugs are unique only within
@@ -66,8 +65,33 @@ struct Minted {
 
 /// A failed mint, as far as it can be repeated to later callers.
 struct Failure {
+    /// The project and team it was for, when only that target is affected;
+    /// `None` when the login or the API failed, which affects every target.
+    target: Option<(String, Option<String>)>,
+    /// Seconds since the epoch until which it throttles minting.
+    until: u64,
     missing: bool,
     message: String,
+}
+
+impl Failure {
+    fn applies_to(&self, project: &Project, now: u64) -> bool {
+        now < self.until
+            && self
+                .target
+                .as_ref()
+                .is_none_or(|(id, team)| *id == project.id && *team == project.team)
+    }
+}
+
+/// What a failed mint says something about.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Scope {
+    /// The login, the API or the network: every target would fail too.
+    Client,
+    /// Only the project and team it was for (a 403, or another rejection of
+    /// that request).
+    Target,
 }
 
 /// Releases the flight when the minting caller finishes or is dropped.
@@ -108,7 +132,6 @@ impl LocalRefresh {
             project_dir: None,
             data_dir: None,
             cli_config_dir: None,
-            next_mint: AtomicU64::new(0),
             flight: Flight::default(),
         }
     }
@@ -155,7 +178,7 @@ impl LocalRefresh {
             None => None,
         };
         if let Some(cached) = &cached
-            && (valid_at(cached, fresh) || self.throttled())
+            && (valid_at(cached, fresh) || self.failure(&project).is_some())
         {
             return Ok(Some(cached.clone()));
         }
@@ -183,28 +206,62 @@ impl LocalRefresh {
         }
     }
 
-    fn throttled(&self) -> bool {
-        now_secs() < self.next_mint.load(Ordering::Relaxed)
+    /// The recent failure that still throttles minting for `project`: one
+    /// for the whole client, or one for this target.
+    fn failure(&self, project: &Project) -> Option<Arc<Failure>> {
+        let now = now_secs();
+        self.flight
+            .failures
+            .load()
+            .iter()
+            .find(|failure| failure.applies_to(project, now))
+            .cloned()
     }
 
-    /// While a recent failure throttles minting, that failure again.
-    fn throttled_error(&self) -> Option<Error> {
-        if !self.throttled() {
-            return None;
-        }
-        Some(match self.flight.failure.load_full() {
-            Some(failure) if failure.missing => Error::missing(failure.message.clone()),
-            Some(failure) => Error::Refresh(
+    /// While a recent failure throttles minting for `project`, that failure
+    /// again.
+    fn throttled_error(&self, project: &Project) -> Option<Error> {
+        let failure = self.failure(project)?;
+        Some(match failure.missing {
+            true => Error::missing(failure.message.clone()),
+            false => Error::Refresh(
                 format!(
                     "minting a token from the Vercel CLI login failed moments ago: {}",
                     failure.message
                 )
                 .into(),
             ),
-            None => Error::Refresh(
-                "minting a token from the Vercel CLI login failed moments ago".into(),
-            ),
         })
+    }
+
+    /// Throttles minting after a failure: for every target, or only for
+    /// `project`'s.
+    fn record_failure(&self, project: &Project, err: &Error, scope: Scope) {
+        let now = now_secs();
+        let failure = Arc::new(Failure {
+            target: match scope {
+                Scope::Client => None,
+                Scope::Target => Some((project.id.clone(), project.team.clone())),
+            },
+            until: now + RETRY_AFTER.as_secs(),
+            missing: err.is_missing_credentials(),
+            message: match err {
+                Error::Missing(message) => message.to_string(),
+                other => other.to_string(),
+            },
+        });
+        self.flight.failures.rcu(|all| {
+            // Expired failures and the one this replaces go; the client's
+            // and at most `MAX_MINTED` targets' remain.
+            let others = all
+                .iter()
+                .filter(|f| now < f.until && f.target != failure.target)
+                .take(MAX_MINTED)
+                .cloned();
+            std::iter::once(failure.clone())
+                .chain(others)
+                .collect::<Vec<_>>()
+        });
     }
 
     /// A token this client minted for `project` that is valid after `at`.
@@ -328,7 +385,8 @@ impl LocalRefresh {
 
     /// Mints once for concurrent callers; a failure throttles minting before
     /// waiters are released, so they do not all retry at once, and later
-    /// callers get the same failure until the throttle ends.
+    /// callers get the same failure until the throttle ends. A failure that
+    /// concerns only its target throttles only that target.
     async fn mint_shared(
         &self,
         http: &Http,
@@ -339,7 +397,7 @@ impl LocalRefresh {
     ) -> Result<Token> {
         let flight = &self.flight;
         loop {
-            if let Some(err) = self.throttled_error() {
+            if let Some(err) = self.throttled_error(project) {
                 return Err(err);
             }
             let mut done = pin!(flight.done.notified());
@@ -354,28 +412,20 @@ impl LocalRefresh {
                 if let Some(token) = self.minted(project, fresh) {
                     return Ok(token);
                 }
-                let minted = self.mint(http, login, project).await;
-                match &minted {
+                return match self.mint(http, login, project).await {
                     Ok(token) => {
-                        if let Ok(claims) = Claims::decode(token)
+                        if let Ok(claims) = Claims::decode(&token)
                             && let Some(expires_at) = claims.expires_at()
                         {
-                            self.remember(project, token, expires_at);
+                            self.remember(project, &token, expires_at);
                         }
+                        Ok(token)
                     }
-                    Err(err) => {
-                        flight.failure.store(Some(Arc::new(Failure {
-                            missing: err.is_missing_credentials(),
-                            message: match err {
-                                Error::Missing(message) => message.to_string(),
-                                other => other.to_string(),
-                            },
-                        })));
-                        self.next_mint
-                            .store(now_secs() + RETRY_AFTER.as_secs(), Ordering::Relaxed);
+                    Err((err, scope)) => {
+                        self.record_failure(project, &err, scope);
+                        Err(err)
                     }
-                }
-                return minted;
+                };
             }
             done.await;
             if let Some(token) = self.minted(project, need) {
@@ -384,11 +434,18 @@ impl LocalRefresh {
         }
     }
 
-    async fn mint(&self, http: &Http, login: &Token, project: &Project) -> Result<Token> {
-        let http = http.client()?;
+    /// Mints a token for `project`; a failure says whether it concerns only
+    /// that target.
+    async fn mint(
+        &self,
+        http: &Http,
+        login: &Token,
+        project: &Project,
+    ) -> std::result::Result<Token, (Error, Scope)> {
+        let http = http.client().map_err(|err| (err, Scope::Client))?;
         let mut url = self.api_url.clone();
         url.path_segments_mut()
-            .map_err(|_| Error::Refresh("invalid API URL".into()))?
+            .map_err(|_| (Error::Refresh("invalid API URL".into()), Scope::Client))?
             .pop_if_empty()
             .extend(["v1", "projects", &project.id, "token"]);
         url.query_pairs_mut()
@@ -434,6 +491,9 @@ enum Attempt {
     Retry(Error),
     RetryAfter(Error, Duration),
     Stop(Error),
+    /// Stop: the request for this target was refused, other targets may
+    /// still mint.
+    StopTarget(Error),
 }
 
 impl Attempt {
@@ -441,13 +501,14 @@ impl Attempt {
         match self {
             Self::Retry(_) => RetryDecision::Retry,
             Self::RetryAfter(_, delay) => RetryDecision::RetryAfter(*delay),
-            Self::Stop(_) => RetryDecision::Stop,
+            Self::Stop(_) | Self::StopTarget(_) => RetryDecision::Stop,
         }
     }
 
-    fn into_error(self) -> Error {
+    fn into_error(self) -> (Error, Scope) {
         match self {
-            Self::Retry(err) | Self::RetryAfter(err, _) | Self::Stop(err) => err,
+            Self::Retry(err) | Self::RetryAfter(err, _) | Self::Stop(err) => (err, Scope::Client),
+            Self::StopTarget(err) => (err, Scope::Target),
         }
     }
 }
@@ -475,7 +536,7 @@ async fn mint_once(
         )));
     }
     if status == StatusCode::FORBIDDEN {
-        return Err(Attempt::Stop(Error::missing(format!(
+        return Err(Attempt::StopTarget(Error::missing(format!(
             "the Vercel CLI login cannot mint a token for project `{project}` (403); check \
              the project and team, or run `vercel login` with an account that has access"
         ))));
@@ -496,6 +557,9 @@ async fn mint_once(
             None => Attempt::Retry(err),
         },
         status if status.is_server_error() => Attempt::Retry(err),
+        // Another refusal (a project that does not exist, a bad team):
+        // about this request, not the login.
+        status if status.is_client_error() => Attempt::StopTarget(err),
         _ => Attempt::Stop(err),
     })
 }

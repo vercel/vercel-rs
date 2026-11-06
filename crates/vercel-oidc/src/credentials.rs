@@ -144,15 +144,21 @@ impl CredentialsRequest {
             .await
         {
             Ok(oidc) => {
-                let claims = Claims::decode(&oidc).ok();
-                let project = self
-                    .project_id
-                    .or_else(|| env.project_id.clone())
-                    .or_else(|| claims.as_ref()?.project_id().map(str::to_owned));
-                let team = self
-                    .team_id
-                    .or_else(|| env.team_id.clone())
-                    .or_else(|| claims.as_ref()?.owner_id().map(str::to_owned));
+                // The ids not given explicitly come as a pair from one
+                // source: the environment when it has both, else the token,
+                // so a project is never paired with another source's team.
+                let (env_project, env_team) = match (&env.project_id, &env.team_id) {
+                    (Some(project), Some(team)) => (Some(project.clone()), Some(team.clone())),
+                    _ => match Claims::decode(&oidc) {
+                        Ok(claims) => (
+                            claims.project_id().map(str::to_owned),
+                            claims.owner_id().map(str::to_owned),
+                        ),
+                        Err(_) => (None, None),
+                    },
+                };
+                let project = self.project_id.or(env_project);
+                let team = self.team_id.or(env_team);
                 match (project, team) {
                     (Some(project), Some(team)) => Ok(Credentials::new(oidc, project, team)),
                     _ => Err(Error::missing(
@@ -236,11 +242,29 @@ mod tests {
         let from_env = client(&[
             (OidcClient::ENV_VAR, oidc.expose()),
             ("VERCEL_PROJECT_ID", "prj_env"),
+            ("VERCEL_TEAM_ID", "team_env"),
         ])
         .credentials()
         .await
         .unwrap();
-        assert_eq!(ids(&from_env), (oidc.expose(), "prj_env", "team_claim"));
+        assert_eq!(ids(&from_env), (oidc.expose(), "prj_env", "team_env"));
+        // Never one id from each: with only one in the environment, both
+        // come from the claims.
+        let half = client(&[
+            (OidcClient::ENV_VAR, oidc.expose()),
+            ("VERCEL_PROJECT_ID", "prj_env"),
+        ])
+        .credentials()
+        .await
+        .unwrap();
+        assert_eq!(ids(&half), (oidc.expose(), "prj_claim", "team_claim"));
+        // Explicit values still win over either.
+        let explicit = client(&[(OidcClient::ENV_VAR, oidc.expose())])
+            .credentials()
+            .project_id("prj_x")
+            .await
+            .unwrap();
+        assert_eq!(ids(&explicit), (oidc.expose(), "prj_x", "team_claim"));
 
         // Without an OIDC token: VERCEL_TOKEN with both ids.
         let vars = [

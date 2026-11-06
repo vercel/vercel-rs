@@ -95,7 +95,7 @@ Still planned: see [[blob#Implementation Status]].
 The request being handled, shared by every SDK crate: [[crates/vercel-context/src/lib.rs#RequestContext]] holds its headers and scopes them over a future.
 
 - `RequestContext::new(headers).scope(future)` sets a tokio task-local; `RequestContext::current()` reads it, also across `.await`s. Apps scope once per request instead of once per SDK crate.
-- Spawned tasks do not inherit the scope; background work is wrapped in `ctx.scope(..)` again.
+- Spawned tasks do not inherit the scope; background work is wrapped in `ctx.scope(..)` again. Synchronous code (a callback, `spawn_blocking` work) enters it with `ctx.sync_scope(|| ..)`.
 - `Debug` prints header names only: values such as `x-vercel-oidc-token` are credentials.
 - Its own crate (http and tokio's `rt` only) rather than part of vercel-core, which stays free of tokio's runtime and of request state.
 

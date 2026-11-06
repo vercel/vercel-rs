@@ -24,45 +24,27 @@ use crate::{Claims, Error, OidcClient, Result};
 
 const DEFAULT_LEEWAY: Duration = Duration::from_secs(60);
 
-/// A Vercel issuer family a token may come from. A closed set, so the
-/// accepted issuer can never widen beyond Vercel's.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum Issuer {
-    /// Vercel's OIDC service: `https://oidc.vercel.com` and its team issuers
-    /// (`https://oidc.vercel.com/<team>`).
-    #[default]
-    Oidc,
-    /// Vercel Passport identity tokens: `https://passport.vercel.com` and its
-    /// owner issuers. Same signing key.
-    Passport,
-}
+/// The issuer of Vercel OIDC tokens; team issuers are `<ISSUER>/<team>`.
+///
+/// Passport tokens are signed with the same key but are not accepted: telling
+/// them apart takes more than the issuer (`typ` and their own claims).
+const ISSUER: &str = "https://oidc.vercel.com";
 
-impl Issuer {
-    fn root(self) -> &'static str {
-        match self {
-            Self::Oidc => "https://oidc.vercel.com",
-            Self::Passport => "https://passport.vercel.com",
-        }
+/// `true` for [`ISSUER`] itself or `<ISSUER>/<slug>`: a lookalike host such as
+/// `https://oidc.vercel.com.evil.example` never matches.
+fn accepts_issuer(issuer: &str) -> bool {
+    if issuer == ISSUER {
+        return true;
     }
-
-    /// `true` for the root itself or `<root>/<slug>`: a lookalike host such
-    /// as `https://oidc.vercel.com.evil.example` never matches.
-    fn accepts(self, issuer: &str) -> bool {
-        let root = self.root();
-        if issuer == root {
-            return true;
-        }
-        issuer
-            .strip_prefix(root)
-            .and_then(|rest| rest.strip_prefix('/'))
-            .is_some_and(|slug| {
-                !slug.is_empty()
-                    && slug
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
-            })
-    }
+    issuer
+        .strip_prefix(ISSUER)
+        .and_then(|rest| rest.strip_prefix('/'))
+        .is_some_and(|slug| {
+            !slug.is_empty()
+                && slug
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+        })
 }
 
 /// An expected claim value.
@@ -158,7 +140,6 @@ impl OidcClient {
             owner_id: None,
             audience: Vec::new(),
             leeway: DEFAULT_LEEWAY,
-            issuer: Issuer::Oidc,
         }
     }
 
@@ -176,12 +157,11 @@ impl OidcClient {
             client: self.clone(),
             token: token.into(),
             leeway: DEFAULT_LEEWAY,
-            issuer: Issuer::Oidc,
         }
     }
 
     /// Checks the signature, issuer and time claims.
-    async fn verified(&self, token: &Token, leeway: Duration, issuer: Issuer) -> Result<Verified> {
+    async fn verified(&self, token: &Token, leeway: Duration) -> Result<Verified> {
         let fail = |why: String| Error::Verification(why.into());
         let mut parts = token.expose().split('.');
         let (Some(header), Some(payload), Some(signature), None) =
@@ -244,11 +224,10 @@ impl OidcClient {
             ));
         }
         match claims.issuer() {
-            Some(iss) if issuer.accepts(iss) => {}
+            Some(iss) if accepts_issuer(iss) => {}
             Some(iss) => {
                 return Err(fail(format!(
-                    "the issuer `{iss}` is not {} or one of its team issuers",
-                    issuer.root()
+                    "the issuer `{iss}` is not {ISSUER} or one of its team issuers"
                 )));
             }
             None => return Err(fail("the token has no `iss`".to_owned())),
@@ -273,7 +252,6 @@ pub struct VerifyRequest {
     owner_id: Option<String>,
     audience: Vec<String>,
     leeway: Duration,
-    issuer: Issuer,
 }
 
 impl fmt::Debug for VerifyRequest {
@@ -320,12 +298,6 @@ impl VerifyRequest {
         self
     }
 
-    /// The issuer family to accept (default [`Issuer::Oidc`]).
-    pub fn issuer(mut self, issuer: Issuer) -> Self {
-        self.issuer = issuer;
-        self
-    }
-
     /// Verifies the token.
     pub async fn send(self) -> Result<Claims> {
         let fail = |why: String| Error::Verification(why.into());
@@ -350,10 +322,7 @@ impl VerifyRequest {
                 "any project is accepted only with an expected owner or audience".to_owned(),
             ));
         }
-        let Verified { claims, .. } = self
-            .client
-            .verified(&self.token, self.leeway, self.issuer)
-            .await?;
+        let Verified { claims, .. } = self.client.verified(&self.token, self.leeway).await?;
         if !self.audience.is_empty()
             && !claims
                 .audience()
@@ -403,7 +372,6 @@ pub struct IdentityRequest {
     client: OidcClient,
     token: Token,
     leeway: Duration,
-    issuer: Issuer,
 }
 
 impl fmt::Debug for IdentityRequest {
@@ -421,18 +389,9 @@ impl IdentityRequest {
         self
     }
 
-    /// The issuer family to accept (default [`Issuer::Oidc`]).
-    pub fn issuer(mut self, issuer: Issuer) -> Self {
-        self.issuer = issuer;
-        self
-    }
-
     /// Verifies the token and derives the identity: a lowercase hex digest.
     pub async fn send(self) -> Result<String> {
-        let Verified { raw, .. } = self
-            .client
-            .verified(&self.token, self.leeway, self.issuer)
-            .await?;
+        let Verified { raw, .. } = self.client.verified(&self.token, self.leeway).await?;
         identity(&raw)
     }
 }
@@ -547,19 +506,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn issuers_are_pinned_to_their_family() {
-        assert!(Issuer::Oidc.accepts("https://oidc.vercel.com"));
-        assert!(Issuer::Oidc.accepts("https://oidc.vercel.com/acme"));
+    fn issuers_are_pinned_to_vercel_oidc() {
+        assert!(accepts_issuer("https://oidc.vercel.com"));
+        assert!(accepts_issuer("https://oidc.vercel.com/acme"));
         for bad in [
             "https://oidc.vercel.com.evil.example",
             "https://oidc.vercel.com/",
             "https://oidc.vercel.com/acme/extra",
             "https://oidc.vercel.com/a?b",
+            "https://passport.vercel.com",
             "https://passport.vercel.com/acme",
         ] {
-            assert!(!Issuer::Oidc.accepts(bad), "{bad}");
+            assert!(!accepts_issuer(bad), "{bad}");
         }
-        assert!(Issuer::Passport.accepts("https://passport.vercel.com/acme"));
     }
 
     #[test]

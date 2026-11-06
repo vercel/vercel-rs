@@ -108,7 +108,23 @@ impl RequestContext {
         CURRENT.scope(self, future)
     }
 
-    /// The context of the enclosing [`scope`](Self::scope), if any.
+    /// Runs the synchronous `f` with this context as
+    /// [`current`](Self::current): for code inside a request that is not a
+    /// future, such as a callback or `spawn_blocking` work.
+    ///
+    /// ```
+    /// use vercel_context::RequestContext;
+    ///
+    /// let ctx = RequestContext::new(http::HeaderMap::new());
+    /// assert!(ctx.sync_scope(|| RequestContext::current().is_some()));
+    /// assert!(RequestContext::current().is_none());
+    /// ```
+    pub fn sync_scope<R>(self, f: impl FnOnce() -> R) -> R {
+        CURRENT.sync_scope(self, f)
+    }
+
+    /// The context of the enclosing [`scope`](Self::scope) or
+    /// [`sync_scope`](Self::sync_scope), if any.
     pub fn current() -> Option<Self> {
         CURRENT.try_with(Clone::clone).ok()
     }
@@ -171,6 +187,13 @@ mod tests {
             .await;
         assert_eq!(plain, None);
         assert_eq!(wrapped.as_deref(), Some("c"));
+        // Synchronous code enters it with `sync_scope`, also on the
+        // blocking pool.
+        assert_eq!(context("d").sync_scope(current_id).as_deref(), Some("d"));
+        let ctx = context("e");
+        let blocking = tokio::task::spawn_blocking(move || ctx.sync_scope(current_id));
+        assert_eq!(blocking.await.unwrap().as_deref(), Some("e"));
+        assert_eq!(current_id(), None);
     }
 
     #[test]
