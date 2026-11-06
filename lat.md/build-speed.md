@@ -17,6 +17,7 @@ Before adding a crate, check that it is pure Rust (or at least links nothing dyn
 - Temporary downloads use `tempfile` without its optional `getrandom` feature (its fastrand naming matches the existing strategy). Its Rust-only OS wrappers preserve static musl builds; shared file ownership and persistence avoid platform-specific cleanup logic in the SDK.
 - Mock HTTP parsing and normal replies use `hyper`/`hyper-util`/`http-body-util`, already in reqwest's graph, with `hyper/server` enabled only for tests. Raw socket replies remain for transport fault injection.
 - Prefer small crates (`backon`, `secrecy`, `fastrand`-class) over large frameworks; e.g. `reqwest-retry` was rejected for pulling `anyhow`, `async-trait` and `futures`.
+- Vercel Flags adds only small pure-Rust crates: `regress` (JavaScript regex, needed for parity), `arc-swap` and `crossbeam-queue` (lock-free shared state, as [[api-design#Rust Idioms]] forbids locks) and `xxhash-rust` (`xxh32` only); about 1.5 s cold. The `derive` feature's `syn`/`quote` are already built for `serde_derive`.
 - TLS: aws-lc-rs was chosen over the faster-building `ring` for security and zero-setup, a deliberate trade of about 6 s per cold build; see [[portability#TLS#Crypto Provider]].
 
 ## Crate Splitting

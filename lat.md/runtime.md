@@ -23,6 +23,8 @@ Code must run correctly under any tokio runtime flavour the application chooses,
 
 Sync support is a thin wrapper, `vercel_blob::blocking`, behind the `blocking` feature; there is one implementation, not two.
 
+`vercel_flags_core::blocking` and `vercel_flags::blocking` follow the same design; the SDK's blocking source runs on the core blocking client's runtime thread.
+
 Each blocking client starts one background thread running a `current_thread` runtime, spawns every call onto it and parks the caller on a channel, as `reqwest::blocking` does. Names and builders mirror the async API; `.send()` returns `Result<T>`.
 
 - Works from plain threads, `spawn_blocking` and even inside async code (the caller waits, but the work runs on the client's thread). It never panics, including when the last clone is dropped inside a runtime.

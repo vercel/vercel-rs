@@ -498,6 +498,140 @@ The shared request scope ([[architecture#Crates#vercel-headers]]).
 
 `RequestContext::current()` sees the innermost scope across `.await`s and nothing outside it; a spawned task sees no context unless wrapped in the scope again; synchronous code, also on the blocking pool, enters it with `sync_scope`.
 
+## vercel-flags-core
+
+Engine parity with `@vercel/flags-core` (expected values are those its own tests state), and the client's wire behaviour against a scripted local server ([[flags#Crates#Core Crate]]).
+
+### Buckets match the TypeScript engine
+
+xxHash32 reference vectors pass, and splits assign exactly as upstream states: 10 000 ids over four equal weights with seed 9 give 2477/2602/2458/2463, and single ids land on the variants upstream names.
+
+### Segment splits match the TypeScript engine
+
+Segment `passPromille` splits pass exactly the counts upstream states for 10 000 names: 5023 at 50 %, 118 at 1 % and 9903 at 99 %.
+
+### Rollouts follow their slots and equal splits
+
+Before its start a rollout serves the old variant, after its slots everyone gets the new one, and at any promille it assigns every id exactly like the equivalent split, in both variant orders.
+
+### Comparators follow JavaScript semantics
+
+Each comparator matches, misses and handles unset values as in JavaScript; unknown comparators never match.
+
+Covered: strict equality, case folding, `containsAllOf`'s unique-string fast path, relational coercion, ECMAScript regex with the 10 000-unit cap and ISO dates.
+
+### Evaluation order follows the TypeScript engine
+
+Targets win over rules, rules over the fallthrough; paused environments and `reuse` serve their variant; variant ids come back with the value.
+
+### Failed evaluations serve the default
+
+Every evaluation failure serves the default with `Reason::Error` and the matching error, without failing other flags or panicking.
+
+Covered: a missing flag, a value of the wrong type, a missing environment, circular reuse, an out-of-range variant, an unknown outcome and a malformed definition.
+
+### Fetches the datafile with the SDK key
+
+The client fetches `/v1/datafile` with the bearer SDK key, its user agent and the source-project header, then serves later reads from the cache.
+
+### Retries transient failures like vercel-blob
+
+`503` and `429` (after `Retry-After`) are retried through vercel-core's policy; `401` is not, serves defaults with `Unavailable`, and `initialize` reports it as unauthorized.
+
+### Offline clients use only the embedded datafile
+
+An offline client evaluates its embedded datafile without any request or report; without a datafile it fails `initialize` and serves defaults.
+
+### Version headers decide freshness on Vercel
+
+A version header equal to the embedded datafile needs no fetch; a newer one is served stale within the window and refreshed by `flush()`; past the window the read waits for the fetch.
+
+### Concurrent reads share one fetch
+
+Twenty concurrent reads of an empty cache make one datafile request.
+
+### Stale-if-error bounds cached fallback
+
+When refreshes fail, an expired cache is still served inside the stale-if-error window, later reads serve it without waiting for another fetch, and defaults are served after the window.
+
+### The stream keeps definitions current
+
+`sync()` opens the stream with the cached revision and attempt headers, applies `primed`, `datafile` and `ping` messages without fetching over HTTP, and ends on `shutdown()`.
+
+### Usage reports batch config reads and evaluations
+
+One flush sends one config read per request id and aggregated evaluation counts (with reason, client name and revision); concurrent flushes share it; `evaluation_metrics(false)` keeps only config reads.
+
+### Futures are Send and static
+
+`evaluate`, `snapshot` and `flush` futures run on `tokio::spawn` after the client that created them is dropped.
+
+### Blocking client mirrors the async API
+
+The blocking client evaluates, bulk-evaluates, snapshots and fetches with the same names and `.send()`, also from `spawn_blocking` inside a runtime.
+
+### Embedded datafiles of unknown age refresh first
+
+A datafile given to the builder without `fetchedAt` has unknown age, so the first read fetches (serving it if the fetch fails); with a recent `fetchedAt` it is fresh.
+
+### Request OIDC tokens authenticate later reports
+
+On Vercel, an OIDC token from a request header is kept even when the read is served from the cache, so the usage report sent later without a request authenticates with it.
+
+Off Vercel (`VERCEL` unset) the header is ignored, even with version headers turned on. Reads outside Vercel requests (no `x-vercel-id`) record no config read.
+
+### Request scopes supply headers
+
+An evaluation given no headers inside a `RequestContext` scope reads the scope's: its config read carries the scoped request id, and the later report authenticates with the scoped OIDC token.
+
+### Transient credential failures are retried
+
+A token provider failing once with `CredentialsUnavailable` does not fail the read: the fetch is retried and the flag evaluates from the fetched datafile.
+
+### Older requests never renew a failing cache
+
+After a newer version header finds the cache behind and the refresh fails, requests still expecting the old version are served without confirming it, so stale-if-error still runs out.
+
+### Error predicates see through wrappers
+
+`status`, `api_error`, `is_unauthorized`, `is_missing_credentials` and `is_timeout` answer the same for an error seen directly, through its OIDC cause, or shared by concurrent readers.
+
+### Datafiles only move forward
+
+The cache keeps the newer of two datafiles by `configUpdatedAt`, takes the incoming one when either has no version (as TypeScript does), and confirming renews age without replacing the datafile.
+
+## vercel-flags
+
+The typed Flags SDK over offline Vercel sources and test evaluators ([[flags#Crates#Flags SDK]]).
+
+### Const flags read typed values
+
+`const` flags read typed values (including enums) singly, as tuples and with reasons; values of the wrong type and missing flags serve the declared default; definitions keep description, default and options.
+
+### Sources are typed
+
+A flag of a custom source reads from that source's evaluator; reading it from another source's evaluator is a compile error (a `compile_fail` doctest on `Readable`).
+
+### Local flags decide in code
+
+`decide` runs on the evaluator's entities converted to the flag's context, from any source's evaluator; entities of another shape serve the default with `Reason::Error`.
+
+### Test evaluators serve fixed values
+
+`Evaluator::builder` serves fixed values (overriding even `decide`) and defaults for unset flags, with no source or network.
+
+### Evaluator futures are Send and static
+
+Evaluator requests, reads and flushes run on `tokio::spawn` after their source or evaluator is dropped.
+
+### Derived flag sets load together
+
+`#[derive(FlagSet)]` loads declared, inline and local fields in one call, implements `Default` from the declared defaults, lists keys and definitions, can be fixed in tests and honours `#[flag_set(source = …)]`.
+
+### Blocking SDK mirrors the async API
+
+The blocking source and evaluator read flags, reasons and tuples synchronously with the same names.
+
 ## Release notices
 
 Guards that keep what users see on crates.io and docs.rs consistent with the release channel.

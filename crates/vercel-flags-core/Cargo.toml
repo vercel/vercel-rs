@@ -1,0 +1,64 @@
+[package]
+name = "vercel-flags-core"
+description = "Experimental alpha Vercel Flags evaluation engine: loads datafiles, keeps them current and evaluates flags"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+keywords = ["vercel", "sdk", "feature-flags", "flags"]
+categories.workspace = true
+
+[features]
+default = ["rustls-aws-lc-rs", "native-roots", "webpki-roots", "compression", "local-refresh"]
+
+# TLS and protocol features are forwarded to vercel-core; see its docs and
+# lat.md/portability.md for the trade-offs.
+rustls-aws-lc-rs = ["vercel-core/rustls-aws-lc-rs", "vercel-oidc/rustls-aws-lc-rs"]
+rustls-ring = ["vercel-core/rustls-ring", "vercel-oidc/rustls-ring"]
+native-roots = ["vercel-core/native-roots", "vercel-oidc/native-roots"]
+webpki-roots = ["vercel-core/webpki-roots", "vercel-oidc/webpki-roots"]
+compression = ["vercel-core/compression"]
+http2 = ["vercel-core/http2"]
+hickory-dns = ["vercel-core/hickory-dns"]
+system-proxy = ["vercel-core/system-proxy"]
+# Mint OIDC tokens from the Vercel CLI login in local development.
+local-refresh = ["vercel-oidc/local-refresh"]
+# Synchronous API in `vercel_flags_core::blocking` (adds tokio's `rt`).
+blocking = ["tokio/rt"]
+
+[dependencies]
+arc-swap.workspace = true
+bytes.workspace = true
+crossbeam-queue.workspace = true
+fastrand.workspace = true
+futures-util.workspace = true
+http.workspace = true
+percent-encoding.workspace = true
+regress.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["sync", "time"] }
+tracing.workspace = true
+vercel-headers.workspace = true
+vercel-core.workspace = true
+vercel-oidc.workspace = true
+xxhash-rust.workspace = true
+
+[dev-dependencies]
+http-body.workspace = true
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "net", "io-util", "time", "sync", "test-util"] }
+
+[lints]
+workspace = true
+
+[package.metadata.docs.rs]
+features = ["rustls-aws-lc-rs", "native-roots", "webpki-roots", "compression", "local-refresh", "blocking"]
+rustdoc-args = ["--cfg", "docsrs"]
