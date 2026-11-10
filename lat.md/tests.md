@@ -18,6 +18,38 @@ Formatting a `Token` with `{:?}` prints `Token("***")`, never the secret, so cre
 
 `Token` storage implements `ZeroizeOnDrop` (checked at compile time) and clones share a single allocation, so the one copy of the secret is wiped when the last clone drops.
 
+### Environment snapshots are isolated
+
+Injected snapshots retain their original values after input changes, never fall back to process variables, treat empty values as absent and use the last duplicate. Default snapshots have no variables or directories.
+
+### Environment directory overrides preserve clones
+
+Directory overrides retain variables and leave existing clones unchanged; snapshots remain `Clone + Send + Sync` so SDK components can share isolated configuration.
+
+### Environment Debug lists names only
+
+Snapshot Debug lists sorted variable names, including empty entries, without printing values or directory paths, so configuration diagnostics cannot disclose credentials.
+
+### Process snapshots capture directories
+
+Process snapshots capture home and working directories at construction, allowing later consumers to resolve paths without reading ambient process state.
+
+### Environment preserves non-UTF8 paths and rejects credentials
+
+Injected non-UTF-8 OS values round-trip as paths and directory overrides on Unix and Windows, but token access returns an error containing only the variable name; Debug never reveals the value.
+
+### Environment raw values use shared zeroizing storage
+
+Non-UTF-8 values use redacted, zeroize-on-drop storage shared even across directory overrides, ensuring invalid credentials receive the same lifetime protection as UTF-8 tokens.
+
+### Credential failures preserve their source
+
+Configured-provider failures retain typed and nested error sources, accept boxed sources, and remain `Send + Sync + 'static`, while staying distinct from missing credentials.
+
+### Credential failure formatting redacts sources
+
+Credential failures hide sensitive source contents in Display, Debug and pretty Debug while permitting explicit source inspection, so routine error logging does not disclose credentials.
+
 ### Enforces request timeout on stalled servers
 
 A server that accepts the connection but never responds fails the request with a timeout instead of hanging, because the SDK builder sets a total request timeout (reqwest has none by default).

@@ -45,12 +45,28 @@ It owns the [[portability#TLS]] decisions so every service crate inherits the sa
 - `retry`: [[crates/vercel-core/src/retry.rs#RetryPolicy#run]] drives retries with capped exponential backoff and 0–100% jitter. It is built on `backon`, which stays out of the public API. Services pass only a classifier returning a [[crates/vercel-core/src/retry.rs#RetryDecision]] (stop / retry / retry after a server delay). reqwest's built-in protocol-level retries stay enabled underneath.
 - `token`: [[crates/vercel-core/src/token.rs#Token]] (zeroized on drop, redacted `Debug`; see [[standards#Secrets Handling]]) and [[crates/vercel-core/src/token.rs#TokenProvider]], resolved before every attempt.
 - `error`: [[crates/vercel-core/src/error.rs#Error]] and [[crates/vercel-core/src/error.rs#ApiError]], parsed from Vercel's `{"error": {"code", "message"}}` bodies.
-- `env`: [[crates/vercel-core/src/env.rs#token]] and [[crates/vercel-core/src/env.rs#is_set]] read the environment without leaving secret copies.
+- `env`: [[crates/vercel-core/src/env.rs#Env]] supplies an immutable configuration snapshot; [[crates/vercel-core/src/env.rs#token]] and [[crates/vercel-core/src/env.rs#is_set]] retain their live process reads without leaving secret copies.
 - `agent`: [[crates/vercel-core/src/agent.rs#detect_agent_name]] mirrors `@vercel/detect-agent`, reading values only of non-secret variables.
 
 vercel-core holds no global state: there is no process-wide pool. A component with its own runtime (the blocking facade) builds its own pool so pooled connections never outlive their runtime.
 
 vercel-blob's transfer plumbing (`idle` timeouts, `progress`, `StreamBody`, capped body reads) is service-agnostic by design but stays in vercel-blob. It uses Blob's error variants and Blob-specific limits (the storage allowance), so moving it now would grow core's public API for one consumer. It moves to core, with its own error type, when a second service crate streams bodies.
+
+#### Environment Snapshot
+
+[[crates/vercel-core/src/env.rs#Env]] captures configuration once so callers can share it across SDK components or inject isolated values in tests without changing the process environment.
+
+`Env::from_process()` captures variables, home and working directories. `Env::from_iter()` and `Default` never read process state; injected snapshots have no directories unless supplied with `with_home_dir()` and `with_current_dir()`. Directory overrides leave other clones unchanged. Getters never reread the process or perform file IO.
+
+Empty values count as unset. `get()` returns only UTF-8 text, `get_os()` and `path()` preserve OS paths, and `token()` rejects invalid UTF-8 with an error naming only the variable. Values use zeroizing storage, including invalid UTF-8 credentials; clones share that storage. `Debug` lists sorted variable names only, never values or directories.
+
+`on_vercel()` tests whether `VERCEL` is non-empty; this is configuration evidence, not proof that request headers are trusted. The snapshot adds no async state or dependencies. Existing live environment helpers, `EnvToken`, and Blob configuration behavior remain unchanged; OIDC and request scopes are separate future layers.
+
+#### Credential Source Errors
+
+[[crates/vercel-core/src/error.rs#Error#credentials_unavailable]] bridges a configured provider's failure into core while retaining its typed source, so callers can distinguish temporary acquisition failures from missing credentials.
+
+`CredentialsUnavailable` owns a boxed `Send + Sync + 'static` error and exposes its chain through `std::error::Error::source()`. Its `Display` and `Debug` do not format that source, which may contain credentials. Explicit source inspection or logging remains the caller's responsibility. The bridge does not add retries or infer HTTP status/timeout predicates from arbitrary source errors.
 
 ### vercel-blob
 

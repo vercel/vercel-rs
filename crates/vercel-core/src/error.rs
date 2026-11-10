@@ -15,12 +15,22 @@ pub type Result<T, E = Error> = std::result::Result<T, E>;
 ///
 /// Service crates (blob, api, ...) either use this directly or wrap it in their
 /// own error enum with service-specific variants.
-#[derive(Debug, thiserror::Error)]
+#[derive(thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {
     /// No credential could be resolved (explicit, environment, or OIDC).
     #[error("missing credentials: {0}")]
     MissingCredentials(Cow<'static, str>),
+
+    /// A configured credential source failed; retrying may succeed.
+    ///
+    /// Unlike [`Error::MissingCredentials`], a source exists but could not
+    /// supply credentials, for example because a refresh request failed.
+    /// `Display` and `Debug` redact the source, which may contain secrets.
+    /// [`source`](std::error::Error::source) preserves the original error for
+    /// inspection and downcasting; callers must avoid logging sensitive sources.
+    #[error("credentials unavailable")]
+    CredentialsUnavailable(#[source] Box<dyn std::error::Error + Send + Sync>),
 
     /// The client was configured with invalid options.
     #[error("invalid configuration: {0}")]
@@ -59,6 +69,16 @@ impl Error {
         Self::MissingCredentials(message.into())
     }
 
+    /// Creates an [`Error::CredentialsUnavailable`] around the source's error.
+    ///
+    /// The source is preserved, but never formatted by this error's `Display`
+    /// or `Debug` implementations.
+    pub fn credentials_unavailable(
+        source: impl Into<Box<dyn std::error::Error + Send + Sync>>,
+    ) -> Self {
+        Self::CredentialsUnavailable(source.into())
+    }
+
     /// The HTTP status code, if this error came from an API response.
     pub fn status(&self) -> Option<StatusCode> {
         match self {
@@ -84,6 +104,25 @@ impl Error {
     /// `true` if the failure was a timeout.
     pub fn is_timeout(&self) -> bool {
         matches!(self, Self::Http(err) if err.is_timeout())
+    }
+}
+
+impl fmt::Debug for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::MissingCredentials(message) => {
+                f.debug_tuple("MissingCredentials").field(message).finish()
+            }
+            Self::CredentialsUnavailable(_) => f
+                .debug_tuple("CredentialsUnavailable")
+                .field(&"***")
+                .finish(),
+            Self::Config(message) => f.debug_tuple("Config").field(message).finish(),
+            Self::Tls(message) => f.debug_tuple("Tls").field(message).finish(),
+            Self::Api(error) => f.debug_tuple("Api").field(error).finish(),
+            Self::Http(error) => f.debug_tuple("Http").field(error).finish(),
+            Self::Decode(error) => f.debug_tuple("Decode").field(error).finish(),
+        }
     }
 }
 
@@ -183,7 +222,64 @@ impl std::error::Error for ApiError {}
 
 #[cfg(test)]
 mod tests {
+    use std::error::Error as _;
+
     use super::*;
+
+    // @lat: [[tests#vercel-core#Credential failures preserve their source]]
+    #[test]
+    fn credential_failures_preserve_their_source() {
+        #[derive(Debug, thiserror::Error)]
+        #[error("refresh failed")]
+        struct RefreshFailed(#[source] std::io::Error);
+
+        fn assert_send_sync_static<T: Send + Sync + 'static>() {}
+        assert_send_sync_static::<Error>();
+
+        let error = Error::credentials_unavailable(RefreshFailed(std::io::Error::new(
+            std::io::ErrorKind::TimedOut,
+            "provider timed out",
+        )));
+        assert!(matches!(error, Error::CredentialsUnavailable(_)));
+        let source = error.source().unwrap();
+        assert!(source.downcast_ref::<RefreshFailed>().is_some());
+        assert_eq!(
+            source
+                .source()
+                .unwrap()
+                .downcast_ref::<std::io::Error>()
+                .unwrap()
+                .kind(),
+            std::io::ErrorKind::TimedOut
+        );
+
+        let boxed: Box<dyn std::error::Error + Send + Sync> =
+            Box::new(std::io::Error::from(std::io::ErrorKind::ConnectionReset));
+        let error = Error::credentials_unavailable(boxed);
+        assert!(error.source().unwrap().is::<std::io::Error>());
+        assert_eq!(error.status(), None);
+        assert!(error.as_api_error().is_none());
+        let missing = Error::missing_credentials("configure a provider");
+        assert!(matches!(missing, Error::MissingCredentials(_)));
+        assert!(missing.source().is_none());
+    }
+
+    // @lat: [[tests#vercel-core#Credential failure formatting redacts sources]]
+    #[test]
+    fn credential_failure_formatting_redacts_sources() {
+        let error = Error::credentials_unavailable(std::io::Error::other(
+            "refresh rejected synthetic-secret-token",
+        ));
+        assert_eq!(error.to_string(), "credentials unavailable");
+        assert_eq!(format!("{error:?}"), "CredentialsUnavailable(\"***\")");
+        assert!(!format!("{error:#?}").contains("synthetic-secret-token"));
+        // Explicit source inspection remains available to the caller.
+        assert!(error.source().unwrap().is::<std::io::Error>());
+        assert_eq!(
+            format!("{:?}", Error::config("bad option")),
+            "Config(\"bad option\")"
+        );
+    }
 
     #[test]
     fn parses_structured_error() {
