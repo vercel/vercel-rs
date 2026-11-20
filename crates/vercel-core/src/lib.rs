@@ -16,7 +16,8 @@
 //! this crate directly. It provides:
 //!
 //! - [`Context`]: what every SDK client is configured from: the environment
-//!   snapshot and the connection pool they share.
+//!   snapshot, the connection pool, the request being handled and the Vercel
+//!   OIDC token they lead to.
 //! - [`http`]: connection pools (`reqwest::Client`) with portable TLS defaults
 //!   and timeouts. No global state: clients share the pool of the context
 //!   they are built from.

@@ -72,11 +72,31 @@ A default client completes a verified handshake with vercel.com. CI runs it in a
 
 ### Context
 
-The shared context ([[architecture#Crates#vercel-core#Context]]).
+The shared context and its OIDC token chain ([[architecture#Crates#vercel-core#Context]]).
+
+#### Request tokens stay with their request
+
+A request's header token wins in the context derived for that request and is never stored: the app's context and other requests' contexts use the environment, and an expired request token falls through to it.
+
+#### The token file beats the environment
+
+A valid token file wins over `VERCEL_OIDC_TOKEN`; a missing or expired file falls through to it, and with no fresher source an environment token near expiry is still served.
+
+#### Expiration buffers skip short-lived tokens
+
+A token that would expire within the requested `expiration_buffer` is skipped, whether it came from the environment or the request, so the lookup fails instead of handing out a token about to lapse.
 
 #### Contexts share one pool
 
-A context builds its connection pool once, when first asked, and its clones share it; a pool given to the builder is used as is and none is built.
+A context builds its connection pool once, when first asked, and contexts derived per request share it; a pool given to the builder is used as is and none is built.
+
+#### Token files are re-read as they rotate
+
+A missing file is tried again after the retry delay; within 60 s of expiry a rotated file is read, earlier rotations wait until the file is due, and a failed re-read keeps the last valid token.
+
+#### Token files near expiry are read at most every 30 s
+
+Inside a token's final 60 s an unrotated file is not re-read on every lookup: the next read waits for the 30 s retry window, and a rotation is picked up once it has passed.
 
 ### Blocking Context
 
@@ -85,6 +105,10 @@ The blocking context and its runtime ([[architecture#Crates#vercel-core#Blocking
 #### Blocking contexts share one runtime and pool
 
 Clones share one runtime; calls run on its thread, its pool works there, and calls from `spawn_blocking` inside another runtime complete.
+
+#### Blocking request contexts carry their headers
+
+A blocking context's `with_headers` copy shares its runtime and sees the request's `x-vercel-oidc-token`, while the app's context keeps using the token file set with `oidc_token_file`.
 
 #### Blocking calls from any blocking runtime fail fast
 

@@ -70,7 +70,9 @@ system-proxy = ["reqwest/system-proxy"]
 blocking = ["tokio/rt", "tokio/sync"]
 
 [dependencies]
+arc-swap.workspace = true
 backon.workspace = true
+base64.workspace = true
 http.workspace = true
 reqwest.workspace = true
 rustls = { workspace = true, optional = true }
@@ -78,7 +80,7 @@ rustls-native-certs = { workspace = true, optional = true }
 secrecy.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["time"] }
+tokio = { workspace = true, features = ["fs", "time"] }
 tracing.workspace = true
 webpki-roots = { workspace = true, optional = true }
 
@@ -90,6 +92,7 @@ bytes.workspace = true
 http-body.workspace = true
 rcgen.workspace = true
 rustls = { workspace = true, features = ["aws-lc-rs"] }
+tempfile.workspace = true
 time.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "net", "io-util", "time", "test-util"] }
 tokio-rustls.workspace = true
