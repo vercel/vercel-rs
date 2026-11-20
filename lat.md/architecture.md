@@ -6,7 +6,7 @@ vercel-rs is a Cargo workspace of small, focused SDK crates for Vercel services.
 
 The first milestone ships only Vercel Blob: [[architecture#Crates#vercel-core]], [[architecture#Crates#vercel-blob]] and the [[architecture#Crates#vercel facade]].
 
-Other Vercel services offered by other-language SDKs (headers, oidc, cache, functions, projects/deployments API, sandbox, queue, workflow, connect) are deferred. Blob authenticates with `BLOB_READ_WRITE_TOKEN` only, so headers and oidc are not blob dependencies.
+Other Vercel services offered by other-language SDKs (headers, oidc, cache, functions, projects/deployments API, sandbox, queue, workflow, connect) are deferred. Every SDK client is configured from one shared [[architecture#Crates#vercel-core#Context]]: the environment snapshot and the connection pool. Blob authenticates with `BLOB_READ_WRITE_TOKEN` only, so headers and oidc are not blob dependencies.
 
 Sandbox is in planning: [[sandbox]] collects the wire protocol from the TypeScript and Python SDKs and a proposed crate shape. No sandbox crate exists yet.
 
@@ -45,6 +45,7 @@ It owns the [[portability#TLS]] decisions so every service crate inherits the sa
 - `retry`: [[crates/vercel-core/src/retry.rs#RetryPolicy#run]] drives retries with capped exponential backoff and 0–100% jitter. It is built on `backon`, which stays out of the public API. Services pass only a classifier returning a [[crates/vercel-core/src/retry.rs#RetryDecision]] (stop / retry / retry after a server delay). reqwest's built-in protocol-level retries stay enabled underneath.
 - `token`: [[crates/vercel-core/src/token.rs#Token]] (zeroized on drop, redacted `Debug`; see [[standards#Secrets Handling]]) and [[crates/vercel-core/src/token.rs#TokenProvider]], resolved before every attempt.
 - `error`: [[crates/vercel-core/src/error.rs#Error]] and [[crates/vercel-core/src/error.rs#ApiError]], parsed from Vercel's `{"error": {"code", "message"}}` bodies.
+- `context`: [[architecture#Crates#vercel-core#Context]], what every SDK client is configured from.
 - `env`: [[crates/vercel-core/src/env.rs#token]] and [[crates/vercel-core/src/env.rs#is_set]] read the environment without leaving secret copies; [[crates/vercel-core/src/env.rs#Env]] is the shared snapshot ([[architecture#Crates#vercel-core#Environment Snapshot]]).
 - `agent`: [[crates/vercel-core/src/agent.rs#detect_agent_name]] mirrors `@vercel/detect-agent`, reading values only of non-secret variables.
 
@@ -59,6 +60,16 @@ vercel-blob's transfer plumbing (`idle` timeouts, `progress`, `StreamBody`, capp
 - `Env::from_process()` reads the process; `Env::from_iter(pairs)` reads nothing else (no home or working directory unless set with `with_home_dir`/`with_current_dir`).
 - Values are held as `Token`s, wiped when the last clone drops, and `Debug` lists names only, so a snapshot can hold credentials. Empty values count as unset; non-UTF-8 values serve only as paths.
 - It lives in vercel-core rather than its own crate: every service crate already depends on core, which already owns environment reading, and the type adds no dependency.
+
+#### Context
+
+[[crates/vercel-core/src/context/mod.rs#Context]] is what every SDK client is configured from: the environment snapshot and the connection pool they share.
+
+- `Context::from_env()` reads the process once; `Context::builder()` takes an `Env` and a pool (`http_client`) or its `tls` instead.
+- `ctx.http_client()` is the pool every client built from the context shares, built when first needed unless one was given ([[api-design#Connection Pools And Timeouts]]).
+- Clients are built from a context (`BlobClient::new(&ctx)`, or `.context(ctx)` on the builder); without one they read a context from the process when built.
+- It is a value the app passes to each client, like every other setting: no global or task-local state.
+- It lives in vercel-core because every service crate depends on core and needs the same values.
 
 ### vercel-blob
 
