@@ -45,12 +45,20 @@ It owns the [[portability#TLS]] decisions so every service crate inherits the sa
 - `retry`: [[crates/vercel-core/src/retry.rs#RetryPolicy#run]] drives retries with capped exponential backoff and 0–100% jitter. It is built on `backon`, which stays out of the public API. Services pass only a classifier returning a [[crates/vercel-core/src/retry.rs#RetryDecision]] (stop / retry / retry after a server delay). reqwest's built-in protocol-level retries stay enabled underneath.
 - `token`: [[crates/vercel-core/src/token.rs#Token]] (zeroized on drop, redacted `Debug`; see [[standards#Secrets Handling]]) and [[crates/vercel-core/src/token.rs#TokenProvider]], resolved before every attempt.
 - `error`: [[crates/vercel-core/src/error.rs#Error]] and [[crates/vercel-core/src/error.rs#ApiError]], parsed from Vercel's `{"error": {"code", "message"}}` bodies.
-- `env`: [[crates/vercel-core/src/env.rs#token]] and [[crates/vercel-core/src/env.rs#is_set]] read the environment without leaving secret copies.
+- `env`: [[crates/vercel-core/src/env.rs#token]] and [[crates/vercel-core/src/env.rs#is_set]] read the environment without leaving secret copies; [[crates/vercel-core/src/env.rs#Env]] is the shared snapshot ([[architecture#Crates#vercel-core#Environment Snapshot]]).
 - `agent`: [[crates/vercel-core/src/agent.rs#detect_agent_name]] mirrors `@vercel/detect-agent`, reading values only of non-secret variables.
 
 vercel-core holds no global state: there is no process-wide pool. A component with its own runtime (the blocking facade) builds its own pool so pooled connections never outlive their runtime.
 
 vercel-blob's transfer plumbing (`idle` timeouts, `progress`, `StreamBody`, capped body reads) is service-agnostic by design but stays in vercel-blob. It uses Blob's error variants and Blob-specific limits (the storage allowance), so moving it now would grow core's public API for one consumer. It moves to core, with its own error type, when a second service crate streams bodies.
+
+#### Environment Snapshot
+
+`Env` is one immutable snapshot of the environment (variables, home and working directory), taken at the edge of the app and handed to every SDK client's builder, so each value is read once and tests build one `Env` for all clients.
+
+- `Env::from_process()` reads the process; `Env::from_iter(pairs)` reads nothing else (no home or working directory unless set with `with_home_dir`/`with_current_dir`).
+- Values are held as `Token`s, wiped when the last clone drops, and `Debug` lists names only, so a snapshot can hold credentials. Empty values count as unset; non-UTF-8 values serve only as paths.
+- It lives in vercel-core rather than its own crate: every service crate already depends on core, which already owns environment reading, and the type adds no dependency.
 
 ### vercel-blob
 
