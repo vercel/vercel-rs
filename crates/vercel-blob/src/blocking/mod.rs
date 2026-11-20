@@ -7,7 +7,7 @@
 //! ```no_run
 //! # fn run() -> vercel_blob::Result<()> {
 //! use vercel_blob::blocking::BlobClient;
-//! use vercel_blob::vercel_core::Context;
+//! use vercel_blob::vercel_core::blocking::Context;
 //!
 //! let client = BlobClient::new(&Context::from_env()?)?;
 //! let put = client.put("notes/today.txt", "hello").send()?;
@@ -20,14 +20,16 @@
 //! # drop(text); Ok(()) }
 //! ```
 //!
-//! Each client starts one background thread running a `current_thread`
-//! tokio runtime (shared by its clones), runs the async implementation there
-//! and parks the calling thread until the result arrives, as
-//! `reqwest::blocking` does; there is one implementation, not two. Works from
-//! any thread, including `tokio::task::spawn_blocking`, and never panics.
+//! Clients run on a [`vercel_core::blocking::Context`]: one background
+//! thread with a `current_thread` tokio runtime and the connection pool it
+//! drives, shared by every blocking SDK client built from it. Each call runs
+//! the async implementation there and parks the calling thread until the
+//! result arrives, as `reqwest::blocking` does; there is one implementation,
+//! not two. Works from any thread, including `tokio::task::spawn_blocking`,
+//! and never panics.
 //!
 //! Inside async code, prefer the async API: a blocking call there still
-//! completes (the work runs on the client's own thread) but holds up the
+//! completes (the work runs on the context's runtime thread) but holds up the
 //! caller's executor thread while it waits.
 //!
 //! Callbacks and token providers may run on a blocking client's runtime
@@ -35,18 +37,15 @@
 //! configuration error instead of waiting forever for that same thread. Queue
 //! follow-up work outside the callback, or use the async client in async code.
 //!
-//! The client builds its own connection pool, so pooled connections never
-//! outlive the runtime that drives them. The runtime thread exits when the
-//! last clone of the client (and of anything it returned) is dropped.
+//! The runtime thread exits when the last clone of the context, and of every
+//! client and result that uses it, is dropped.
 
 pub mod ops;
 
-use std::cell::Cell;
 use std::fmt;
 use std::future::Future;
 use std::io;
 use std::pin::Pin;
-use std::sync::{Arc, mpsc};
 use std::time::{Duration, SystemTime};
 
 use futures_core::Stream;
@@ -54,7 +53,7 @@ use futures_util::StreamExt;
 
 use bytes::Bytes;
 use http::{HeaderMap, StatusCode};
-use vercel_core::{Context, RetryPolicy, TlsConfig, Token, TokenProvider};
+use vercel_core::{RetryPolicy, Token, TokenProvider};
 
 use crate::{BlobRef, Body, BodyStream, Error, ListPage, Part, Result};
 
@@ -76,19 +75,18 @@ impl fmt::Debug for BlobClient {
 }
 
 impl BlobClient {
-    /// Starts configuring a client that reads `context`'s environment, like
-    /// [`crate::BlobClient::builder`].
-    pub fn builder(context: &Context) -> BlobClientBuilder {
+    /// Starts configuring a client built from `context`: its environment,
+    /// runtime and connection pool, shared by every blocking SDK client of
+    /// the app. See [`crate::BlobClient::builder`].
+    pub fn builder(context: &vercel_core::blocking::Context) -> BlobClientBuilder {
         BlobClientBuilder {
-            inner: crate::BlobClient::builder(context),
-            tls: None,
-            http_client_builder: None,
+            inner: crate::BlobClient::builder(context.context()),
+            rt: context.runtime().clone(),
         }
     }
 
-    /// A client that reads `context`'s environment, like
-    /// [`crate::BlobClient::new`].
-    pub fn new(context: &Context) -> Result<Self> {
+    /// A client built from `context`, like [`crate::BlobClient::new`].
+    pub fn new(context: &vercel_core::blocking::Context) -> Result<Self> {
         Self::builder(context).build()
     }
 
@@ -185,16 +183,11 @@ impl BlobClient {
 }
 
 /// Configures a [`BlobClient`]. Created by [`BlobClient::builder`].
-///
-/// The context's connection pool is not used: this client's pool is driven
-/// by its own runtime, so it builds one (see [`tls`](Self::tls) and
-/// [`http_client_builder`](Self::http_client_builder)).
 #[derive(Debug)]
 #[must_use]
 pub struct BlobClientBuilder {
     inner: crate::BlobClientBuilder,
-    tls: Option<TlsConfig>,
-    http_client_builder: Option<reqwest::ClientBuilder>,
+    rt: Rt,
 }
 
 impl BlobClientBuilder {
@@ -207,21 +200,6 @@ impl BlobClientBuilder {
     /// Resolves the token from `provider` before every request attempt.
     pub fn token_provider(mut self, provider: impl TokenProvider) -> Self {
         self.inner = self.inner.token_provider(provider);
-        self
-    }
-
-    /// TLS settings for the client's connection pool.
-    pub fn tls(mut self, tls: TlsConfig) -> Self {
-        self.tls = Some(tls);
-        self
-    }
-
-    /// Builds the client's pool from this builder instead of the SDK
-    /// defaults (start from `vercel_core::http::builder()` to keep them).
-    /// Pools are not shared with other clients: their connections are driven
-    /// by this client's runtime.
-    pub fn http_client_builder(mut self, builder: reqwest::ClientBuilder) -> Self {
-        self.http_client_builder = Some(builder);
         self
     }
 
@@ -243,109 +221,16 @@ impl BlobClientBuilder {
         self
     }
 
-    /// Builds the client and starts its runtime thread.
+    /// Builds the client.
     pub fn build(self) -> Result<BlobClient> {
-        let rt = Rt::start()?;
-        let pool = {
-            let _context = rt.0.handle.enter();
-            match self.http_client_builder {
-                Some(builder) => builder.build()?,
-                None => vercel_core::http::build_client_with_tls(&self.tls.unwrap_or_default())?,
-            }
-        };
-        let inner = self.inner.pool(pool).build()?;
-        Ok(BlobClient { inner, rt })
+        Ok(BlobClient {
+            inner: self.inner.build()?,
+            rt: self.rt,
+        })
     }
 }
 
-/// The runtime thread shared by a blocking client, its clones and results.
-#[derive(Clone)]
-pub(crate) struct Rt(Arc<RtInner>);
-
-struct RtInner {
-    handle: tokio::runtime::Handle,
-    /// Dropping it stops the runtime thread.
-    _shutdown: tokio::sync::oneshot::Sender<()>,
-}
-
-impl fmt::Debug for Rt {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("Rt(background current_thread runtime)")
-    }
-}
-
-thread_local! {
-    /// Set on every blocking client runtime thread.
-    static ON_BLOCKING_RUNTIME: Cell<bool> = const { Cell::new(false) };
-}
-
-fn runtime_error(message: impl fmt::Display) -> Error {
-    Error::Core(vercel_core::Error::config(format!(
-        "blocking client runtime: {message}"
-    )))
-}
-
-impl Rt {
-    fn start() -> Result<Self> {
-        let (shutdown, stop) = tokio::sync::oneshot::channel::<()>();
-        let (ready, started) = mpsc::sync_channel(1);
-        std::thread::Builder::new()
-            .name("vercel-blob-blocking".into())
-            .spawn(move || {
-                ON_BLOCKING_RUNTIME.with(|flag| flag.set(true));
-                let runtime = match tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-                {
-                    Ok(runtime) => runtime,
-                    Err(err) => {
-                        let _ = ready.send(Err(err.to_string()));
-                        return;
-                    }
-                };
-                let _ = ready.send(Ok(runtime.handle().clone()));
-                // Runs spawned calls until every handle to the client is gone.
-                let _ = runtime.block_on(stop);
-            })
-            .map_err(runtime_error)?;
-        let handle = started
-            .recv()
-            .map_err(runtime_error)?
-            .map_err(runtime_error)?;
-        Ok(Self(Arc::new(RtInner {
-            handle,
-            _shutdown: shutdown,
-        })))
-    }
-
-    /// Runs `future` on the runtime thread and waits for its output.
-    pub(crate) fn run<T: Send + 'static>(
-        &self,
-        future: impl Future<Output = T> + Send + 'static,
-    ) -> Result<T> {
-        // Any SDK runtime thread could be needed to make progress for the
-        // waiting call, including in cycles between different clients.
-        if ON_BLOCKING_RUNTIME.with(Cell::get) {
-            return Err(runtime_error(
-                "cannot make a blocking SDK call from a blocking client callback or token provider; queue the call outside it",
-            ));
-        }
-        let (tx, rx) = mpsc::sync_channel(1);
-        drop(self.0.handle.spawn(async move {
-            let _ = tx.send(future.await);
-        }));
-        rx.recv()
-            .map_err(|_| runtime_error("the call was cancelled or panicked"))
-    }
-
-    /// Like [`run`](Self::run) for futures returning `Result`.
-    pub(crate) fn block_on<T: Send + 'static>(
-        &self,
-        future: impl Future<Output = Result<T>> + Send + 'static,
-    ) -> Result<T> {
-        self.run(future)?
-    }
-}
+pub(crate) use vercel_core::blocking::Runtime as Rt;
 
 /// A downloaded blob; the body is read on demand. Implements [`io::Read`],
 /// so it can be piped with `std::io::copy`.
@@ -478,7 +363,7 @@ impl GetBlob {
             while let Some(chunk) = body.next().await {
                 out.extend_from_slice(&chunk?);
             }
-            Ok(out)
+            Ok::<_, Error>(out)
         })?;
         Ok(out.into())
     }
@@ -530,7 +415,7 @@ impl GetBlob {
             Ok(done) => done,
             Err(err) => {
                 self.failed = true;
-                return Err(err);
+                return Err(err.into());
             }
         };
         match chunk {
@@ -594,7 +479,7 @@ impl Iterator for ListPages {
             (pages, item)
         }) {
             Ok(result) => result,
-            Err(err) => return Some(Err(err)),
+            Err(err) => return Some(Err(err.into())),
         };
         if matches!(item, Some(Ok(_))) {
             self.inner = Some(pages);
@@ -750,6 +635,15 @@ mod tests {
         }
     }
 
+    fn runtime() -> Rt {
+        vercel_core::blocking::Context::builder()
+            .env(vercel_core::env::Env::default())
+            .build()
+            .unwrap()
+            .runtime()
+            .clone()
+    }
+
     // @lat: [[tests#vercel-blob#Blocking reads stay failed after a failed call]]
     #[test]
     fn blocking_reads_stay_failed_after_a_failed_call() {
@@ -758,7 +652,7 @@ mod tests {
         let body = BodyStream::new(reqwest::Body::wrap(Panics), Duration::from_secs(5));
         let mut download = GetBlob {
             meta,
-            body: Some((body, Rt::start().unwrap())),
+            body: Some((body, runtime())),
             buffered: Bytes::new(),
             failed: false,
         };

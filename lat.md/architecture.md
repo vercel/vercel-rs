@@ -49,7 +49,7 @@ It owns the [[portability#TLS]] decisions so every service crate inherits the sa
 - `env`: [[crates/vercel-core/src/env.rs#token]] and [[crates/vercel-core/src/env.rs#is_set]] read the environment without leaving secret copies; [[crates/vercel-core/src/env.rs#Env]] is the shared snapshot ([[architecture#Crates#vercel-core#Environment Snapshot]]).
 - `agent`: [[crates/vercel-core/src/agent.rs#detect_agent_name]] mirrors `@vercel/detect-agent`, reading values only of non-secret variables.
 
-vercel-core holds no global state: there is no process-wide pool. A component with its own runtime (the blocking facade) builds its own pool so pooled connections never outlive their runtime.
+vercel-core holds no global state: there is no process-wide pool. Blocking clients share the pool of a [[architecture#Crates#vercel-core#Blocking Context]], built on that context's runtime, so pooled connections never outlive the runtime that drives them.
 
 vercel-blob's transfer plumbing (`idle` timeouts, `progress`, `StreamBody`, capped body reads) is service-agnostic by design but stays in vercel-blob. It uses Blob's error variants and Blob-specific limits (the storage allowance), so moving it now would grow core's public API for one consumer. It moves to core, with its own error type, when a second service crate streams bodies.
 
@@ -70,6 +70,14 @@ vercel-blob's transfer plumbing (`idle` timeouts, `progress`, `StreamBody`, capp
 - Every client requires one (`BlobClient::new(&ctx)`, `BlobClient::builder(&ctx)`): there is no client constructor that reads the process environment itself, so clients share the context's environment snapshot and pool unless the app deliberately builds several contexts. `Context::from_env()` is the one place the process is read.
 - It is a value the app passes to each client, like every other setting: no global or task-local state.
 - It lives in vercel-core because every service crate depends on core and needs the same values.
+
+#### Blocking Context
+
+[[crates/vercel-core/src/blocking.rs#Context]] (feature `blocking`) is the [[architecture#Crates#vercel-core#Context]] blocking clients are built from: a context plus the [[crates/vercel-core/src/blocking.rs#Runtime]] that drives its pool.
+
+- `blocking::Context::from_env()` / `builder()` take an `Env` and `tls` or a `reqwest::ClientBuilder`; `build()` starts the runtime thread and builds the pool on it. An existing `reqwest::Client` cannot be given: its connections belong to another runtime.
+- `ctx.context()` is the async context the clients run, and `ctx.runtime()` the runtime they spawn calls onto ([[runtime#Blocking API]]). Clients, their clones and their results keep the runtime alive; its thread exits when the last of them is dropped.
+- It lives in vercel-core so every service crate's blocking API shares one runtime thread, one pool and one deadlock guard, instead of each client starting its own.
 
 ### vercel-blob
 

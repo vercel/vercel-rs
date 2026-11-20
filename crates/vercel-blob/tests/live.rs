@@ -357,10 +357,12 @@ async fn multipart_upload_round_trip() {
 fn blocking_round_trip() {
     use std::io::Read;
 
-    let client = vercel_blob::blocking::BlobClient::builder(&context())
-        .token(token(PRIVATE_TOKEN_ENV))
-        .build()
-        .unwrap();
+    let client = vercel_blob::blocking::BlobClient::builder(
+        &vercel_blob::vercel_core::blocking::Context::from_env().unwrap(),
+    )
+    .token(token(PRIVATE_TOKEN_ENV))
+    .build()
+    .unwrap();
     let prefix = prefix("blocking");
     let put = client
         .put(format!("{prefix}sync.txt"), "written synchronously")

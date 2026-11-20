@@ -25,7 +25,7 @@ compression = ["vercel-core/compression"]
 http2 = ["vercel-core/http2"]
 # Synchronous API in `vercel_blob::blocking` (adds tokio's `rt` and `sync` for
 # the per-client runtime thread).
-blocking = ["tokio/rt"]
+blocking = ["tokio/rt", "vercel-core/blocking"]
 hickory-dns = ["vercel-core/hickory-dns"]
 system-proxy = ["vercel-core/system-proxy"]
 

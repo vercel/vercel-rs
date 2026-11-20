@@ -110,7 +110,6 @@ impl BlobClient {
         BlobClientBuilder {
             context: context.clone(),
             token: None,
-            pool: None,
             timeout: None,
             retry: None,
             api_url: None,
@@ -279,8 +278,6 @@ impl BlobClient {
 pub struct BlobClientBuilder {
     context: Context,
     token: Option<Arc<dyn TokenProvider>>,
-    /// The blocking client's pool, bound to its own runtime.
-    pool: Option<reqwest::Client>,
     timeout: Option<Duration>,
     retry: Option<RetryPolicy>,
     api_url: Option<String>,
@@ -299,12 +296,6 @@ impl fmt::Debug for BlobClientBuilder {
 }
 
 impl BlobClientBuilder {
-    #[cfg(feature = "blocking")]
-    pub(crate) fn pool(mut self, pool: reqwest::Client) -> Self {
-        self.pool = Some(pool);
-        self
-    }
-
     /// Uses this read-write token instead of the environment.
     pub fn token(mut self, token: impl Into<Token>) -> Self {
         self.token = Some(Arc::new(token.into()));
@@ -386,10 +377,7 @@ impl BlobClientBuilder {
             Some(token) => token,
             None => Arc::new(env_token(vars)?),
         };
-        let http = match self.pool {
-            Some(pool) => pool,
-            None => context.http_client()?,
-        };
+        let http = context.http_client()?;
         let api_url = self
             .api_url
             .or(env.api_url)
