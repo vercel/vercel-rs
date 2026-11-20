@@ -38,7 +38,7 @@ Each crate has a single responsibility; the dependency graph is `vercel` → `ve
 
 Shared plumbing: HTTP client construction, TLS selection, retry/backoff, redacted tokens, base errors and the `User-Agent`.
 
-It owns the [[portability#TLS]] decisions so every service crate inherits the same portable defaults. It must stay small: no service-specific logic, no serde derive, and only tokio's timer (for retry sleeps) and `fs` (for the OIDC token file).
+It owns the [[portability#TLS]] decisions so every service crate inherits the same portable defaults. It must stay small: no service-specific logic, no serde derive, and only tokio's timer (for retry sleeps) and `fs` (for the OIDC token file); feature `local-refresh` adds `rt` and `sync`.
 
 - `http`: [[crates/vercel-core/src/http.rs#builder]] and [[crates/vercel-core/src/http.rs#build_client]] create connection pools with SDK defaults (TLS, response decompression with the `compression` feature, 60 s total request timeout, 10 s connect timeout); see [[api-design#Connection Pools And Timeouts]]. `user_agent` appends the detected coding agent.
 - `tls`: [[crates/vercel-core/src/tls.rs#TlsConfig]] (host roots, extra roots, fallback).
@@ -65,9 +65,9 @@ vercel-blob's transfer plumbing (`idle` timeouts, `progress`, `StreamBody`, capp
 
 [[crates/vercel-core/src/context/mod.rs#Context]] is what every SDK client is configured from: the environment snapshot, the connection pool, the request being handled (if any) and the OIDC token they lead to.
 
-- `Context::from_env()` reads the process once; `Context::builder()` takes an `Env`, a pool (`http_client`) or its `tls` and an OIDC token file instead.
-- `ctx.http_client()` is the pool every client built from the context shares, built when first needed unless one was given ([[api-design#Connection Pools And Timeouts]]).
-- `ctx.with_headers(&headers)` is the context of one request: a cheap copy sharing everything else, such as the pool and the token file already read.
+- `Context::from_env()` reads the process once; `Context::builder()` takes an `Env`, a pool (`http_client`) or its `tls`, an OIDC token file and local refresh settings instead.
+- `ctx.http_client()` is the pool every client built from the context shares, built when first needed unless one was given ([[api-design#Connection Pools And Timeouts]]). Local refresh mints over it too.
+- `ctx.with_headers(&headers)` is the context of one request: a cheap copy sharing everything else, such as the pool, the token file already read and local refresh's caches.
 - Every client requires one (`BlobClient::new(&ctx)`, `BlobClient::builder(&ctx)`): there is no client constructor that reads the process environment itself, so clients share the context's environment snapshot and pool unless the app deliberately builds several contexts. `Context::from_env()` is the one place the process is read.
 - A client that uses request data is shared app-wide and gives a per-request copy with `with_context(&request_ctx)`, keeping its own caches.
 - Nothing is ambient: a lookup sees a request's headers only when handed that request's context. No task-locals and no scopes, because explicit passing is possible ([[api-design#Rust Idioms]]); a forgotten context fails visibly as missing credentials rather than silently using another token.
@@ -81,13 +81,52 @@ vercel-blob's transfer plumbing (`idle` timeouts, `progress`, `StreamBody`, capp
 1. The request's `x-vercel-oidc-token` header, while unexpired.
 2. The file named by `VERCEL_OIDC_TOKEN_FILE` (`oidc_token_file` overrides it), which some runtimes rotate in place.
 3. `VERCEL_OIDC_TOKEN`, set in builds and by `vercel env pull`.
+4. With feature `local-refresh`, outside Vercel: a token minted from the Vercel CLI login ([[architecture#Crates#vercel-core#Context#Local Refresh]]).
 
 - The file comes before the environment variable because it is the source that rotates: the variable is fixed for the life of the process, so on a runtime that sets both, a fresher file token must not lose to a static one.
+- An environment token with less than 15 minutes left yields to step 4 when it has one, so a long-running process picks up a fresh one in time; with nothing fresher it is still used while valid.
 - `expiration_buffer` (per lookup, default zero) is a hard requirement: tokens expiring sooner are skipped, so a caller can ask for one that outlives a long job.
+- `project` and `team` (feature `local-refresh`) choose what local refresh mints for; `without_local_refresh()` stops before it.
 - A token that is not a JWT has no expiry to check and is passed on as is.
-- Nothing found is `MissingCredentials`, naming the fix.
+- Nothing found is `MissingCredentials`, naming the fix; a failed mint is `CredentialsUnavailable` (retrying may help) or `MissingCredentials` (the login is missing, expired or rejected).
+
 
 The token file is read through `tokio::fs`, its last token kept behind a `std::sync::Mutex` that is never held across the read; it is re-read 60 s before its token expires and at most every 30 s after a failed read or inside that final 60 s; a failed re-read keeps serving the last token while it is valid. The platform must rotate the file no later than 60 s before the current token's `exp`: until then the token already read is served without looking at the file again, unless it expires within the caller's `expiration_buffer`, in which case the file is read on every such lookup.
+
+##### Local Refresh
+
+Outside Vercel (`VERCEL` unset) a token is minted from the developer's Vercel CLI login, so `vercel link` and `vercel login` are the only setup.
+
+Feature `local-refresh` (off by default in core; service crates that authenticate with OIDC turn it on) adds [[crates/vercel-core/src/context/refresh.rs#LocalRefresh]] to every context, unless built `without_local_refresh()`. `ContextBuilder::local_refresh(LocalRefresh::builder()…build()?)` sets the API URL, retries, default project and team, and directories; minting uses the context's connection pool. Deployed code can leave the feature out, and with it all of the project discovery, cache and mint call.
+
+1. The project and team are the lookup's or `LocalRefresh`'s `project`/`team` (ids or slugs), which win over `.vercel/project.json` found by walking up from `project_dir` (default: the working directory); the file fills in whichever is missing, and a project alone is enough when nothing is linked. Names that could leave the cache directory are ignored.
+2. A token minted earlier by this `LocalRefresh` for the same project and team, or cached in `<data dir>/com.vercel.token/<project>.json`, is used until 15 minutes before it expires, and after that only if minting fails.
+3. Otherwise the CLI's login mints one with `POST <api_url>/v1/projects/<project>/token?source=vercel-oidc-refresh&teamId=<team>` (default `https://api.vercel.com`), retried through vercel-core's policy (transport errors, 429 after `Retry-After`, 5xx). A rejected login (401/403) is not retried. Concurrent lookups share one mint (a caller that wins the flight first checks for a token minted meanwhile), and the response body is capped and wiped.
+4. A failed mint pauses minting for 30 s, whether or not a cached token exists: lookups in that window get the same failure (a rejected login stays missing credentials) or the still-valid cached token, without a request. A failure about the login, the API or the network (401, 429, 5xx, transport) pauses every target; a refusal of one target's request (403, other 4xx) pauses only that project and team, so other targets still mint and never see its error.
+5. The token is written to a new `0600` file in a `0700` directory and renamed into place, on the blocking pool, so another local user never gets a window to open it and readers never see a partial file.
+
+The disk cache holds only the linked project's tokens, named by its id, which is globally unique and the name other Vercel tools share. Tokens for an explicit `project` or `team` are kept in memory, keyed by both (at most 16 targets): a slug names a project only within its team, so one file per slug could hand one team's token to another.
+
+The CLI login is `auth.json` in the CLI's configuration directory:
+- An OAuth login past its `expiresAt` fails at once with "run `vercel login`". A `--token` login has no `expiresAt` and does not expire.
+- When `VERCEL_TOKEN_STORAGE` or the CLI's `config.json` (`credStorage`) selects the OS keyring (or `auto` without usable `auth.json` credentials), the error suggests `VERCEL_OIDC_TOKEN=$(vercel project token <project>)`.
+
+It never runs the `vercel` binary, never writes the CLI's files and never modifies the process environment (`set_var` is `unsafe`).
+
+###### Directories
+
+Both directories follow one rule each, so every Vercel tool sharing them resolves the same paths; `data_dir` and `cli_config_dir` override them. They come from the context's environment snapshot, so they are testable without touching the process.
+
+- **Token cache** (`com.vercel.token/`): `XDG_DATA_HOME` (absolute) on every platform, else `~/Library/Application Support` (macOS), `%LOCALAPPDATA%` (Windows) or `~/.local/share`.
+- **CLI configuration**: the CLI's own search, the first existing of its XDG data directories for `com.vercel.cli` (`XDG_DATA_HOME`, else `~/Library/Application Support`, `%APPDATA%\xdg.data` or `~/.local/share`, then each `XDG_DATA_DIRS` entry), the legacy `~/.now`, then the same directories for `now`; else the first candidate.
+
+###### Deferred
+
+Each is left out on purpose, until a consumer needs it.
+
+- Reading logins from the OS keyring and refreshing an expired OAuth login: both would mean running the CLI or rewriting its files.
+- A blocking API: every consumer resolves tokens on its own runtime.
+- A blocking or synchronous exchange, and persisting exchanged tokens across processes.
 
 #### Blocking Context
 

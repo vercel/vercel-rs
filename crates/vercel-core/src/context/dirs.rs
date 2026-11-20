@@ -1,0 +1,156 @@
+//! What local refresh reads from the context's environment snapshot: where
+//! the Vercel CLI and the shared token cache keep their files.
+
+use std::path::PathBuf;
+
+/// The values local refresh uses from the environment snapshot, so it never
+/// reads process state and tests can supply their own.
+#[derive(Clone, Default)]
+pub(crate) struct LocalEnv {
+    /// `VERCEL` is set: running on Vercel, where nothing is linked.
+    pub(crate) on_vercel: bool,
+    /// `VERCEL_TOKEN_STORAGE`: where the Vercel CLI keeps its login.
+    pub(crate) token_storage: Option<String>,
+    xdg_data_home: Option<PathBuf>,
+    xdg_data_dirs: Vec<PathBuf>,
+    home: Option<PathBuf>,
+    app_data: Option<PathBuf>,
+    local_app_data: Option<PathBuf>,
+    pub(crate) cwd: Option<PathBuf>,
+}
+
+impl LocalEnv {
+    /// The values local refresh reads from `env`.
+    pub(crate) fn new(env: &crate::env::Env) -> Self {
+        // The XDG spec ignores relative values.
+        let absolute = |name: &str| env.path(name).filter(|p| p.is_absolute());
+        Self {
+            on_vercel: env.on_vercel(),
+            token_storage: env.get("VERCEL_TOKEN_STORAGE").map(str::to_owned),
+            xdg_data_home: absolute("XDG_DATA_HOME"),
+            xdg_data_dirs: env
+                .get_os("XDG_DATA_DIRS")
+                .map(|dirs| {
+                    std::env::split_paths(dirs)
+                        .filter(|p| p.is_absolute())
+                        .collect()
+                })
+                .unwrap_or_default(),
+            home: env
+                .path("HOME")
+                .or_else(|| env.path("USERPROFILE"))
+                .or_else(|| env.home_dir().map(PathBuf::from)),
+            app_data: env.path("APPDATA"),
+            local_app_data: env.path("LOCALAPPDATA"),
+            cwd: env.current_dir().map(PathBuf::from),
+        }
+    }
+
+    /// Where the shared token cache lives: `XDG_DATA_HOME` on every
+    /// platform, else `~/Library/Application Support` (macOS),
+    /// `%LOCALAPPDATA%` (Windows) or `~/.local/share`.
+    pub(crate) fn data_dir(&self) -> Option<PathBuf> {
+        if let Some(dir) = &self.xdg_data_home {
+            return Some(dir.clone());
+        }
+        if cfg!(windows) {
+            return self.local_app_data.clone();
+        }
+        let home = self.home.as_ref()?;
+        Some(if cfg!(target_os = "macos") {
+            home.join("Library").join("Application Support")
+        } else {
+            home.join(".local").join("share")
+        })
+    }
+
+    /// Where the Vercel CLI may keep its configuration, in the order the CLI
+    /// searches: its XDG data directories for `com.vercel.cli`, the legacy
+    /// `~/.now`, then the XDG directories for `now`. The CLI uses the first
+    /// that exists, else the first.
+    pub(crate) fn cli_config_candidates(&self) -> Vec<PathBuf> {
+        let data_home = self.xdg_data_home.clone().or_else(|| {
+            if cfg!(windows) {
+                return self.app_data.as_ref().map(|dir| dir.join("xdg.data"));
+            }
+            let home = self.home.as_ref()?;
+            Some(if cfg!(target_os = "macos") {
+                home.join("Library").join("Application Support")
+            } else {
+                home.join(".local").join("share")
+            })
+        });
+        let data_dirs: Vec<PathBuf> = data_home
+            .into_iter()
+            .chain(self.xdg_data_dirs.iter().cloned())
+            .collect();
+        let mut candidates: Vec<PathBuf> = data_dirs
+            .iter()
+            .map(|dir| dir.join("com.vercel.cli"))
+            .collect();
+        if let Some(home) = &self.home {
+            candidates.push(home.join(".now"));
+        }
+        candidates.extend(data_dirs.iter().map(|dir| dir.join("now")));
+        candidates
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn env(vars: &[(&str, &str)]) -> LocalEnv {
+        LocalEnv::new(&vars.iter().copied().collect())
+    }
+
+    #[test]
+    fn xdg_data_home_wins_on_every_platform() {
+        // An absolute path on this platform: `/xdg` is not one on Windows.
+        let xdg = if cfg!(windows) { r"C:\xdg" } else { "/xdg" };
+        let env = env(&[("XDG_DATA_HOME", xdg), ("HOME", "/home/u")]);
+        assert_eq!(env.data_dir(), Some(PathBuf::from(xdg)));
+        assert_eq!(
+            env.cli_config_candidates().first(),
+            Some(&PathBuf::from(xdg).join("com.vercel.cli"))
+        );
+    }
+
+    #[test]
+    fn relative_and_empty_xdg_values_are_ignored() {
+        let env = env(&[("XDG_DATA_HOME", "relative"), ("HOME", "/home/u")]);
+        assert_ne!(env.data_dir(), Some(PathBuf::from("relative")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cli_candidates_follow_the_cli_search_order() {
+        let env = env(&[("HOME", "/home/u"), ("XDG_DATA_DIRS", "/a:/b")]);
+        let data_home = if cfg!(target_os = "macos") {
+            "/home/u/Library/Application Support"
+        } else {
+            "/home/u/.local/share"
+        };
+        let expected: Vec<PathBuf> = [
+            format!("{data_home}/com.vercel.cli"),
+            "/a/com.vercel.cli".to_owned(),
+            "/b/com.vercel.cli".to_owned(),
+            "/home/u/.now".to_owned(),
+            format!("{data_home}/now"),
+            "/a/now".to_owned(),
+            "/b/now".to_owned(),
+        ]
+        .into_iter()
+        .map(PathBuf::from)
+        .collect();
+        assert_eq!(env.cli_config_candidates(), expected);
+    }
+
+    #[test]
+    fn reads_only_the_given_variables() {
+        let env = env(&[("VERCEL", "1"), ("VERCEL_TOKEN_STORAGE", "keyring")]);
+        assert!(env.on_vercel);
+        assert_eq!(env.token_storage.as_deref(), Some("keyring"));
+        assert_eq!(env.cwd, None);
+    }
+}

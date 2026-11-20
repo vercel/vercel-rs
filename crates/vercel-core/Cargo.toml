@@ -69,6 +69,13 @@ system-proxy = ["reqwest/system-proxy"]
 # runtime thread, for the service crates' synchronous APIs.
 blocking = ["tokio/rt", "tokio/sync"]
 
+# --- OIDC --------------------------------------------------------------------
+# Mint OIDC tokens from the Vercel CLI login in local development
+# (`vercel link` + `vercel login`): reads `.vercel/project.json` and the CLI's
+# `auth.json`, calls the Vercel API and caches the token on disk. Service
+# crates that authenticate with OIDC turn it on by default.
+local-refresh = ["tokio/rt", "tokio/sync"]
+
 [dependencies]
 backon.workspace = true
 base64.workspace = true
@@ -89,6 +96,9 @@ rustls-platform-verifier = { workspace = true, optional = true }
 [dev-dependencies]
 bytes.workspace = true
 http-body.workspace = true
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
 rcgen.workspace = true
 rustls = { workspace = true, features = ["aws-lc-rs"] }
 tempfile.workspace = true
@@ -100,5 +110,5 @@ tokio-rustls.workspace = true
 workspace = true
 
 [package.metadata.docs.rs]
-features = ["rustls-aws-lc-rs", "native-roots", "webpki-roots", "compression", "http2", "blocking"]
+features = ["rustls-aws-lc-rs", "native-roots", "webpki-roots", "compression", "http2", "blocking", "local-refresh"]
 rustdoc-args = ["--cfg", "docsrs"]
