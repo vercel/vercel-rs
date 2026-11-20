@@ -1,5 +1,5 @@
-//! Configuring clients: explicit tokens, timeouts, retries, a shared
-//! connection pool and refreshing token providers.
+//! Configuring clients: explicit tokens, timeouts, retries, a context whose
+//! connection pool they share, and refreshing token providers.
 //!
 //! ```sh
 //! BLOB_READ_WRITE_TOKEN=vercel_blob_rw_... cargo run -p vercel-blob --example configure
@@ -7,7 +7,7 @@
 
 use std::time::Duration;
 
-use vercel_blob::vercel_core::{http, token};
+use vercel_blob::vercel_core::{Context, http, token};
 use vercel_blob::{BlobClient, RetryPolicy, Token};
 
 #[tokio::main]
@@ -19,29 +19,28 @@ async fn main() -> vercel_blob::Result<()> {
             vercel_blob::vercel_core::Error::missing_credentials("set BLOB_READ_WRITE_TOKEN")
         })?;
 
-    // One connection pool shared by several clients: build it once with the
-    // SDK's TLS and timeout defaults, then pass clones around.
+    // One context shared by several clients: its connection pool, built
+    // once with the SDK's TLS and timeout defaults, serves them all.
     let pool = http::builder()?.pool_max_idle_per_host(16).build()?;
+    let context = Context::builder().http_client(pool).build()?;
 
     // A client for quick metadata calls: short timeout, few retries.
-    let fast = BlobClient::builder()
+    let fast = BlobClient::builder(&context)
         .token(secret.clone())
-        .http_client(pool.clone())
         .timeout(Duration::from_secs(5))
         .retry(RetryPolicy::new(2))
         .build()?;
 
     // A client tolerating longer stalls, same pool. Progressing transfers can
     // already outlast the timeout; this is not a total transfer budget.
-    let bulk = BlobClient::builder()
+    let bulk = BlobClient::builder(&context)
         .token(secret.clone())
-        .http_client(pool)
         .timeout(Duration::from_secs(300))
         .build()?;
 
     // A provider is asked for a token before every request attempt, so
     // short-lived credentials can be refreshed transparently.
-    let refreshing = BlobClient::builder()
+    let refreshing = BlobClient::builder(&context)
         .token_provider(token::from_fn(move || {
             let secret = secret.clone(); // fetch or refresh a token here
             async move { Ok::<Token, _>(secret) }

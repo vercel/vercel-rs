@@ -283,10 +283,18 @@ impl MockServer {
         vercel_blob::TlsConfig::new().add_root_certificate_der(self.ca_der.clone())
     }
 
-    pub fn client_with_retries(&self, retries: u32) -> BlobClient {
-        BlobClient::builder()
-            .token(TOKEN)
+    /// A context with an empty environment and a pool for this server.
+    pub fn context(&self) -> vercel_blob::vercel_core::Context {
+        vercel_blob::vercel_core::Context::builder()
+            .env(vercel_blob::vercel_core::env::Env::default())
             .http_client(self.pool_builder().build().unwrap())
+            .build()
+            .unwrap()
+    }
+
+    pub fn client_with_retries(&self, retries: u32) -> BlobClient {
+        BlobClient::builder(&self.context())
+            .token(TOKEN)
             .api_url(self.api_url())
             .retry(
                 RetryPolicy::new(retries)
@@ -310,7 +318,7 @@ impl MockServer {
     /// A blocking client for this server.
     #[cfg(feature = "blocking")]
     pub fn blocking_client(&self) -> vercel_blob::blocking::BlobClient {
-        vercel_blob::blocking::BlobClient::builder()
+        vercel_blob::blocking::BlobClient::builder(&self.context())
             .token(TOKEN)
             .api_url(self.api_url())
             .http_client_builder(self.pool_builder())

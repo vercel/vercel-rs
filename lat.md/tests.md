@@ -346,7 +346,11 @@ A `send()` future can be passed to `tokio::spawn` after the client that created 
 
 ### Reads configuration from the environment
 
-`BlobClient::from_env` picks up the token, API URL, retry count, API version override and `x-content-length` switch from the environment, and fails with a clear error when no token is set.
+A client built from `Context::from_env()` picks up the token, API URL, retry count, API version override and `x-content-length` switch from the process environment, and fails with a clear error when no token is set.
+
+### Reads configuration from the shared context
+
+`BlobClient::new(&context)` takes the token and `VERCEL_BLOB_*` settings from the context's environment snapshot, and never from the process: an empty snapshot fails with missing credentials.
 
 ### Public store round trip
 

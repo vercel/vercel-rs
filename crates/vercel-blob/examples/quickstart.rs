@@ -5,11 +5,13 @@
 //! ```
 
 use vercel_blob::BlobClient;
+use vercel_blob::vercel_core::Context;
 
 #[tokio::main]
 async fn main() -> vercel_blob::Result<()> {
     // Reads BLOB_READ_WRITE_TOKEN from the environment.
-    let client = BlobClient::from_env()?;
+    let ctx = Context::from_env()?; // once, shared by every SDK client
+    let client = BlobClient::new(&ctx)?;
 
     // Upload. Every operation is a builder: set options, then `.send().await`.
     let uploaded = client

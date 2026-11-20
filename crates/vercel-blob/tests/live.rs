@@ -23,8 +23,15 @@ fn token(var: &str) -> Token {
         .unwrap_or_else(|| panic!("set {var} to a scratch store's read-write token"))
 }
 
+fn context() -> vercel_blob::vercel_core::Context {
+    vercel_blob::vercel_core::Context::from_env().unwrap()
+}
+
 fn client(var: &str) -> BlobClient {
-    BlobClient::builder().token(token(var)).build().unwrap()
+    BlobClient::builder(&context())
+        .token(token(var))
+        .build()
+        .unwrap()
 }
 
 /// A unique prefix per run, so concurrent runs never collide.
@@ -282,7 +289,7 @@ async fn invalid_token_is_rejected() {
     // Same store id, wrong secret: the service must refuse without retrying.
     let real = token(PUBLIC_TOKEN_ENV);
     let store_id = real.expose().split('_').nth(3).unwrap().to_owned();
-    let blob = BlobClient::builder()
+    let blob = BlobClient::builder(&context())
         .token(format!("vercel_blob_rw_{store_id}_notthesecret"))
         .build()
         .unwrap();
@@ -350,7 +357,7 @@ async fn multipart_upload_round_trip() {
 fn blocking_round_trip() {
     use std::io::Read;
 
-    let client = vercel_blob::blocking::BlobClient::builder()
+    let client = vercel_blob::blocking::BlobClient::builder(&context())
         .token(token(PRIVATE_TOKEN_ENV))
         .build()
         .unwrap();

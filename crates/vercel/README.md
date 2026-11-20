@@ -18,7 +18,8 @@ so builds only compile what they use.
 
 ```rust,no_run
 # async fn run() -> vercel::blob::Result<()> {
-let blob = vercel::blob::BlobClient::from_env()?;
+let ctx = vercel::core::Context::from_env()?; // shared by every SDK client
+let blob = vercel::blob::BlobClient::new(&ctx)?;
 blob.put("hello.txt", "hello").send().await?;
 # Ok(()) }
 ```

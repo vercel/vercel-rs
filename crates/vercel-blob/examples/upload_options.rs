@@ -6,11 +6,13 @@
 
 use std::time::Duration;
 
+use vercel_blob::vercel_core::Context;
 use vercel_blob::{BlobClient, Error};
 
 #[tokio::main]
 async fn main() -> vercel_blob::Result<()> {
-    let client = BlobClient::from_env()?;
+    let ctx = Context::from_env()?; // once, shared by every SDK client
+    let client = BlobClient::new(&ctx)?;
     let dir = "examples/upload_options/";
 
     // Content type and CDN caching. Without `content_type` the service infers

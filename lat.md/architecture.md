@@ -67,7 +67,7 @@ vercel-blob's transfer plumbing (`idle` timeouts, `progress`, `StreamBody`, capp
 
 - `Context::from_env()` reads the process once; `Context::builder()` takes an `Env` and a pool (`http_client`) or its `tls` instead.
 - `ctx.http_client()` is the pool every client built from the context shares, built when first needed unless one was given ([[api-design#Connection Pools And Timeouts]]).
-- Clients are built from a context (`BlobClient::new(&ctx)`, or `.context(ctx)` on the builder); without one they read a context from the process when built.
+- Every client requires one (`BlobClient::new(&ctx)`, `BlobClient::builder(&ctx)`): there is no client constructor that reads the process environment itself, so clients share the context's environment snapshot and pool unless the app deliberately builds several contexts. `Context::from_env()` is the one place the process is read.
 - It is a value the app passes to each client, like every other setting: no global or task-local state.
 - It lives in vercel-core because every service crate depends on core and needs the same values.
 

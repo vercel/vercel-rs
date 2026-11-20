@@ -8,10 +8,12 @@
 use std::io::Read;
 
 use vercel_blob::blocking::BlobClient;
+use vercel_blob::vercel_core::Context;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Same names and builders as the async API; `send()` returns the result.
-    let client = BlobClient::from_env()?;
+    let ctx = Context::from_env()?;
+    let client = BlobClient::new(&ctx)?;
 
     let uploaded = client
         .put("examples/blocking/todo.txt", "1. write Rust\n2. ship it\n")

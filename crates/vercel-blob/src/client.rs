@@ -8,8 +8,7 @@ use std::time::Duration;
 use bytes::Bytes;
 use futures_core::Stream;
 use http::HeaderValue;
-use vercel_core::token::EnvToken;
-use vercel_core::{RetryPolicy, TlsConfig, Token, TokenProvider};
+use vercel_core::{Context, RetryPolicy, Token, TokenProvider};
 
 use crate::ops::{
     CopyRequest, CreateFolderRequest, CreateMultipartUploadRequest, DeleteRequest, GetRequest,
@@ -19,7 +18,7 @@ use crate::ops::{
 use crate::{BlobRef, Body, Error, Result};
 
 const MISSING_TOKEN: &str = "no Blob token found: set `BLOB_READ_WRITE_TOKEN` or \
-    `VERCEL_BLOB_READ_WRITE_TOKEN`, or pass one with `BlobClient::builder().token(..)`";
+    `VERCEL_BLOB_READ_WRITE_TOKEN`, or pass one with `BlobClient::builder(&ctx).token(..)`";
 
 /// A Vercel Blob client.
 ///
@@ -29,9 +28,11 @@ const MISSING_TOKEN: &str = "no Blob token found: set `BLOB_READ_WRITE_TOKEN` or
 ///
 /// ```no_run
 /// # async fn run() -> vercel_blob::Result<()> {
+/// use vercel_blob::vercel_core::Context;
 /// use vercel_blob::{Access, BlobClient};
 ///
-/// let client = BlobClient::from_env()?; // BLOB_READ_WRITE_TOKEN
+/// let ctx = Context::from_env()?; // once, shared by every SDK client
+/// let client = BlobClient::new(&ctx)?; // BLOB_READ_WRITE_TOKEN
 /// let uploaded = client
 ///     .put("reports/q3.csv", "region,total\nemea,42\n")
 ///     .access(Access::Private)
@@ -103,16 +104,25 @@ impl BlobClient {
     /// Parts uploaded concurrently by multipart uploads.
     pub const MULTIPART_CONCURRENCY: usize = crate::multipart::CONCURRENCY;
 
-    /// Starts configuring a client.
-    pub fn builder() -> BlobClientBuilder {
-        BlobClientBuilder::default()
+    /// Starts configuring a client built from `context`: its environment
+    /// and connection pool, shared by every SDK client of the app.
+    pub fn builder(context: &Context) -> BlobClientBuilder {
+        BlobClientBuilder {
+            context: context.clone(),
+            token: None,
+            pool: None,
+            timeout: None,
+            retry: None,
+            api_url: None,
+        }
     }
 
-    /// A client configured from the environment: the token from
-    /// `BLOB_READ_WRITE_TOKEN` (or `VERCEL_BLOB_READ_WRITE_TOKEN`), plus the
-    /// other `VERCEL_BLOB_*` settings. Same as `BlobClient::builder().build()`.
-    pub fn from_env() -> Result<Self> {
-        Self::builder().build()
+    /// A client built from `context`, with the token from
+    /// `BLOB_READ_WRITE_TOKEN` (or `VERCEL_BLOB_READ_WRITE_TOKEN`) and the
+    /// other `VERCEL_BLOB_*` settings in its environment. Same as
+    /// `BlobClient::builder(context).build()`.
+    pub fn new(context: &Context) -> Result<Self> {
+        Self::builder(context).build()
     }
 
     /// Uploads `body` to `pathname`.
@@ -263,13 +273,14 @@ impl BlobClient {
 
 /// Configures a [`BlobClient`]. Created by [`BlobClient::builder`].
 ///
-/// Unset options fall back to the environment, then to the SDK defaults.
-#[derive(Default)]
+/// Unset options fall back to the context's environment, then to the SDK
+/// defaults.
 #[must_use]
 pub struct BlobClientBuilder {
+    context: Context,
     token: Option<Arc<dyn TokenProvider>>,
-    http_client: Option<reqwest::Client>,
-    tls: Option<TlsConfig>,
+    /// The blocking client's pool, bound to its own runtime.
+    pool: Option<reqwest::Client>,
     timeout: Option<Duration>,
     retry: Option<RetryPolicy>,
     api_url: Option<String>,
@@ -278,9 +289,8 @@ pub struct BlobClientBuilder {
 impl fmt::Debug for BlobClientBuilder {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("BlobClientBuilder")
+            .field("context", &self.context)
             .field("token", &self.token.as_ref().map(|_| "***"))
-            .field("http_client", &self.http_client.is_some())
-            .field("tls", &self.tls)
             .field("timeout", &self.timeout)
             .field("retry", &self.retry)
             .field("api_url", &self.api_url)
@@ -289,6 +299,12 @@ impl fmt::Debug for BlobClientBuilder {
 }
 
 impl BlobClientBuilder {
+    #[cfg(feature = "blocking")]
+    pub(crate) fn pool(mut self, pool: reqwest::Client) -> Self {
+        self.pool = Some(pool);
+        self
+    }
+
     /// Uses this read-write token instead of the environment.
     pub fn token(mut self, token: impl Into<Token>) -> Self {
         self.token = Some(Arc::new(token.into()));
@@ -298,21 +314,6 @@ impl BlobClientBuilder {
     /// Resolves the token from `provider` before every request attempt.
     pub fn token_provider(mut self, provider: impl TokenProvider) -> Self {
         self.token = Some(Arc::new(provider));
-        self
-    }
-
-    /// Uses an existing connection pool instead of building one, e.g. to
-    /// share it between clients. TLS settings from [`tls`](Self::tls) are
-    /// then ignored; the pool's own apply.
-    pub fn http_client(mut self, client: reqwest::Client) -> Self {
-        self.http_client = Some(client);
-        self
-    }
-
-    /// TLS settings (e.g. extra corporate roots) for the pool this builder
-    /// creates.
-    pub fn tls(mut self, tls: TlsConfig) -> Self {
-        self.tls = Some(tls);
         self
     }
 
@@ -375,20 +376,19 @@ impl BlobClientBuilder {
 
     /// Builds the client.
     ///
-    /// Fails if no token was given and none is set in the environment.
+    /// Fails if no token was given and none is set in the context's
+    /// environment.
     pub fn build(self) -> Result<BlobClient> {
-        let env = EnvConfig::from_lookup(|name| std::env::var(name).ok());
+        let context = self.context;
+        let vars = context.env();
+        let env = EnvConfig::from_lookup(|name| vars.get(name).map(str::to_owned));
         let token: Arc<dyn TokenProvider> = match self.token {
             Some(token) => token,
-            None => Arc::new(
-                EnvToken::new(&BlobClient::TOKEN_ENV_VARS, MISSING_TOKEN)
-                    .resolve()
-                    .map_err(Error::Core)?,
-            ),
+            None => Arc::new(env_token(vars)?),
         };
-        let http = match self.http_client {
-            Some(client) => client,
-            None => vercel_core::http::build_client_with_tls(&self.tls.unwrap_or_default())?,
+        let http = match self.pool {
+            Some(pool) => pool,
+            None => context.http_client()?,
         };
         let api_url = self
             .api_url
@@ -429,6 +429,17 @@ impl BlobClientBuilder {
             }),
         })
     }
+}
+
+/// The read-write token from the first of [`BlobClient::TOKEN_ENV_VARS`]
+/// that is set.
+fn env_token(env: &vercel_core::env::Env) -> Result<Token> {
+    for name in BlobClient::TOKEN_ENV_VARS {
+        if let Some(token) = env.token(name)? {
+            return Ok(token);
+        }
+    }
+    Err(vercel_core::Error::missing_credentials(MISSING_TOKEN).into())
 }
 
 fn header_value(value: &str) -> Result<HeaderValue> {
@@ -513,9 +524,16 @@ mod tests {
         assert_eq!(env(&[("VERCEL_BLOB_RETRIES", "lots")]).retries, None);
     }
 
+    fn context() -> Context {
+        Context::builder()
+            .env(vercel_core::env::Env::default())
+            .build()
+            .unwrap()
+    }
+
     #[test]
     fn debug_redacts_token() {
-        let builder = BlobClient::builder().token("vercel_blob_rw_store_secret");
+        let builder = BlobClient::builder(&context()).token("vercel_blob_rw_store_secret");
         let debug = format!("{builder:?}");
         assert!(!debug.contains("secret"), "{debug}");
         let blob = builder.build().unwrap();
@@ -524,7 +542,7 @@ mod tests {
 
     #[test]
     fn rejects_invalid_api_url() {
-        let err = BlobClient::builder()
+        let err = BlobClient::builder(&context())
             .token("t")
             .api_url("not a url")
             .build()

@@ -8,11 +8,13 @@
 //! ```
 
 use tokio::io::AsyncWriteExt;
+use vercel_blob::vercel_core::Context;
 use vercel_blob::{Access, BlobClient};
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let client = BlobClient::from_env()?;
+    let ctx = Context::from_env()?; // once, shared by every SDK client
+    let client = BlobClient::new(&ctx)?;
     let pathname = "examples/private/notes.json";
 
     let uploaded = client
