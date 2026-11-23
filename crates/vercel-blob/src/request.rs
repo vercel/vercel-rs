@@ -17,7 +17,7 @@ use crate::client::{BlobClient, Inner};
 use crate::idle::{self, Progress};
 use crate::progress::RequestProgress;
 use crate::upload::{Source, StreamBody, changed_size, read_chunks, source_failure};
-use crate::{Body, Error, Result, pathname};
+use crate::{Body, Error, Result};
 
 /// Largest successful API response buffered (list pages are well below this).
 const MAX_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
@@ -140,14 +140,18 @@ impl BlobClient {
 
         // The request id is fixed for the whole call (it lets the service
         // correlate retries); the attempt header counts them.
-        let first_token = inner.token.token().await?;
-        let store_id = pathname::store_id(first_token.expose()).unwrap_or_default();
+        let first = self.credentials().await?;
+        let store_id = first.store_id().unwrap_or_default();
         let request_id = HeaderValue::try_from(request_id(store_id, SystemTime::now()))
             .map_err(|_| Error::invalid_input("invalid store id in token"))?;
         let mut headers = base_headers(&inner, request_id, &call);
-        if let Ok(store_id) = HeaderValue::try_from(store_id) {
+        if !store_id.is_empty()
+            && let Ok(store_id) = HeaderValue::try_from(store_id)
+        {
             headers.insert(STORE_ID, store_id);
         }
+        let first_token = first.token().clone();
+        let client = self.clone();
         let timeout = call.timeout.unwrap_or(inner.timeout);
         let method = call.method;
         let upload = call.progress;
@@ -179,6 +183,7 @@ impl BlobClient {
                     // resolve a fresh one.
                     let token = first_token.take();
                     let inner = Arc::clone(&inner);
+                    let client = client.clone();
                     let progress = Progress::new();
                     // A retry counts its body again from the start.
                     if let Some(upload) = &upload {
@@ -251,7 +256,7 @@ impl BlobClient {
                         }
                         let token = match token {
                             Some(token) => token,
-                            None => inner.token.token().await?,
+                            None => client.credentials().await?.token().clone(),
                         };
                         // A failing upload source must stay `Error::Body` (not
                         // retried), not become a retryable transport error.

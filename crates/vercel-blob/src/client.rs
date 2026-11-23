@@ -10,15 +10,15 @@ use futures_core::Stream;
 use http::HeaderValue;
 use vercel_core::{Context, RetryPolicy, Token, TokenProvider};
 
+use crate::credentials::{
+    BlobCredentials, BlobCredentialsProvider, DefaultCredentials, ReadWriteTokens,
+};
 use crate::ops::{
     CopyRequest, CreateFolderRequest, CreateMultipartUploadRequest, DeleteRequest, GetRequest,
     HeadRequest, ListRequest, PutFileRequest, PutRequest, PutStreamRequest,
     ResumeMultipartUploadRequest,
 };
 use crate::{BlobRef, Body, Error, Result};
-
-const MISSING_TOKEN: &str = "no Blob token found: set `BLOB_READ_WRITE_TOKEN` or \
-    `VERCEL_BLOB_READ_WRITE_TOKEN`, or pass one with `BlobClient::builder(&ctx).token(..)`";
 
 /// A Vercel Blob client.
 ///
@@ -46,11 +46,13 @@ const MISSING_TOKEN: &str = "no Blob token found: set `BLOB_READ_WRITE_TOKEN` or
 #[derive(Clone)]
 pub struct BlobClient {
     pub(crate) inner: Arc<Inner>,
+    /// The app's context, or the request's ([`BlobClient::with_context`]).
+    context: Context,
 }
 
 pub(crate) struct Inner {
     pub(crate) http: reqwest::Client,
-    pub(crate) token: Arc<dyn TokenProvider>,
+    credentials: Arc<dyn BlobCredentialsProvider>,
     /// Operation suffixes (`/delete`, `/mpu`) extend its path; its query is
     /// kept on every request.
     pub(crate) api_url: reqwest::Url,
@@ -92,6 +94,11 @@ impl BlobClient {
     pub const TOKEN_ENV_VARS: [&'static str; 2] =
         ["BLOB_READ_WRITE_TOKEN", "VERCEL_BLOB_READ_WRITE_TOKEN"];
 
+    /// The environment variable holding the id of the store a Vercel OIDC
+    /// token is used for (`store_<id>` or `<id>`), set when a store is connected to a
+    /// project.
+    pub const STORE_ID_ENV_VAR: &'static str = "BLOB_STORE_ID";
+
     /// The longest pathname the service accepts, in characters.
     pub const MAX_PATHNAME_LENGTH: usize = crate::pathname::MAX_PATHNAME_LENGTH;
 
@@ -109,19 +116,56 @@ impl BlobClient {
     pub fn builder(context: &Context) -> BlobClientBuilder {
         BlobClientBuilder {
             context: context.clone(),
-            token: None,
+            credentials: None,
             timeout: None,
             retry: None,
             api_url: None,
         }
     }
 
-    /// A client built from `context`, with the token from
-    /// `BLOB_READ_WRITE_TOKEN` (or `VERCEL_BLOB_READ_WRITE_TOKEN`) and the
-    /// other `VERCEL_BLOB_*` settings in its environment. Same as
+    /// A client built from `context`, with [`DefaultCredentials`] and the
+    /// `VERCEL_BLOB_*` settings in its environment. Same as
     /// `BlobClient::builder(context).build()`.
     pub fn new(context: &Context) -> Result<Self> {
         Self::builder(context).build()
+    }
+
+    /// This client with `context` instead, typically the request's
+    /// ([`Context::with_headers`]): with OIDC credentials, requests then use
+    /// the request's `x-vercel-oidc-token`. Settings and the connection pool
+    /// stay shared.
+    ///
+    /// ```no_run
+    /// # use vercel_blob::BlobClient;
+    /// # use vercel_blob::vercel_core::Context;
+    /// // Built once at start-up and kept in the app's state, with
+    /// // BLOB_STORE_ID set: no read-write token is needed.
+    /// # fn app() -> vercel_blob::Result<()> {
+    /// let ctx = Context::from_env()?;
+    /// let blob = BlobClient::new(&ctx)?;
+    /// # drop(blob); Ok(()) }
+    ///
+    /// // Per request: the request's copy sends its OIDC token.
+    /// async fn handle(
+    ///     blob: &BlobClient,
+    ///     ctx: &Context,
+    ///     headers: &http::HeaderMap,
+    /// ) -> vercel_blob::Result<()> {
+    ///     let blob = blob.with_context(&ctx.with_headers(headers));
+    ///     blob.put("uploads/report.csv", "region,total\n").send().await?;
+    ///     Ok(())
+    /// }
+    /// ```
+    pub fn with_context(&self, context: &Context) -> Self {
+        Self {
+            inner: Arc::clone(&self.inner),
+            context: context.clone(),
+        }
+    }
+
+    /// The credentials for the next request attempt.
+    pub(crate) async fn credentials(&self) -> Result<BlobCredentials> {
+        self.inner.credentials.credentials(&self.context).await
     }
 
     /// Uploads `body` to `pathname`.
@@ -277,7 +321,7 @@ impl BlobClient {
 #[must_use]
 pub struct BlobClientBuilder {
     context: Context,
-    token: Option<Arc<dyn TokenProvider>>,
+    credentials: Option<Arc<dyn BlobCredentialsProvider>>,
     timeout: Option<Duration>,
     retry: Option<RetryPolicy>,
     api_url: Option<String>,
@@ -287,7 +331,7 @@ impl fmt::Debug for BlobClientBuilder {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("BlobClientBuilder")
             .field("context", &self.context)
-            .field("token", &self.token.as_ref().map(|_| "***"))
+            .field("credentials", &self.credentials.as_ref().map(|_| "***"))
             .field("timeout", &self.timeout)
             .field("retry", &self.retry)
             .field("api_url", &self.api_url)
@@ -296,15 +340,24 @@ impl fmt::Debug for BlobClientBuilder {
 }
 
 impl BlobClientBuilder {
-    /// Uses this read-write token instead of the environment.
-    pub fn token(mut self, token: impl Into<Token>) -> Self {
-        self.token = Some(Arc::new(token.into()));
-        self
+    /// Uses this read-write token instead of the environment; same as
+    /// `.credentials(BlobCredentials::read_write(token))`.
+    pub fn token(self, token: impl Into<Token>) -> Self {
+        self.credentials(BlobCredentials::read_write(token))
     }
 
-    /// Resolves the token from `provider` before every request attempt.
-    pub fn token_provider(mut self, provider: impl TokenProvider) -> Self {
-        self.token = Some(Arc::new(provider));
+    /// Resolves a read-write token from `provider` before every request
+    /// attempt, for the store the token includes. For tokens that include
+    /// none, such as Vercel OIDC tokens, use [`credentials`](Self::credentials)
+    /// to give the store id as well.
+    pub fn token_provider(self, provider: impl TokenProvider) -> Self {
+        self.credentials(ReadWriteTokens(Arc::new(provider)))
+    }
+
+    /// Asks `provider` for the credentials before every request attempt,
+    /// instead of [`DefaultCredentials`]; see [`crate::credentials`].
+    pub fn credentials(mut self, provider: impl BlobCredentialsProvider) -> Self {
+        self.credentials = Some(Arc::new(provider));
         self
     }
 
@@ -366,17 +419,13 @@ impl BlobClientBuilder {
     }
 
     /// Builds the client.
-    ///
-    /// Fails if no token was given and none is set in the context's
-    /// environment.
     pub fn build(self) -> Result<BlobClient> {
         let context = self.context;
         let vars = context.env();
         let env = EnvConfig::from_lookup(|name| vars.get(name).map(str::to_owned));
-        let token: Arc<dyn TokenProvider> = match self.token {
-            Some(token) => token,
-            None => Arc::new(env_token(vars)?),
-        };
+        let credentials = self
+            .credentials
+            .unwrap_or_else(|| Arc::new(DefaultCredentials));
         let http = context.http_client()?;
         let api_url = self
             .api_url
@@ -404,7 +453,7 @@ impl BlobClientBuilder {
         Ok(BlobClient {
             inner: Arc::new(Inner {
                 http,
-                token,
+                credentials,
                 api_url,
                 api_version,
                 user_agent,
@@ -415,19 +464,9 @@ impl BlobClientBuilder {
                 proxy_through_alternative_api,
                 send_content_length: env.send_content_length,
             }),
+            context,
         })
     }
-}
-
-/// The read-write token from the first of [`BlobClient::TOKEN_ENV_VARS`]
-/// that is set.
-fn env_token(env: &vercel_core::env::Env) -> Result<Token> {
-    for name in BlobClient::TOKEN_ENV_VARS {
-        if let Some(token) = env.token(name)? {
-            return Ok(token);
-        }
-    }
-    Err(vercel_core::Error::missing_credentials(MISSING_TOKEN).into())
 }
 
 fn header_value(value: &str) -> Result<HeaderValue> {

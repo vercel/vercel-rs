@@ -46,6 +46,22 @@ async fn main() -> vercel_blob::Result<()> {
 }
 ```
 
+On Vercel, a store connected to the project needs no read-write token: set
+`BLOB_STORE_ID`, and requests authenticate with the deployment's OIDC token.
+Inside a request handler, use the client's copy for the request, so the token
+Vercel sends with the request is used:
+
+```rust,no_run
+# async fn handle(
+#     blob: vercel_blob::BlobClient,
+#     ctx: vercel_blob::vercel_core::Context,
+#     headers: http::HeaderMap,
+# ) -> vercel_blob::Result<()> {
+let blob = blob.with_context(&ctx.with_headers(&headers));
+blob.put("uploads/report.csv", "region,total\n").send().await?;
+# Ok(()) }
+```
+
 Large files upload from disk in one streamed request or in parallel parts,
 with progress reporting:
 

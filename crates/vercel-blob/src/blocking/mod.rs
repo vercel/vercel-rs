@@ -197,9 +197,20 @@ impl BlobClientBuilder {
         self
     }
 
-    /// Resolves the token from `provider` before every request attempt.
+    /// Resolves a read-write token from `provider` before every request
+    /// attempt; see [`crate::BlobClientBuilder::token_provider`].
     pub fn token_provider(mut self, provider: impl TokenProvider) -> Self {
         self.inner = self.inner.token_provider(provider);
+        self
+    }
+
+    /// Asks `provider` for the credentials before every request attempt;
+    /// see [`crate::BlobClientBuilder::credentials`].
+    pub fn credentials(
+        mut self,
+        provider: impl crate::credentials::BlobCredentialsProvider,
+    ) -> Self {
+        self.inner = self.inner.credentials(provider);
         self
     }
 

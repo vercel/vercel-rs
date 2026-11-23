@@ -388,9 +388,25 @@ A `send()` future can be passed to `tokio::spawn` after the client that created 
 
 A client built from `Context::from_env()` picks up the token, API URL, retry count, API version override and `x-content-length` switch from the process environment, and fails with a clear error when no token is set.
 
+### OIDC tokens authenticate with BLOB_STORE_ID
+
+With `BLOB_STORE_ID` and an OIDC token in the context, requests send the OIDC token, the store-id header and a request id for that store, and a pathname download builds the store's URL without a `head` lookup.
+
+### Request contexts bring their OIDC token
+
+With only `BLOB_STORE_ID`, the app's client fails with missing credentials before sending anything, and its copy for a request's context sends that request's `x-vercel-oidc-token`.
+
+### Read-write tokens back up OIDC; explicit tokens win
+
+Without an OIDC token the read-write token is used with its own store id, an explicit token beats the context's OIDC token, and a token without a store id sends no store-id header.
+
+### Custom credential providers get the client's context
+
+A provider of tokens without a store id returns the store with them, for the header and pathname URLs, and a provider is given the client's context, so a client from `with_context` gets the request's OIDC token.
+
 ### Reads configuration from the shared context
 
-`BlobClient::new(&context)` takes the token and `VERCEL_BLOB_*` settings from the context's environment snapshot, and never from the process: an empty snapshot fails with missing credentials.
+`BlobClient::new(&context)` takes the token and `VERCEL_BLOB_*` settings from the context's environment snapshot, and never from the process: with an empty snapshot the first request fails with missing credentials.
 
 ### Public store round trip
 
@@ -399,6 +415,10 @@ Against the live service: put (duplicate rejected, overwrite, random suffix), he
 ### Private store requires the token
 
 Against the live service: a private upload is readable with the store token and refused without it.
+
+### OIDC round trip
+
+Against the live service, with only a Vercel OIDC token and `BLOB_STORE_ID` in the context: a private put, head, pathname get, list and delete all authenticate with the OIDC token.
 
 ### Invalid token is rejected without retries
 
