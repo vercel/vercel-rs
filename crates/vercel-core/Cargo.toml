@@ -64,6 +64,11 @@ hickory-dns = ["reqwest/hickory-dns"]
 # environment variables are always honoured.
 system-proxy = ["reqwest/system-proxy"]
 
+# --- Blocking ----------------------------------------------------------------
+# `vercel_core::blocking`: a context whose pool is driven by a background
+# runtime thread, for the service crates' synchronous APIs.
+blocking = ["tokio/rt", "tokio/sync"]
+
 [dependencies]
 backon.workspace = true
 http.workspace = true
@@ -93,5 +98,5 @@ tokio-rustls.workspace = true
 workspace = true
 
 [package.metadata.docs.rs]
-features = ["rustls-aws-lc-rs", "native-roots", "webpki-roots", "compression", "http2"]
+features = ["rustls-aws-lc-rs", "native-roots", "webpki-roots", "compression", "http2", "blocking"]
 rustdoc-args = ["--cfg", "docsrs"]

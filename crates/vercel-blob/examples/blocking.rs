@@ -8,7 +8,7 @@
 use std::io::Read;
 
 use vercel_blob::blocking::BlobClient;
-use vercel_blob::vercel_core::Context;
+use vercel_blob::vercel_core::blocking::Context;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Same names and builders as the async API; `send()` returns the result.

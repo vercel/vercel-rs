@@ -54,7 +54,7 @@ Entity results require explicit identity and metadata, while neutral collections
 
 The SDK owns no global state. Consumers decide pool sharing and can override timeouts at every level, including on a shared pool.
 
-- **Pools**: the `reqwest::Client` (a connection pool) belongs to the [[architecture#Crates#vercel-core#Context]] the clients are built from, so every client built from one context shares it. The context builds it with the SDK defaults (and its `tls`) when first needed, unless one is injected with `Context::builder().http_client(..)`. A client with its own runtime (the blocking Blob client) builds its own, because a pool is bound to the runtime that drives it. [[crates/vercel-core/src/http.rs#builder]] makes building a pool with SDK defaults one line.
+- **Pools**: the `reqwest::Client` (a connection pool) belongs to the [[architecture#Crates#vercel-core#Context]] the clients are built from, so every client built from one context shares it. The context builds it with the SDK defaults (and its `tls`) when first needed, unless one is injected with `Context::builder().http_client(..)`. Blocking clients share the pool of a [[architecture#Crates#vercel-core#Blocking Context]], built on its runtime, because a pool is bound to the runtime that drives it. [[crates/vercel-core/src/http.rs#builder]] makes building a pool with SDK defaults one line.
 - **Timeouts**, most specific wins:
   1. per operation, e.g. `client.put(..).timeout(d)`;
   2. per SDK client, `BlobClient::builder(&ctx).timeout(d)`;

@@ -18,7 +18,7 @@ Tokens are resolved where they are used, as late as possible: API calls per atte
 
 Options left unset on [[crates/vercel-blob/src/client.rs#BlobClientBuilder]] fall back to the environment, then to the defaults the other SDKs use; the environment is read once, at build time.
 
-The environment is the one of the client's required [[architecture#Crates#vercel-core#Context]] (`BlobClient::new(&ctx)` or `BlobClient::builder(&ctx)`), shared with the app's other SDK clients. The async client uses the context's connection pool; the blocking one builds its own on its runtime, from its `tls` or `http_client_builder`.
+The environment is the one of the client's required [[architecture#Crates#vercel-core#Context]] (`BlobClient::new(&ctx)` or `BlobClient::builder(&ctx)`), shared with the app's other SDK clients. The async client uses the context's connection pool; the blocking one takes a [[architecture#Crates#vercel-core#Blocking Context]] instead (`blocking::BlobClient::new(&ctx)`), and uses its runtime and pool.
 
 | Setting | Builder | Environment | Default |
 |---|---|---|---|

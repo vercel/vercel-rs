@@ -78,6 +78,18 @@ The shared context ([[architecture#Crates#vercel-core#Context]]).
 
 A context builds its connection pool once, when first asked, and its clones share it; a pool given to the builder is used as is and none is built.
 
+### Blocking Context
+
+The blocking context and its runtime ([[architecture#Crates#vercel-core#Blocking Context]]).
+
+#### Blocking contexts share one runtime and pool
+
+Clones share one runtime; calls run on its thread, its pool works there, and calls from `spawn_blocking` inside another runtime complete.
+
+#### Blocking calls from any blocking runtime fail fast
+
+A blocking call made on a blocking runtime's thread fails at once with a configuration error, whether it targets that runtime or another context's, instead of deadlocking.
+
 ## vercel-blob
 
 Wire-level behaviour of the Blob client against a scripted local server, so parity with the other Blob SDKs is checked on the actual requests.
