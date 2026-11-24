@@ -7,13 +7,15 @@
 //! BLOB_READ_WRITE_TOKEN=vercel_blob_rw_... cargo run -p vercel-blob --example multipart
 //! ```
 
+use vercel_blob::vercel_core::Context;
 use vercel_blob::{BlobClient, Part};
 
 const MIB: usize = 1024 * 1024;
 
 #[tokio::main]
 async fn main() -> vercel_blob::Result<()> {
-    let client = BlobClient::from_env()?;
+    let ctx = Context::from_env()?; // once, shared by every SDK client
+    let client = BlobClient::new(&ctx)?;
     let data: Vec<u8> = (0..20 * MIB).map(|i| (i % 251) as u8).collect();
 
     // 1. Automatic: the body is split into 8 MiB parts, 8 uploaded at a time,

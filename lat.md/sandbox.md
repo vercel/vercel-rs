@@ -145,7 +145,7 @@ A `vercel-sandbox` service crate depending on vercel-core, following [[api-desig
 Indicative API, to be refined before implementation. Names follow Vercel's terms; behaviour follows the wire protocol above.
 
 ```rust
-let client = SandboxClient::from_env()?;            // OIDC or token + team + project
+let client = SandboxClient::new(&ctx)?;             // the app's Context: OIDC or token + team + project
 let sbx = client.create().image("node:24").port(3000).send().await?;
 
 let out = sbx.command("npm").args(["test"]).output().await?;   // exit code + captured stdout/stderr

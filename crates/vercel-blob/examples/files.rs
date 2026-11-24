@@ -11,10 +11,12 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use vercel_blob::BlobClient;
+use vercel_blob::vercel_core::Context;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let client = BlobClient::from_env()?;
+    let ctx = Context::from_env()?; // once, shared by every SDK client
+    let client = BlobClient::new(&ctx)?;
     let (path, generated) = match std::env::args().nth(1) {
         Some(path) => (PathBuf::from(path), false),
         None => (sample_file(12 * 1024 * 1024)?, true),

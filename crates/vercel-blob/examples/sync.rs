@@ -20,6 +20,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use tokio::task::JoinSet;
+use vercel_blob::vercel_core::Context;
 use vercel_blob::{Access, BlobClient, ListBlob};
 
 type Error = Box<dyn std::error::Error + Send + Sync>;
@@ -37,7 +38,8 @@ async fn main() -> Result<(), Error> {
     let access = Access::Private;
 
     // The client is cheap to clone, so every task gets its own handle.
-    let client = BlobClient::from_env()?;
+    let ctx = Context::from_env()?; // once, shared by every SDK client
+    let client = BlobClient::new(&ctx)?;
 
     // 1. What is local, what is remote?
     let local = local_files(Path::new(dir))?;

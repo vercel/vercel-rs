@@ -90,7 +90,7 @@ fn blocking_calls_work_from_any_thread_without_panicking() {
         Reply::json(200, head_response(url, "a.txt")),
         Reply::json(200, head_response(url, "a.txt")),
     ]);
-    let client = blocking::BlobClient::builder()
+    let client = blocking::BlobClient::builder(&server.context())
         .token(TOKEN)
         .api_url(server.api_url())
         .retry(vercel_blob::RetryPolicy::none())
@@ -129,7 +129,7 @@ fn empty_reads_return_without_waiting() {
         total: 1024,
         body: b"first".to_vec(),
     }]);
-    let client = blocking::BlobClient::builder()
+    let client = blocking::BlobClient::builder(&server.context())
         .token(TOKEN)
         .api_url(server.api_url())
         .http_client_builder(server.pool_builder())
@@ -305,7 +305,7 @@ fn blocking_reads_stay_failed_after_an_error() {
         total: 100,
         body: b"0123456789".to_vec(),
     }]));
-    let client = blocking::BlobClient::builder()
+    let client = blocking::BlobClient::builder(&server.context())
         .token(TOKEN)
         .api_url(server.api_url())
         .http_client_builder(server.pool_builder())

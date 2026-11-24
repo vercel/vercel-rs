@@ -7,8 +7,9 @@
 //! ```no_run
 //! # fn run() -> vercel_blob::Result<()> {
 //! use vercel_blob::blocking::BlobClient;
+//! use vercel_blob::vercel_core::Context;
 //!
-//! let client = BlobClient::from_env()?;
+//! let client = BlobClient::new(&Context::from_env()?)?;
 //! let put = client.put("notes/today.txt", "hello").send()?;
 //! let text = client.get(&put).send()?.bytes()?;
 //! for page in client.list().prefix("notes/").pages() {
@@ -53,7 +54,7 @@ use futures_util::StreamExt;
 
 use bytes::Bytes;
 use http::{HeaderMap, StatusCode};
-use vercel_core::{RetryPolicy, TlsConfig, Token, TokenProvider};
+use vercel_core::{Context, RetryPolicy, TlsConfig, Token, TokenProvider};
 
 use crate::{BlobRef, Body, BodyStream, Error, ListPage, Part, Result};
 
@@ -75,15 +76,20 @@ impl fmt::Debug for BlobClient {
 }
 
 impl BlobClient {
-    /// Starts configuring a client.
-    pub fn builder() -> BlobClientBuilder {
-        BlobClientBuilder::default()
+    /// Starts configuring a client that reads `context`'s environment, like
+    /// [`crate::BlobClient::builder`].
+    pub fn builder(context: &Context) -> BlobClientBuilder {
+        BlobClientBuilder {
+            inner: crate::BlobClient::builder(context),
+            tls: None,
+            http_client_builder: None,
+        }
     }
 
-    /// A client configured from the environment, like
-    /// [`crate::BlobClient::from_env`].
-    pub fn from_env() -> Result<Self> {
-        Self::builder().build()
+    /// A client that reads `context`'s environment, like
+    /// [`crate::BlobClient::new`].
+    pub fn new(context: &Context) -> Result<Self> {
+        Self::builder(context).build()
     }
 
     /// Uploads `body` to `pathname`; see [`crate::BlobClient::put`].
@@ -179,7 +185,11 @@ impl BlobClient {
 }
 
 /// Configures a [`BlobClient`]. Created by [`BlobClient::builder`].
-#[derive(Debug, Default)]
+///
+/// The context's connection pool is not used: this client's pool is driven
+/// by its own runtime, so it builds one (see [`tls`](Self::tls) and
+/// [`http_client_builder`](Self::http_client_builder)).
+#[derive(Debug)]
 #[must_use]
 pub struct BlobClientBuilder {
     inner: crate::BlobClientBuilder,
@@ -243,7 +253,7 @@ impl BlobClientBuilder {
                 None => vercel_core::http::build_client_with_tls(&self.tls.unwrap_or_default())?,
             }
         };
-        let inner = self.inner.http_client(pool).build()?;
+        let inner = self.inner.pool(pool).build()?;
         Ok(BlobClient { inner, rt })
     }
 }

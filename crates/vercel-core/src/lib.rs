@@ -15,8 +15,11 @@
 //! Most applications use a service crate such as `vercel-blob` and never touch
 //! this crate directly. It provides:
 //!
+//! - [`Context`]: what every SDK client is configured from: the environment
+//!   snapshot and the connection pool they share.
 //! - [`http`]: connection pools (`reqwest::Client`) with portable TLS defaults
-//!   and timeouts. No global state: share a pool by passing clones around.
+//!   and timeouts. No global state: clients share the pool of the context
+//!   they are built from.
 //! - [`TlsConfig`]: trust the host certificate store (enterprise roots,
 //!   TLS-terminating proxies) plus optional extra roots.
 //! - [`RetryPolicy`]: retry loop with capped exponential backoff and jitter;
@@ -44,6 +47,7 @@
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
 pub mod agent;
+pub mod context;
 pub mod env;
 pub mod error;
 pub mod http;
@@ -51,6 +55,7 @@ pub mod retry;
 pub mod tls;
 pub mod token;
 
+pub use context::Context;
 pub use error::{ApiError, Error, Result};
 pub use retry::{RetryDecision, RetryPolicy};
 pub use tls::TlsConfig;

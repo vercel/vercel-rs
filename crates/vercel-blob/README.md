@@ -20,12 +20,15 @@ cargo add vercel-blob@0.1.0-alpha
 ```
 
 ```rust,no_run
+use vercel_blob::vercel_core::Context;
 use vercel_blob::{Access, BlobClient};
 
 #[tokio::main]
 async fn main() -> vercel_blob::Result<()> {
-    // Reads BLOB_READ_WRITE_TOKEN.
-    let client = BlobClient::from_env()?;
+    // One context per app, shared by every SDK client: the environment
+    // (BLOB_READ_WRITE_TOKEN) and the connection pool.
+    let ctx = Context::from_env()?;
+    let client = BlobClient::new(&ctx)?;
 
     let put = client
         .put("reports/q3.csv", "region,total\nemea,42\n")

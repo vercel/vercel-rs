@@ -496,11 +496,51 @@ async fn reads_configuration_from_the_environment() {
     );
 }
 
+// @lat: [[tests#vercel-blob#Reads configuration from the shared context]]
+#[tokio::test]
+async fn reads_configuration_from_the_shared_context() {
+    let server = MockServer::start([
+        Reply::error(503, "service_unavailable", "busy"),
+        Reply::json(200, put_response("a.txt")),
+    ])
+    .await;
+    let api_url = server.api_url();
+    let context = vercel_core::Context::builder()
+        .env(vercel_core::env::Env::from_iter([
+            ("VERCEL_BLOB_READ_WRITE_TOKEN", TOKEN),
+            ("VERCEL_BLOB_API_URL", api_url.as_str()),
+            ("VERCEL_BLOB_RETRIES", "1"),
+        ]))
+        .build()
+        .unwrap();
+    BlobClient::new(&context)
+        .unwrap()
+        .put("a.txt", "hello")
+        .send()
+        .await
+        .unwrap();
+    let requests = server.requests();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(
+        requests[0].header("authorization"),
+        Some(format!("Bearer {TOKEN}").as_str())
+    );
+    // Nothing comes from the process environment.
+    let err = BlobClient::new(
+        &vercel_core::Context::builder()
+            .env(vercel_core::env::Env::default())
+            .build()
+            .unwrap(),
+    )
+    .unwrap_err();
+    assert!(err.is_missing_credentials(), "{err:?}");
+}
+
 /// Spawned by `reads_configuration_from_the_environment`.
 #[tokio::test]
 #[ignore = "spawned by reads_configuration_from_the_environment"]
 async fn env_child() {
-    let err = BlobClient::from_env()
+    let err = BlobClient::new(&vercel_core::Context::from_env().unwrap())
         .unwrap()
         .put("a.txt", "hello")
         .send()
@@ -513,7 +553,7 @@ async fn env_child() {
 #[test]
 #[ignore = "spawned by reads_configuration_from_the_environment"]
 fn missing_token_child() {
-    let err = BlobClient::from_env().unwrap_err();
+    let err = BlobClient::new(&vercel_core::Context::from_env().unwrap()).unwrap_err();
     assert!(err.is_missing_credentials(), "{err:?}");
     assert!(err.to_string().contains("BLOB_READ_WRITE_TOKEN"), "{err}");
 }
@@ -892,10 +932,9 @@ async fn downloads_report_decoded_pathnames() {
 async fn get_timeouts_cover_the_metadata_lookup() {
     let server = MockServer::start([Reply::Stall]).await;
     // No store id in the token: `get` by pathname must `head` first.
-    let client = BlobClient::builder()
+    let client = BlobClient::builder(&server.context())
         .token("token-without-store-id")
         .api_url(server.api_url())
-        .http_client(server.pool_builder().build().unwrap())
         .retry(vercel_blob::RetryPolicy::none())
         .timeout(Duration::from_secs(30))
         .build()
@@ -930,10 +969,9 @@ fn rotating_client(
         let n = calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
         async move { Ok(vercel_blob::Token::from(format!("rotating-token-{n}"))) }
     });
-    BlobClient::builder()
+    BlobClient::builder(&server.context())
         .token_provider(provider)
         .api_url(server.api_url())
-        .http_client(server.pool_builder().build().unwrap())
         .retry(vercel_blob::RetryPolicy::none())
         .build()
         .unwrap()
@@ -974,10 +1012,9 @@ async fn public_url_downloads_need_no_credentials() {
             "no token today",
         ))
     });
-    let client = BlobClient::builder()
+    let client = BlobClient::builder(&server.context())
         .token_provider(failing)
         .api_url(server.api_url())
-        .http_client(server.pool_builder().build().unwrap())
         .build()
         .unwrap();
     let got = client
@@ -1325,10 +1362,9 @@ async fn downloads_save_to_disk_atomically() {
         },
     ])
     .await;
-    let client = BlobClient::builder()
+    let client = BlobClient::builder(&server.context())
         .token(TOKEN)
         .api_url(server.api_url())
-        .http_client(server.pool_builder().build().unwrap())
         .timeout(Duration::from_secs(3)) // the stalled download then fails after 3 s
         .build()
         .unwrap();
@@ -1619,10 +1655,9 @@ async fn credentials_never_travel_over_plain_http() {
 
     // A URL resolved by `head` (token without a store id) is checked too.
     server.push(Reply::json(200, head_response(http_private, "a.txt")));
-    let client = BlobClient::builder()
+    let client = BlobClient::builder(&server.context())
         .token("token-without-store-id")
         .api_url(server.api_url())
-        .http_client(server.pool_builder().build().unwrap())
         .build()
         .unwrap();
     let err = client.get("a.txt").send().await.unwrap_err();
@@ -1653,9 +1688,8 @@ async fn mock_requests_use_standard_http_framing() {
 
 /// A client for `server` with a short timeout and fast retries.
 fn client_with_timeout(server: &MockServer, timeout: Duration) -> BlobClient {
-    BlobClient::builder()
+    BlobClient::builder(&server.context())
         .token(TOKEN)
-        .http_client(server.pool_builder().build().unwrap())
         .api_url(server.api_url())
         .retry(
             vercel_blob::RetryPolicy::new(3)
@@ -1705,9 +1739,8 @@ async fn api_urls_keep_their_query() {
         Reply::json(200, json!({"uploadId": "u1", "key": "k1"})),
     ])
     .await;
-    let client = BlobClient::builder()
+    let client = BlobClient::builder(&server.context())
         .token(TOKEN)
-        .http_client(server.pool_builder().build().unwrap())
         .api_url(format!("{}/?tenant=t", server.api_url()))
         .build()
         .unwrap();
@@ -1920,10 +1953,9 @@ async fn uploads_allow_time_for_storing_large_bodies() {
 
 /// A client whose token has no store id: pathnames are resolved with `head`.
 fn client_without_store_id(server: &MockServer) -> BlobClient {
-    BlobClient::builder()
+    BlobClient::builder(&server.context())
         .token("token-without-store-id")
         .api_url(server.api_url())
-        .http_client(server.pool_builder().build().unwrap())
         .retry(vercel_blob::RetryPolicy::none())
         .build()
         .unwrap()

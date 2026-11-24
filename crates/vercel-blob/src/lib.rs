@@ -21,10 +21,13 @@
 //!
 //! ```no_run
 //! # async fn run() -> vercel_blob::Result<()> {
+//! use vercel_blob::vercel_core::Context;
 //! use vercel_blob::{Access, BlobClient};
 //!
-//! // Reads BLOB_READ_WRITE_TOKEN.
-//! let client = BlobClient::from_env()?;
+//! // One context per app, shared by every SDK client: the environment
+//! // (BLOB_READ_WRITE_TOKEN) and the connection pool.
+//! let ctx = Context::from_env()?;
+//! let client = BlobClient::new(&ctx)?;
 //!
 //! let put = client
 //!     .put("avatars/ada.png", std::fs::read("ada.png").unwrap_or_default())
@@ -64,7 +67,7 @@
 //! | `private` | private blobs, fresh reads, conditional (`ETag`) reads, streaming to a file |
 //! | `files` | uploading files and streams, saving downloads to disk |
 //! | `multipart` | multipart for in-memory bodies, manual parts, resuming |
-//! | `configure` | explicit tokens, timeouts, retries, a shared pool, token providers |
+//! | `configure` | explicit tokens, timeouts, retries, a shared context and pool, token providers |
 //! | `blocking` | the synchronous API (`--features blocking`) |
 //! | `sync` | a complete program: mirror a directory with concurrent tasks |
 //!
@@ -99,9 +102,11 @@
 //!
 //! # Configuration
 //!
-//! [`BlobClient::builder`] sets the token, timeout, retry policy, TLS roots,
-//! API URL or an existing `reqwest::Client` to share a connection pool. Unset
-//! options come from the environment like the other SDKs:
+//! [`BlobClient::builder`] sets the token, timeout, retry policy and API URL,
+//! and the [`vercel_core::Context`] the client shares with the app's other SDK
+//! clients: its environment snapshot and connection pool (TLS roots, an
+//! existing `reqwest::Client`). Unset options come from the environment like
+//! the other SDKs:
 //! `BLOB_READ_WRITE_TOKEN` / `VERCEL_BLOB_READ_WRITE_TOKEN`,
 //! `VERCEL_BLOB_API_URL`, `VERCEL_BLOB_RETRIES`,
 //! `VERCEL_BLOB_API_VERSION_OVERRIDE`,

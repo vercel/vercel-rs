@@ -14,7 +14,7 @@ Free to differ: names, module layout, call shapes, types, and how options, error
 
 Follow the Rust API Guidelines and the conventions of popular Rust SDKs: google-cloud-rust, the AWS SDK, octocrab, async-stripe.
 
-- **Construction**: `BlobClient::builder()...build()?` and `BlobClient::from_env()?`. Client types carry a `Client` suffix (`BlobClient`), so a bare noun like `Blob` never means a client. No constructors with long positional or optional argument lists.
+- **Construction**: `BlobClient::builder(&ctx)...build()?` and `BlobClient::new(&ctx)?`, from a required [[architecture#Crates#vercel-core#Context]]; `Context::from_env()` is the one place the process environment is read. Client types carry a `Client` suffix (`BlobClient`), so a bare noun like `Blob` never means a client. No constructors with long positional or optional argument lists.
 - **Sharing**: clients are `Clone + Send + Sync` (an `Arc` inside), so they fit in `axum::extract::State`.
 - **Operations**: request builders with chained setters, finished by `.send().await`. Required inputs are method arguments; optional inputs are setters.
   - `.send()` is the convention of reqwest, the AWS SDK, octocrab and google-cloud-storage (checked on docs.rs) and is what the [[runtime#Blocking API]] mirrors. Builders also implement `IntoFuture` (as twilight-http does), so `.send()` may be omitted in async code.
@@ -54,10 +54,10 @@ Entity results require explicit identity and metadata, while neutral collections
 
 The SDK owns no global state. Consumers decide pool sharing and can override timeouts at every level, including on a shared pool.
 
-- **Pools**: each SDK client builds its own `reqwest::Client` (a connection pool) at construction unless one is injected via `.http_client(..)`. Sharing a pool, or an app-wide singleton, is the consumer's choice. [[crates/vercel-core/src/http.rs#builder]] makes building a pool with SDK defaults one line.
+- **Pools**: the `reqwest::Client` (a connection pool) belongs to the [[architecture#Crates#vercel-core#Context]] the clients are built from, so every client built from one context shares it. The context builds it with the SDK defaults (and its `tls`) when first needed, unless one is injected with `Context::builder().http_client(..)`. A client with its own runtime (the blocking Blob client) builds its own, because a pool is bound to the runtime that drives it. [[crates/vercel-core/src/http.rs#builder]] makes building a pool with SDK defaults one line.
 - **Timeouts**, most specific wins:
   1. per operation, e.g. `client.put(..).timeout(d)`;
-  2. per SDK client, `BlobClient::builder().timeout(d)`;
+  2. per SDK client, `BlobClient::builder(&ctx).timeout(d)`;
   3. the pool's own default ([[crates/vercel-core/src/http.rs#DEFAULT_TIMEOUT]], or whatever the consumer configured).
 
   Levels 1 and 2 are applied with reqwest's per-request timeout, which replaces the pool default in both directions. That is why overrides work on injected and shared pools ([[tests#vercel-core#Per-request timeout overrides pool timeout]]).
@@ -85,7 +85,7 @@ Intentional interface differences from other-language Vercel SDKs, so future wor
 | Test doubles made by inventing required response fields | Explicit entity-result constructors; optional ETag starts absent | Unknown facts are not zero/epoch, empty identities or part zero; neutral collections and configuration retain useful defaults |
 | Retry policy objects with callbacks | `RetryPolicy::run(operation, classify)`: a generic loop (`backon` inside) plus a per-service classifier returning `RetryDecision` | Zero-cost generics, no boxed closures; per-service rules stay local |
 | Async token callables | [[crates/vercel-core/src/token.rs#TokenProvider]] trait plus `token::from_fn` | Object-safe, no `async-trait` |
-| Process-wide default session | No global state: each SDK client owns a pool; consumers share one by injecting a `reqwest::Client` | No hidden globals, no cross-runtime pool hazards, consumer controls lifetime |
+| Process-wide default session | No global state: the app's context owns the pool its clients share; consumers can inject a `reqwest::Client` into it | No hidden globals, no cross-runtime pool hazards, consumer controls lifetime |
 | Agent detection reading an environ mapping | `detect_agent_name()` plus `detect_agent_name_from(get)` | Testable without mutating the process env |
 | Implicit platform TLS defaults | Explicit [[crates/vercel-core/src/tls.rs#TlsConfig]], host store first | Enterprise proxies, static binaries ([[portability#TLS]]) |
 | Module functions (`put()`, `head()`) with per-call tokens | A `BlobClient` value; one token per client | Shared pool and config, fits axum `State` |
