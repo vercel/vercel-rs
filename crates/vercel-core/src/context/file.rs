@@ -2,11 +2,9 @@
 //! rotate in place.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use arc_swap::ArcSwapOption;
 use secrecy::zeroize::Zeroizing;
 
 use super::jwt;
@@ -25,11 +23,16 @@ const RETRY_AFTER: Duration = Duration::from_secs(30);
 pub(super) struct TokenFile {
     path: Option<PathBuf>,
     retry_after: Duration,
-    /// Seconds since the epoch before which the file is not read again.
-    next_read: AtomicU64,
+    /// Locked only to copy in or out, never across the read.
+    state: Mutex<State>,
+}
+
+struct State {
     /// The token last read and its expiry, served until the file is due
     /// again.
-    last: ArcSwapOption<(Token, SystemTime)>,
+    last: Option<(Token, SystemTime)>,
+    /// The file is not read again before this.
+    next_read: SystemTime,
 }
 
 impl TokenFile {
@@ -37,8 +40,10 @@ impl TokenFile {
         Self {
             path,
             retry_after: RETRY_AFTER,
-            next_read: AtomicU64::new(0),
-            last: ArcSwapOption::empty(),
+            state: Mutex::new(State {
+                last: None,
+                next_read: UNIX_EPOCH,
+            }),
         }
     }
 
@@ -46,6 +51,10 @@ impl TokenFile {
     fn with_retry_after(mut self, retry_after: Duration) -> Self {
         self.retry_after = retry_after;
         self
+    }
+
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// The file's token and its expiry, if it has one that is unexpired at
@@ -57,13 +66,13 @@ impl TokenFile {
         need: SystemTime,
     ) -> Option<(Token, SystemTime)> {
         let path = self.path.as_ref()?;
-        let now_secs = now.duration_since(UNIX_EPOCH).ok()?.as_secs();
-        let last = (self.last.load().as_ref())
-            .filter(|last| last.1 > now)
-            .map(|last| (**last).clone());
-        let too_short = last.as_ref().is_some_and(|(_, exp)| *exp <= need);
-        if !too_short && now_secs < self.next_read.load(Ordering::Relaxed) {
-            return last;
+        {
+            let state = self.state();
+            let last = state.last.clone().filter(|(_, exp)| *exp > now);
+            let too_short = last.as_ref().is_some_and(|(_, exp)| *exp <= need);
+            if !too_short && now < state.next_read {
+                return last;
+            }
         }
         let found = read_token(path)
             .await
@@ -72,25 +81,22 @@ impl TokenFile {
                 Some((token, exp))
             })
             .filter(|(_, exp)| *exp > now);
-        let retry = now_secs.saturating_add(self.retry_after.as_secs());
+        let retry = now + self.retry_after;
         let next = match &found {
             // Inside the final 60 s the file is due already: until it is
             // rotated, look again at most every `retry_after`.
             Some((_, exp)) => exp
                 .checked_sub(REFRESH_BUFFER)
-                .and_then(|due| due.duration_since(UNIX_EPOCH).ok())
-                .map_or(retry, |due| due.as_secs().max(retry)),
+                .map_or(retry, |due| due.max(retry)),
             None => retry,
         };
-        self.next_read.store(next, Ordering::Relaxed);
-        match found {
-            Some(found) => {
-                self.last.store(Some(Arc::new(found.clone())));
-                Some(found)
-            }
-            // A failed re-read keeps serving the last token while it is valid.
-            None => last,
+        let mut state = self.state();
+        state.next_read = next;
+        if found.is_some() {
+            state.last.clone_from(&found);
         }
+        // A failed re-read keeps serving the last token while it is valid.
+        state.last.clone().filter(|(_, exp)| *exp > now)
     }
 }
 

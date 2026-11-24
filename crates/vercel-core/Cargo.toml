@@ -70,7 +70,6 @@ system-proxy = ["reqwest/system-proxy"]
 blocking = ["tokio/rt", "tokio/sync"]
 
 [dependencies]
-arc-swap.workspace = true
 backon.workspace = true
 base64.workspace = true
 http.workspace = true
