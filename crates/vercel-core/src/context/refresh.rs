@@ -6,15 +6,11 @@
 
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::pin::pin;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use arc_swap::ArcSwap;
 use http::StatusCode;
 use secrecy::zeroize::Zeroizing;
-use tokio::sync::Notify;
 
 use super::Context;
 use super::dirs::LocalEnv;
@@ -89,13 +85,16 @@ struct Target {
 /// One mint at a time: concurrent callers wait for it and share its token.
 #[derive(Default)]
 struct Flight {
-    busy: AtomicBool,
-    done: Notify,
+    minting: tokio::sync::Mutex<()>,
     /// Tokens minted here, newest first, at most one per target.
-    minted: ArcSwap<Vec<Arc<Minted>>>,
+    minted: Mutex<Vec<Minted>>,
     /// Recent mint failures, repeated while they throttle minting: at most
     /// one for every target and one per target.
-    failures: ArcSwap<Vec<Arc<Failure>>>,
+    failures: Mutex<Vec<Arc<Failure>>>,
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// A token minted for one project of one team: slugs are unique only within
@@ -136,16 +135,6 @@ enum Scope {
     /// Only the project and team it was for (a 403, or another rejection of
     /// that request).
     Target,
-}
-
-/// Releases the flight when the minting caller finishes or is dropped.
-struct Release<'a>(&'a Flight);
-
-impl Drop for Release<'_> {
-    fn drop(&mut self) {
-        self.0.busy.store(false, Ordering::Release);
-        self.0.done.notify_waiters();
-    }
 }
 
 #[derive(Debug)]
@@ -251,10 +240,7 @@ impl LocalRefresh {
                 };
             }
         };
-        match self
-            .mint_shared(context, &login, &project, need, fresh)
-            .await
-        {
+        match self.mint_shared(context, &login, &project, fresh).await {
             Ok(token) => {
                 if let Some(path) = cache {
                     save_cached(path, token.clone()).await;
@@ -273,9 +259,7 @@ impl LocalRefresh {
     /// for the whole client, or one for this target.
     fn failure(&self, project: &Project) -> Option<Arc<Failure>> {
         let now = now_secs();
-        self.flight
-            .failures
-            .load()
+        lock(&self.flight.failures)
             .iter()
             .find(|failure| failure.applies_to(project, now))
             .cloned()
@@ -311,25 +295,17 @@ impl LocalRefresh {
                 other => other.to_string(),
             },
         });
-        self.flight.failures.rcu(|all| {
-            // Expired failures and the one this replaces go; the client's
-            // and at most `MAX_MINTED` targets' remain.
-            let others = all
-                .iter()
-                .filter(|f| now < f.until && f.target != failure.target)
-                .take(MAX_MINTED)
-                .cloned();
-            std::iter::once(failure.clone())
-                .chain(others)
-                .collect::<Vec<_>>()
-        });
+        // Expired failures and the one this replaces go; the client's and
+        // at most `MAX_MINTED` targets' remain.
+        let mut all = lock(&self.flight.failures);
+        all.retain(|f| now < f.until && f.target != failure.target);
+        all.truncate(MAX_MINTED);
+        all.insert(0, failure);
     }
 
     /// A token this client minted for `project` that is valid after `at`.
     fn minted(&self, project: &Project, at: SystemTime) -> Option<Token> {
-        self.flight
-            .minted
-            .load()
+        lock(&self.flight.minted)
             .iter()
             .find(|minted| minted.project == project.id && minted.team == project.team)
             .filter(|minted| minted.expires_at > at)
@@ -337,22 +313,18 @@ impl LocalRefresh {
     }
 
     fn remember(&self, project: &Project, token: &Token, expires_at: SystemTime) {
-        let minted = Arc::new(Minted {
-            project: project.id.clone(),
-            team: project.team.clone(),
-            token: token.clone(),
-            expires_at,
-        });
-        self.flight.minted.rcu(|all| {
-            let others = all
-                .iter()
-                .filter(|m| m.project != minted.project || m.team != minted.team)
-                .take(MAX_MINTED - 1)
-                .cloned();
-            std::iter::once(minted.clone())
-                .chain(others)
-                .collect::<Vec<_>>()
-        });
+        let mut all = lock(&self.flight.minted);
+        all.retain(|m| m.project != project.id || m.team != project.team);
+        all.truncate(MAX_MINTED - 1);
+        all.insert(
+            0,
+            Minted {
+                project: project.id.clone(),
+                team: project.team.clone(),
+                token: token.clone(),
+                expires_at,
+            },
+        );
     }
 
     /// The project to mint for: explicit ids win over `.vercel/project.json`,
@@ -453,42 +425,26 @@ impl LocalRefresh {
         context: &Context,
         login: &Token,
         project: &Project,
-        need: SystemTime,
         fresh: SystemTime,
     ) -> Result<Token> {
-        let flight = &self.flight;
-        loop {
-            if let Some(err) = self.throttled_error(project) {
-                return Err(err);
-            }
-            let mut done = pin!(flight.done.notified());
-            done.as_mut().enable();
-            if flight
-                .busy
-                .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-                .is_ok()
-            {
-                let _release = Release(flight);
-                // Another caller may have minted since this one last looked.
-                if let Some(token) = self.minted(project, fresh) {
-                    return Ok(token);
+        let _minting = self.flight.minting.lock().await;
+        // The caller minting before this one may have failed or minted.
+        if let Some(err) = self.throttled_error(project) {
+            return Err(err);
+        }
+        if let Some(token) = self.minted(project, fresh) {
+            return Ok(token);
+        }
+        match self.mint(context, login, project).await {
+            Ok(token) => {
+                if let Ok(Some(expires_at)) = jwt::expires_at(&token) {
+                    self.remember(project, &token, expires_at);
                 }
-                return match self.mint(context, login, project).await {
-                    Ok(token) => {
-                        if let Ok(Some(expires_at)) = jwt::expires_at(&token) {
-                            self.remember(project, &token, expires_at);
-                        }
-                        Ok(token)
-                    }
-                    Err((err, scope)) => {
-                        self.record_failure(project, &err, scope);
-                        Err(err)
-                    }
-                };
+                Ok(token)
             }
-            done.await;
-            if let Some(token) = self.minted(project, need) {
-                return Ok(token);
+            Err((err, scope)) => {
+                self.record_failure(project, &err, scope);
+                Err(err)
             }
         }
     }
