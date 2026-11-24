@@ -146,6 +146,10 @@ Ten concurrent lookups in a linked project run the CLI once and all get its toke
 
 With `VERCEL` set, local refresh is skipped: no project walk and no CLI run.
 
+#### Opting out never runs the CLI
+
+`without_local_refresh()` on the context builder, on a lookup or on the blocking context builder skips local refresh even with a linked project and a working CLI, so the lookup reports missing credentials.
+
 #### Cached tokens are private from creation
 
 A minted token is written to a new `0600` file in a `0700` directory and renamed over the cache entry, so another local user never gets a window to open it and no temporary files remain.

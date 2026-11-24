@@ -260,12 +260,15 @@ impl ContextBuilder {
     }
 
     /// Never mints OIDC tokens with the Vercel CLI, e.g. in deployed
-    /// code. (Building without feature `local-refresh` leaves the code out.)
-    #[cfg(feature = "local-refresh")]
-    #[cfg_attr(docsrs, doc(cfg(feature = "local-refresh")))]
-    pub fn without_local_refresh(mut self) -> Self {
-        self.no_local_refresh = true;
-        self
+    /// code. Does nothing without feature `local-refresh`, which leaves the
+    /// code out; it is always available so code that may be built either
+    /// way can call it.
+    pub fn without_local_refresh(self) -> Self {
+        Self {
+            #[cfg(feature = "local-refresh")]
+            no_local_refresh: true,
+            ..self
+        }
     }
 
     /// Builds the context, taking a snapshot of the process environment now
@@ -338,12 +341,14 @@ impl OidcTokenRequest {
     }
 
     /// Looks only at the request, the token file and the environment,
-    /// never minting with the Vercel CLI.
-    #[cfg(feature = "local-refresh")]
-    #[cfg_attr(docsrs, doc(cfg(feature = "local-refresh")))]
-    pub fn without_local_refresh(mut self) -> Self {
-        self.use_refresh = false;
-        self
+    /// never minting with the Vercel CLI. Does nothing without feature
+    /// `local-refresh`.
+    pub fn without_local_refresh(self) -> Self {
+        Self {
+            #[cfg(feature = "local-refresh")]
+            use_refresh: false,
+            ..self
+        }
     }
 
     /// Looks up the token. Fails with [`Error::MissingCredentials`] when no
@@ -432,10 +437,11 @@ mod tests {
 
     /// A context that reads only `vars` and never mints.
     fn context(vars: &[(&str, &str)]) -> Context {
-        let builder = Context::builder().env(vars.iter().copied().collect());
-        #[cfg(feature = "local-refresh")]
-        let builder = builder.without_local_refresh();
-        builder.build().unwrap()
+        Context::builder()
+            .env(vars.iter().copied().collect())
+            .without_local_refresh()
+            .build()
+            .unwrap()
     }
 
     async fn resolve(request: OidcTokenRequest) -> String {

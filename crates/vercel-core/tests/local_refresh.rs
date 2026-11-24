@@ -392,6 +392,32 @@ async fn deployments_never_run_the_cli() {
     assert!(dev.calls().is_empty());
 }
 
+// @lat: [[tests#vercel-core#Local Refresh#Opting out never runs the CLI]]
+#[tokio::test]
+async fn opting_out_never_runs_the_cli() {
+    let dev = Dev::new(prints(&jwt("prj_1", 3600)));
+    let ctx = Context::builder()
+        .env(dev.env(&[]))
+        .local_refresh(dev.refresh().build())
+        .without_local_refresh()
+        .build()
+        .unwrap();
+    assert!(ctx.oidc_token().await.unwrap_err().is_missing_credentials());
+    let lookup = dev.context().oidc_token().without_local_refresh().await;
+    assert!(lookup.unwrap_err().is_missing_credentials());
+    #[cfg(feature = "blocking")]
+    {
+        let blocking = vercel_core::blocking::Context::builder()
+            .env(dev.env(&[]))
+            .without_local_refresh()
+            .build()
+            .unwrap();
+        let lookup = blocking.context().oidc_token().await;
+        assert!(lookup.unwrap_err().is_missing_credentials());
+    }
+    assert!(dev.calls().is_empty());
+}
+
 #[tokio::test]
 async fn cached_tokens_are_reused_before_minting() {
     let dev = Dev::new(prints(&jwt("prj_1", 3600)));

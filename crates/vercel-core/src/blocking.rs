@@ -104,6 +104,7 @@ pub struct ContextBuilder {
     tls: Option<TlsConfig>,
     http_client_builder: Option<reqwest::ClientBuilder>,
     oidc_token_file: Option<PathBuf>,
+    no_local_refresh: bool,
 }
 
 impl fmt::Debug for ContextBuilder {
@@ -113,6 +114,7 @@ impl fmt::Debug for ContextBuilder {
             .field("tls", &self.tls)
             .field("http_client_builder", &self.http_client_builder.is_some())
             .field("oidc_token_file", &self.oidc_token_file)
+            .field("no_local_refresh", &self.no_local_refresh)
             .finish()
     }
 }
@@ -146,6 +148,13 @@ impl ContextBuilder {
         self
     }
 
+    /// Never mints OIDC tokens with the Vercel CLI; see
+    /// [`crate::context::ContextBuilder::without_local_refresh`].
+    pub fn without_local_refresh(mut self) -> Self {
+        self.no_local_refresh = true;
+        self
+    }
+
     /// Starts the runtime thread and builds the pool on it, taking a
     /// snapshot of the process environment now unless [`env`](Self::env)
     /// was given.
@@ -163,6 +172,9 @@ impl ContextBuilder {
             .http_client(pool);
         if let Some(path) = self.oidc_token_file {
             context = context.oidc_token_file(path);
+        }
+        if self.no_local_refresh {
+            context = context.without_local_refresh();
         }
         let context = context.build()?;
         Ok(Context { context, runtime })
