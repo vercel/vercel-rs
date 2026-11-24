@@ -187,6 +187,18 @@ impl Env {
         self.get_os(name).map(PathBuf::from)
     }
 
+    /// Every variable, for a child process's environment.
+    #[cfg(feature = "local-refresh")]
+    pub(crate) fn vars_os(&self) -> impl Iterator<Item = (&str, &OsStr)> {
+        self.inner.vars.iter().map(|(name, value)| {
+            let value: &OsStr = match value {
+                Value::Text(token) => token.expose().as_ref(),
+                Value::Os(os) => os,
+            };
+            (name.as_str(), value)
+        })
+    }
+
     /// `true` if `name` is set to a non-empty value.
     pub fn is_set(&self, name: &str) -> bool {
         self.get_os(name).is_some()
