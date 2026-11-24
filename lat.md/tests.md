@@ -98,6 +98,10 @@ A missing file is tried again after the retry delay; within 60 s of expiry a rot
 
 Inside a token's final 60 s an unrotated file is not re-read on every lookup: the next read waits for the 30 s retry window, and a rotation is picked up once it has passed.
 
+#### Expiration buffers re-read the token file
+
+A cached file token that is valid but expires within the caller's `expiration_buffer` sends the lookup back to the file before it is due, so an early rotation is picked up instead of being missed.
+
 ### Blocking Context
 
 The blocking context and its runtime ([[architecture#Crates#vercel-core#Blocking Context]]).

@@ -87,7 +87,7 @@ vercel-blob's transfer plumbing (`idle` timeouts, `progress`, `StreamBody`, capp
 - A token that is not a JWT has no expiry to check and is passed on as is.
 - Nothing found is `MissingCredentials`, naming the fix.
 
-The token file is read through `tokio::fs`, re-read 60 s before its token expires and at most every 30 s after a failed read or inside that final 60 s; a failed re-read keeps serving the last token while it is valid. The platform must rotate the file no later than 60 s before the current token's `exp`: until then the token already read is served without looking at the file again.
+The token file is read through `tokio::fs`, re-read 60 s before its token expires and at most every 30 s after a failed read or inside that final 60 s; a failed re-read keeps serving the last token while it is valid. The platform must rotate the file no later than 60 s before the current token's `exp`: until then the token already read is served without looking at the file again, unless it expires within the caller's `expiration_buffer`, in which case the file is read on every such lookup.
 
 #### Blocking Context
 

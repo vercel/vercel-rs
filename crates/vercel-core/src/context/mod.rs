@@ -292,7 +292,7 @@ impl OidcTokenRequest {
         }
         // The file is the source that rotates, so it beats the environment
         // token, which never changes for the life of the process.
-        if let Some((token, exp)) = shared.file.read(now).await
+        if let Some((token, exp)) = shared.file.read(now, need).await
             && exp > need
         {
             return Ok(token);
