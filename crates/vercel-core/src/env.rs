@@ -103,13 +103,10 @@ impl Env {
         let vars = std::env::vars_os()
             .filter_map(|(name, value)| {
                 let name = name.into_string().ok()?;
-                let value = match String::from_utf8(value.into_encoded_bytes()) {
+                let value = match value.into_string() {
                     // `Token::from(String)` wipes the source buffer.
                     Ok(text) => Value::Text(Token::from(text)),
-                    Err(invalid) => {
-                        let bytes = invalid.into_bytes();
-                        Value::Os(os_string(bytes)?)
-                    }
+                    Err(os) => Value::Os(os),
                 };
                 Some((name, value))
             })
@@ -243,21 +240,6 @@ impl fmt::Debug for Env {
         f.debug_struct("Env")
             .field("vars", &names)
             .finish_non_exhaustive()
-    }
-}
-
-/// Rebuilds a non-UTF-8 value from its encoded bytes; on platforms where that
-/// needs `unsafe`, the value is dropped (it cannot be a usable path anyway).
-fn os_string(bytes: Vec<u8>) -> Option<OsString> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::ffi::OsStringExt;
-        Some(OsString::from_vec(bytes))
-    }
-    #[cfg(not(unix))]
-    {
-        drop(bytes);
-        None
     }
 }
 
