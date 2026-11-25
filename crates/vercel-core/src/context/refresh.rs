@@ -493,6 +493,10 @@ impl LocalRefreshBuilder {
     }
 
     /// How long `vercel project token` may run (default 30 s).
+    ///
+    /// On timeout only the CLI's own process is killed. On Windows, when the
+    /// CLI is `vercel.cmd`, that is cmd.exe, and the `node` it started
+    /// keeps running until it finishes.
     pub fn timeout(mut self, timeout: Duration) -> Self {
         self.timeout = timeout;
         self
