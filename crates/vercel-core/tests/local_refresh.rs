@@ -104,14 +104,26 @@ impl Dev {
     }
 
     fn env_with_path(&self, path: &str, extra: &[(&str, &str)]) -> Env {
+        self.env_vars(Some(path), extra)
+    }
+
+    fn env_without_path(&self) -> Env {
+        self.env_vars(None, &[])
+    }
+
+    fn env_vars(&self, path: Option<&str>, extra: &[(&str, &str)]) -> Env {
         let log = self.path("calls");
         let base = [
-            ("PATH", path),
             ("HOME", self.dir.path().to_str().unwrap()),
             ("FAKE_CLI_LOG", log.to_str().unwrap()),
             ("FAKE_CLI", self.cli.as_str()),
         ];
-        base.iter().chain(extra).map(|&(k, v)| (k, v)).collect()
+        let path = path.map(|path| ("PATH", path));
+        path.iter()
+            .chain(&base)
+            .chain(extra)
+            .map(|&(k, v)| (k, v))
+            .collect()
     }
 
     fn refresh(&self) -> LocalRefreshBuilder {
@@ -247,11 +259,7 @@ async fn planted_programs_never_run() {
     ));
     let marker = dev.path("planted-ran");
     let planted = dev.path("node");
-    std::fs::write(
-        &planted,
-        format!("#!/bin/sh\ntouch '{}'\n", marker.display()),
-    )
-    .unwrap();
+    std::fs::write(&planted, format!("#!/bin/sh\n: > '{}'\n", marker.display())).unwrap();
     std::fs::set_permissions(&planted, std::fs::Permissions::from_mode(0o755)).unwrap();
     let path = format!(":.:{}:/usr/bin:/bin", fake_cli_dir().display());
     // Run from the home directory with this PATH, the planted node does run.
@@ -275,6 +283,20 @@ async fn planted_programs_never_run() {
         Path::new(pwd.trim()).canonicalize().unwrap(),
         dev.dir.path().canonicalize().unwrap()
     );
+
+    // With only relative entries, or none, even an explicit CLI is not run.
+    for path in [Some(":."), None] {
+        let dev = Dev::new(prints(&minted));
+        let env = match path {
+            Some(path) => dev.env_with_path(path, &[]),
+            None => dev.env_without_path(),
+        };
+        let ctx = dev.context_with(env, dev.refresh().cli(fake_cli_dir().join("vercel")));
+        let err = ctx.oidc_token().await.unwrap_err();
+        assert!(err.is_missing_credentials(), "{err}");
+        assert!(err.to_string().contains("not on PATH"), "{err}");
+        assert!(!dev.path("calls").exists(), "the CLI ran");
+    }
 }
 
 // @lat: [[tests#vercel-core#Local Refresh#CLI failures say what to do]]

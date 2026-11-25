@@ -382,9 +382,12 @@ impl LocalRefresh {
             .vars_os()
             .find(|&(name, _)| is_path_var(name))
             .and_then(|(_, path)| trusted_path(path));
+        let Some(trusted_path) = trusted_path else {
+            return Err((Error::missing_credentials(NO_CLI), Scope::Client));
+        };
         let cli = match &self.cli {
             Some(cli) => cli.clone(),
-            None => find_cli(trusted_path.as_deref())
+            None => find_cli(&trusted_path)
                 .await
                 .ok_or_else(|| (Error::missing_credentials(NO_CLI), Scope::Client))?,
         };
@@ -401,13 +404,11 @@ impl LocalRefresh {
         command
             .env_clear()
             .envs(env.vars_os().filter(|&(name, _)| !is_path_var(name)))
+            .env("PATH", &trusted_path)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
-        if let Some(path) = &trusted_path {
-            command.env("PATH", path);
-        }
         if let Some(dir) = trusted_dir(&LocalEnv::new(env)).await {
             command.current_dir(dir);
         }
@@ -486,7 +487,8 @@ impl fmt::Debug for LocalRefreshBuilder {
 
 impl LocalRefreshBuilder {
     /// Runs this executable instead of the `vercel` found on the context's
-    /// `PATH`.
+    /// `PATH`. The context's `PATH` must still have an absolute entry, as
+    /// the CLI finds `node` through it.
     pub fn cli(mut self, path: impl Into<PathBuf>) -> Self {
         self.cli = Some(path.into());
         self
@@ -566,14 +568,18 @@ async fn trusted_dir(env: &LocalEnv) -> Option<PathBuf> {
 
 /// `path` without its relative entries (including empty ones, which mean
 /// the working directory): through them, the CLI or the `node` its script
-/// runs could be whatever a cloned repository provides.
+/// runs could be whatever a cloned repository provides. `None` when nothing
+/// is left: an empty PATH also means the working directory, and with none,
+/// bash (macOS's `/bin/sh`) searches a default that ends in `.`.
 fn trusted_path(path: &OsStr) -> Option<OsString> {
-    std::env::join_paths(std::env::split_paths(path).filter(|dir| dir.is_absolute())).ok()
+    std::env::join_paths(std::env::split_paths(path).filter(|dir| dir.is_absolute()))
+        .ok()
+        .filter(|path| !path.is_empty())
 }
 
 /// The first `vercel` on `path`.
-async fn find_cli(path: Option<&OsStr>) -> Option<PathBuf> {
-    for candidate in cli_candidates(path?) {
+async fn find_cli(path: &OsStr) -> Option<PathBuf> {
+    for candidate in cli_candidates(path) {
         if is_executable(&candidate).await {
             return Some(candidate);
         }
@@ -835,6 +841,9 @@ mod tests {
         };
         let path = std::env::join_paths([rel, abs, "", "."]).unwrap();
         assert_eq!(trusted_path(&path).unwrap(), OsStr::new(abs));
+        let relative_only = std::env::join_paths([rel, "", "."]).unwrap();
+        assert_eq!(trusted_path(&relative_only), None);
+        assert_eq!(trusted_path(OsStr::new("")), None);
     }
 
     #[test]
