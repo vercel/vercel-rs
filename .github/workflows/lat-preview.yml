@@ -123,13 +123,14 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/site/lat-preview"
           node "$LAT_DIR/dist/src/cli/index.js" ui build static \
-            "$RUNNER_TEMP/site/lat-preview/public" --git-diff "$BASE_SHA"
+            "$RUNNER_TEMP/public" --git-diff "$BASE_SHA"
+          tar -czf "$RUNNER_TEMP/site/lat-preview/site.tar.gz" -C "$RUNNER_TEMP/public" .
           echo '{"git":{"deploymentEnabled":{"lat-preview/**":false}}}' > "$RUNNER_TEMP/site/vercel.json"
           cat > "$RUNNER_TEMP/site/lat-preview/vercel.json" <<'EOF'
           {
             "framework": null,
             "installCommand": "true",
-            "buildCommand": "true",
+            "buildCommand": "mkdir -p public && tar -xzf site.tar.gz -C public",
             "outputDirectory": "public"
           }
           EOF
@@ -140,7 +141,8 @@ jobs:
         env:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         # Built through the REST Git API rather than `git push` so GitHub signs
-        # the commit, satisfying the org's required-signatures ruleset.
+        # the commit, satisfying the org's required-signatures ruleset. The site
+        # is one tarball because this takes an API call per file.
         run: |
           api="repos/$GITHUB_REPOSITORY/git"
           find . -type f -printf '%P\n' | sort | while read -r path; do
@@ -152,8 +154,13 @@ jobs:
           commit=$(jq -n --arg tree "$tree" --arg msg "Lat preview for PR #$PR_NUMBER at $HEAD_SHA" \
               '{message: $msg, tree: $tree, parents: []}' |
             gh api "$api/commits" --input - --jq .sha)
-          gh api -X PATCH "$api/refs/heads/$BRANCH" -f sha="$commit" -F force=true > /dev/null 2>&1 ||
-            gh api "$api/refs" -f ref="refs/heads/$BRANCH" -f sha="$commit" > /dev/null
+          echo "Commit $commit verification:"
+          gh api "$api/commits/$commit" --jq .verification
+          if gh api "$api/ref/heads/$BRANCH" > /dev/null 2>&1; then
+            gh api -X PATCH "$api/refs/heads/$BRANCH" -f sha="$commit" -F force=true
+          else
+            gh api "$api/refs" -f ref="refs/heads/$BRANCH" -f sha="$commit"
+          fi
           echo "sha=$commit" >> "$GITHUB_OUTPUT"
 
       - name: Wait for Vercel deployment
