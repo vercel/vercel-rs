@@ -1,10 +1,10 @@
 # Renders each PR's lat.md changes (against its merge-base) as a static Lat UI
 # with `lat ui build static --git-diff`, using lat built from the unreleased
-# $LAT_REF branch (cached per commit), force-pushes it as a
-# one-commit orphan branch `lat-preview/<PR#>`, waits for Vercel to deploy that
-# branch, and posts/updates a PR comment linking the deployment. Needs no tokens
-# beyond the built-in GITHUB_TOKEN; access control comes from Vercel's deployment
-# protection.
+# $LAT_REF branch (cached per commit), force-updates a one-commit orphan
+# branch `lat-preview/<PR#>` with it (through the Git API, so GitHub signs the
+# commit), waits for Vercel to deploy that branch, and posts/updates a PR
+# comment linking the deployment. Needs no tokens beyond the built-in
+# GITHUB_TOKEN; access control comes from Vercel's deployment protection.
 #
 # Setup:
 #
@@ -139,14 +139,22 @@ jobs:
         working-directory: ${{ runner.temp }}/site
         env:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        # Built through the REST Git API rather than `git push` so GitHub signs
+        # the commit, satisfying the org's required-signatures ruleset.
         run: |
-          git init -q -b "$BRANCH"
-          git add -A
-          git -c user.name='github-actions[bot]' \
-              -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
-              commit -qm "Lat preview for PR #$PR_NUMBER at $HEAD_SHA"
-          git push -qf "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}" "HEAD:refs/heads/$BRANCH"
-          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          api="repos/$GITHUB_REPOSITORY/git"
+          find . -type f -printf '%P\n' | sort | while read -r path; do
+            sha=$(base64 -w0 "$path" | jq -Rs '{content: ., encoding: "base64"}' |
+              gh api "$api/blobs" --input - --jq .sha)
+            jq -n --arg path "$path" --arg sha "$sha" '{path: $path, mode: "100644", type: "blob", sha: $sha}'
+          done | jq -s '{tree: .}' > "$RUNNER_TEMP/tree.json"
+          tree=$(gh api "$api/trees" --input "$RUNNER_TEMP/tree.json" --jq .sha)
+          commit=$(jq -n --arg tree "$tree" --arg msg "Lat preview for PR #$PR_NUMBER at $HEAD_SHA" \
+              '{message: $msg, tree: $tree, parents: []}' |
+            gh api "$api/commits" --input - --jq .sha)
+          gh api -X PATCH "$api/refs/heads/$BRANCH" -f sha="$commit" -F force=true > /dev/null 2>&1 ||
+            gh api "$api/refs" -f ref="refs/heads/$BRANCH" -f sha="$commit" > /dev/null
+          echo "sha=$commit" >> "$GITHUB_OUTPUT"
 
       - name: Wait for Vercel deployment
         id: vercel
