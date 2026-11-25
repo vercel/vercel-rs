@@ -136,6 +136,10 @@ After a failed mint, lookups within 30 s fail at once without running the CLI ag
 
 A failure for one project and team throttles only that target, with its own error; other targets, including the same project in another team, still mint, while a missing login throttles every target.
 
+#### Tokens due for replacement outlast a failed mint
+
+A token minted for an explicit target, kept only in memory, is served after its re-mint fails in its final 15 minutes, and while minting is paused, as long as it is still valid.
+
 #### Team overrides never share tokens
 
 The same project slug for two teams mints two tokens; each is reused from memory for its own target only, and neither is written to the shared disk cache.

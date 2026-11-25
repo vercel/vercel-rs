@@ -387,10 +387,7 @@ impl OidcTokenRequest {
             Some(refresh) if self.use_refresh => {
                 let project = self.project.as_deref();
                 let team = self.team.as_deref();
-                match refresh
-                    .token(&self.context, project, team, now, fresh)
-                    .await
-                {
+                match refresh.token(&self.context, project, team, fresh).await {
                     Ok(Some(token)) => return Ok(token),
                     Ok(None) => None,
                     Err(err) => Some(err),

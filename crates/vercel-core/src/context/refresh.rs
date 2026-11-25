@@ -165,7 +165,6 @@ impl LocalRefresh {
         context: &Context,
         project: Option<&str>,
         team: Option<&str>,
-        need: SystemTime,
         fresh: SystemTime,
     ) -> Result<Option<Token>> {
         let env = LocalEnv::new(context.env());
@@ -175,18 +174,17 @@ impl LocalRefresh {
                 .or_else(|| self.target.project.clone()),
             team: team.map(str::to_owned).or_else(|| self.target.team.clone()),
         };
-        self.resolve(context, &env, &target, need, fresh).await
+        self.resolve(context, &env, &target, fresh).await
     }
 
-    /// A token for the target or linked project that is valid at `need`, or
-    /// `None` when no project is known (so the caller reports the usual
-    /// missing error). `fresh` is when a cached token is due for replacement.
+    /// An unexpired token for the target or linked project, or `None` when
+    /// no project is known (so the caller reports the usual missing error).
+    /// `fresh` is when a cached token is due for replacement.
     async fn resolve(
         &self,
         context: &Context,
         env: &LocalEnv,
         target: &Target,
-        need: SystemTime,
         fresh: SystemTime,
     ) -> Result<Option<Token>> {
         // Deployments have no linked project and no CLI login.
@@ -211,15 +209,25 @@ impl LocalRefresh {
                 .join(format!("{}.json", project.id))
         });
         let cached = match &cache {
-            Some(path) => read_cached(path)
-                .await
-                .filter(|token| valid_at(token, need)),
+            Some(path) => read_cached(path).await,
             None => None,
         };
         if let Some(cached) = &cached
-            && (valid_at(cached, fresh) || self.failure(&project).is_some())
+            && valid_at(cached, fresh)
         {
             return Ok(Some(cached.clone()));
+        }
+        // Due for replacement but still valid: served while minting is
+        // paused, or if minting fails. Explicit targets have only the copy
+        // in memory.
+        let now = SystemTime::now();
+        let fallback = self
+            .minted(&project, now)
+            .or_else(|| cached.filter(|token| valid_at(token, now)));
+        if let Some(fallback) = &fallback
+            && self.failure(&project).is_some()
+        {
+            return Ok(Some(fallback.clone()));
         }
         match self.mint_shared(context, &project, fresh).await {
             Ok(token) => {
@@ -229,8 +237,8 @@ impl LocalRefresh {
                 Ok(Some(token))
             }
             // The mint took time: the fallback must still be valid.
-            Err(err) => match cached.filter(|token| valid_at(token, need)) {
-                Some(cached) => Ok(Some(cached)),
+            Err(err) => match fallback.filter(|token| valid_at(token, SystemTime::now())) {
+                Some(fallback) => Ok(Some(fallback)),
                 None => Err(err),
             },
         }

@@ -509,3 +509,22 @@ async fn expiring_environment_tokens_yield_to_a_local_refresh() {
     assert_eq!(token(&with_env_token(&expiring)).await, minted);
     assert_eq!(dev.calls().len(), 1);
 }
+
+// @lat: [[tests#vercel-core#Local Refresh#Tokens due for replacement outlast a failed mint]]
+#[tokio::test]
+async fn tokens_due_for_replacement_outlast_a_failed_mint() {
+    // An explicit target has only the copy in memory: with 10 minutes left
+    // it is due for replacement, and the CLI fails after its first run.
+    let near_expiry = jwt("web", 10 * 60);
+    let dev = Dev::new(format!(
+        r#"[ -e "$FAKE_CLI_LOG.once" ] && exit 1; : > "$FAKE_CLI_LOG.once"; {}"#,
+        prints(&near_expiry)
+    ));
+    let ctx = dev.context();
+    let lookup = || ctx.oidc_token().project("web").team("t");
+    assert_eq!(lookup().await.unwrap().expose(), near_expiry);
+    // The re-mint fails, and then minting is paused: both serve it.
+    assert_eq!(lookup().await.unwrap().expose(), near_expiry);
+    assert_eq!(lookup().await.unwrap().expose(), near_expiry);
+    assert_eq!(dev.calls().len(), 2);
+}
