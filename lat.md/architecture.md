@@ -6,7 +6,7 @@ vercel-rs is a Cargo workspace of small, focused SDK crates for Vercel services.
 
 The first milestone ships only Vercel Blob: [[architecture#Crates#vercel-core]], [[architecture#Crates#vercel-blob]] and the [[architecture#Crates#vercel facade]].
 
-Other Vercel services offered by other-language SDKs (headers, oidc, cache, functions, projects/deployments API, sandbox, queue, workflow, connect) are deferred. Every SDK client is configured from one shared [[architecture#Crates#vercel-core#Context]]: the environment snapshot and the connection pool. Blob authenticates with `BLOB_READ_WRITE_TOKEN` only, so headers and oidc are not blob dependencies.
+Other Vercel services offered by other-language SDKs (cache, functions, projects/deployments API, sandbox, queue, workflow, connect) are deferred. Every SDK client is configured from one shared [[architecture#Crates#vercel-core#Context]]: the environment snapshot, the connection pool, the request being handled and the OIDC token they lead to. OIDC exchange and verification are deferred. Blob authenticates with `BLOB_READ_WRITE_TOKEN` only, so it uses the context's environment and pool but not its OIDC token.
 
 Sandbox is in planning: [[sandbox]] collects the wire protocol from the TypeScript and Python SDKs and a proposed crate shape. No sandbox crate exists yet.
 
@@ -38,7 +38,7 @@ Each crate has a single responsibility; the dependency graph is `vercel` → `ve
 
 Shared plumbing: HTTP client construction, TLS selection, retry/backoff, redacted tokens, base errors and the `User-Agent`.
 
-It owns the [[portability#TLS]] decisions so every service crate inherits the same portable defaults. It must stay small: no service-specific logic, no serde derive, and only tokio's timer (for retry sleeps).
+It owns the [[portability#TLS]] decisions so every service crate inherits the same portable defaults. It must stay small: no service-specific logic, no serde derive, and only tokio's timer (for retry sleeps) and `fs` (for the OIDC token file).
 
 - `http`: [[crates/vercel-core/src/http.rs#builder]] and [[crates/vercel-core/src/http.rs#build_client]] create connection pools with SDK defaults (TLS, response decompression with the `compression` feature, 60 s total request timeout, 10 s connect timeout); see [[api-design#Connection Pools And Timeouts]]. `user_agent` appends the detected coding agent.
 - `tls`: [[crates/vercel-core/src/tls.rs#TlsConfig]] (host roots, extra roots, fallback).
@@ -63,19 +63,37 @@ vercel-blob's transfer plumbing (`idle` timeouts, `progress`, `StreamBody`, capp
 
 #### Context
 
-[[crates/vercel-core/src/context/mod.rs#Context]] is what every SDK client is configured from: the environment snapshot and the connection pool they share.
+[[crates/vercel-core/src/context/mod.rs#Context]] is what every SDK client is configured from: the environment snapshot, the connection pool, the request being handled (if any) and the OIDC token they lead to.
 
-- `Context::from_env()` reads the process once; `Context::builder()` takes an `Env` and a pool (`http_client`) or its `tls` instead.
+- `Context::from_env()` reads the process once; `Context::builder()` takes an `Env`, a pool (`http_client`) or its `tls` and an OIDC token file instead.
 - `ctx.http_client()` is the pool every client built from the context shares, built when first needed unless one was given ([[api-design#Connection Pools And Timeouts]]).
+- `ctx.with_headers(&headers)` is the context of one request: a cheap copy sharing everything else, such as the pool and the token file already read.
 - Every client requires one (`BlobClient::new(&ctx)`, `BlobClient::builder(&ctx)`): there is no client constructor that reads the process environment itself, so clients share the context's environment snapshot and pool unless the app deliberately builds several contexts. `Context::from_env()` is the one place the process is read.
-- It is a value the app passes to each client, like every other setting: no global or task-local state.
-- It lives in vercel-core because every service crate depends on core and needs the same values.
+- A client that uses request data is shared app-wide and gives a per-request copy with `with_context(&request_ctx)`, keeping its own caches.
+- Nothing is ambient: a lookup sees a request's headers only when handed that request's context. No task-locals and no scopes, because explicit passing is possible ([[api-design#Rust Idioms]]); a forgotten context fails visibly as missing credentials rather than silently using another token.
+- `Debug` prints header names only: values such as `x-vercel-oidc-token` are credentials.
+- It lives in vercel-core because every service crate depends on core and needs the same values. It holds request data only as values it is given, so core keeps no global or task-local state.
+
+##### OIDC Token Chain
+
+`ctx.oidc_token()` finds the Vercel OIDC token, first hit wins; claims are only decoded for their `exp`, because these are tokens the process sends, not ones it accepts.
+
+1. The request's `x-vercel-oidc-token` header, while unexpired.
+2. The file named by `VERCEL_OIDC_TOKEN_FILE` (`oidc_token_file` overrides it), which some runtimes rotate in place.
+3. `VERCEL_OIDC_TOKEN`, set in builds and by `vercel env pull`.
+
+- The file comes before the environment variable because it is the source that rotates: the variable is fixed for the life of the process, so on a runtime that sets both, a fresher file token must not lose to a static one.
+- `expiration_buffer` (per lookup, default zero) is a hard requirement: tokens expiring sooner are skipped, so a caller can ask for one that outlives a long job.
+- A token that is not a JWT has no expiry to check and is passed on as is.
+- Nothing found is `MissingCredentials`, naming the fix.
+
+The token file is read through `tokio::fs`, its last token kept behind a `std::sync::Mutex` that is never held across the read; it is re-read 60 s before its token expires and at most every 30 s after a failed read or inside that final 60 s; a failed re-read keeps serving the last token while it is valid. The platform must rotate the file no later than 60 s before the current token's `exp`: until then the token already read is served without looking at the file again, unless it expires within the caller's `expiration_buffer`, in which case the file is read on every such lookup.
 
 #### Blocking Context
 
 [[crates/vercel-core/src/blocking.rs#Context]] (feature `blocking`) is the [[architecture#Crates#vercel-core#Context]] blocking clients are built from: a context plus the [[crates/vercel-core/src/blocking.rs#Runtime]] that drives its pool.
 
-- `blocking::Context::from_env()` / `builder()` take an `Env` and `tls` or a `reqwest::ClientBuilder`; `build()` starts the runtime thread and builds the pool on it. An existing `reqwest::Client` cannot be given: its connections belong to another runtime.
+- `blocking::Context::from_env()` / `builder()` take an `Env`, `tls` or a `reqwest::ClientBuilder`, and an OIDC token file; `build()` starts the runtime thread and builds the pool on it. `with_headers` is a request's context, sharing the runtime and pool, as for the async context. An existing `reqwest::Client` cannot be given: its connections belong to another runtime.
 - `ctx.context()` is the async context the clients run, and `ctx.runtime()` the runtime they spawn calls onto ([[runtime#Blocking API]]). Clients, their clones and their results keep the runtime alive; its thread exits when the last of them is dropped.
 - It lives in vercel-core so every service crate's blocking API shares one runtime thread, one pool and one deadlock guard, instead of each client starting its own.
 

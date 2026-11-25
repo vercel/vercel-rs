@@ -14,7 +14,10 @@
 use std::cell::Cell;
 use std::fmt;
 use std::future::Future;
+use std::path::PathBuf;
 use std::sync::{Arc, mpsc};
+
+use http::HeaderMap;
 
 use crate::env::Env;
 use crate::{Error, Result, TlsConfig};
@@ -67,6 +70,27 @@ impl Context {
     pub fn runtime(&self) -> &Runtime {
         &self.runtime
     }
+
+    /// The context of a request with these headers (copied), sharing the
+    /// runtime, the pool and everything else with this one; see
+    /// [`crate::Context::with_headers`].
+    pub fn with_headers(&self, headers: &HeaderMap) -> Self {
+        Self {
+            context: self.context.with_headers(headers),
+            runtime: self.runtime.clone(),
+        }
+    }
+
+    /// The headers of the request this context is for, if any.
+    pub fn headers(&self) -> Option<&HeaderMap> {
+        self.context.headers()
+    }
+
+    /// The value of the request header `name`, if present, non-empty and
+    /// visible ASCII.
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.context.header(name)
+    }
 }
 
 /// Configures a blocking [`Context`]. Created by [`Context::builder`].
@@ -79,6 +103,7 @@ pub struct ContextBuilder {
     env: Option<Env>,
     tls: Option<TlsConfig>,
     http_client_builder: Option<reqwest::ClientBuilder>,
+    oidc_token_file: Option<PathBuf>,
 }
 
 impl fmt::Debug for ContextBuilder {
@@ -87,6 +112,7 @@ impl fmt::Debug for ContextBuilder {
             .field("env", &self.env)
             .field("tls", &self.tls)
             .field("http_client_builder", &self.http_client_builder.is_some())
+            .field("oidc_token_file", &self.oidc_token_file)
             .finish()
     }
 }
@@ -113,6 +139,13 @@ impl ContextBuilder {
         self
     }
 
+    /// Reads the OIDC token file at `path` instead of the one named by
+    /// `VERCEL_OIDC_TOKEN_FILE`.
+    pub fn oidc_token_file(mut self, path: impl Into<PathBuf>) -> Self {
+        self.oidc_token_file = Some(path.into());
+        self
+    }
+
     /// Starts the runtime thread and builds the pool on it, taking a
     /// snapshot of the process environment now unless [`env`](Self::env)
     /// was given.
@@ -125,10 +158,13 @@ impl ContextBuilder {
                 None => crate::http::build_client_with_tls(&self.tls.unwrap_or_default())?,
             }
         };
-        let context = crate::Context::builder()
+        let mut context = crate::Context::builder()
             .env(self.env.unwrap_or_else(Env::from_process))
-            .http_client(pool)
-            .build()?;
+            .http_client(pool);
+        if let Some(path) = self.oidc_token_file {
+            context = context.oidc_token_file(path);
+        }
+        let context = context.build()?;
         Ok(Context { context, runtime })
     }
 }
@@ -286,6 +322,47 @@ mod tests {
             .run(async move { second.runtime().run(async {}).unwrap_err().to_string() })
             .unwrap();
         assert!(other.contains("blocking client callback"), "{other}");
+    }
+
+    // @lat: [[tests#vercel-core#Blocking Context#Blocking request contexts carry their headers]]
+    #[test]
+    fn blocking_request_contexts_carry_their_headers() {
+        use base64::Engine as _;
+        // The token file holds a JWT: its expiry decides when it is re-read.
+        let exp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
+            + 3600;
+        let payload =
+            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(format!(r#"{{"exp":{exp}}}"#));
+        let from_file = format!("e30.{payload}.sig");
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("token");
+        std::fs::write(&file, &from_file).unwrap();
+        let app = Context::builder()
+            .env(Env::default())
+            .oidc_token_file(&file)
+            .build()
+            .unwrap();
+        let lookup = |ctx: &Context| {
+            let request = ctx.context().oidc_token();
+            ctx.runtime().block_on(request.send()).unwrap()
+        };
+        // The app's context: the token file set on the builder.
+        assert!(app.headers().is_none());
+        assert_eq!(lookup(&app).expose(), from_file);
+        // A request's context sees its token and shares the runtime.
+        let mut headers = HeaderMap::new();
+        headers.insert(crate::context::OIDC_HEADER, "from-request".parse().unwrap());
+        let request = app.with_headers(&headers);
+        assert!(Arc::ptr_eq(&app.runtime().0, &request.runtime().0));
+        assert_eq!(
+            request.header(crate::context::OIDC_HEADER),
+            Some("from-request")
+        );
+        assert_eq!(lookup(&request).expose(), "from-request");
+        assert_eq!(lookup(&app).expose(), from_file);
     }
 
     #[test]

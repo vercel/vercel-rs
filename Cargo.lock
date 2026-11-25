@@ -2040,6 +2040,7 @@ name = "vercel-core"
 version = "0.1.0-alpha.1"
 dependencies = [
  "backon",
+ "base64",
  "bytes",
  "http",
  "http-body",
@@ -2050,6 +2051,7 @@ dependencies = [
  "rustls-platform-verifier",
  "secrecy",
  "serde_json",
+ "tempfile",
  "thiserror",
  "time",
  "tokio",

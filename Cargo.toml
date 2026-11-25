@@ -22,6 +22,8 @@ vercel-core = { path = "crates/vercel-core", version = "=0.1.0-alpha.1", default
 vercel-blob = { path = "crates/vercel-blob", version = "=0.1.0-alpha.1", default-features = false }
 
 # --- third party (pure Rust, musl-friendly) ---------------------------------
+# Decoding JWT segments (already in the graph via hyper-util).
+base64 = { version = "0.23", default-features = false, features = ["alloc"] }
 # Retry loop + exponential backoff with jitter (deps: fastrand, tokio timer).
 backon = { version = "1.6", default-features = false, features = ["std", "tokio-sleep"] }
 bytes = { version = "1", default-features = false, features = ["std"] }
