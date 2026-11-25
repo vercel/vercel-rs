@@ -98,14 +98,14 @@ impl GetRequest {
                 )
             }
             Target::Pathname(path) => {
-                let resolved = inner.token.token().await?;
-                match pathname::store_id(resolved.expose()) {
+                let resolved = self.client.credentials().await?;
+                match resolved.store_id() {
                     Some(store_id) => {
                         let access = self.access.unwrap_or_default();
                         let url = pathname::blob_url(store_id, path, access)?;
                         let download_url = pathname::download_url(&url);
                         // No network call before the download: still fresh.
-                        token = Some(resolved.clone());
+                        token = Some(resolved.token().clone());
                         (url, path.trim_start_matches('/').to_owned(), download_url)
                     }
                     None => {
@@ -159,7 +159,7 @@ impl GetRequest {
         if access == Access::Private {
             let token = match token {
                 Some(token) => token,
-                None => inner.token.token().await?,
+                None => self.client.credentials().await?.token().clone(),
             };
             request = request.bearer_auth(token.expose());
         }

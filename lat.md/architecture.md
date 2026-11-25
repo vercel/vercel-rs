@@ -6,7 +6,7 @@ vercel-rs is a Cargo workspace of small, focused SDK crates for Vercel services.
 
 The first milestone ships only Vercel Blob: [[architecture#Crates#vercel-core]], [[architecture#Crates#vercel-blob]] and the [[architecture#Crates#vercel facade]].
 
-Other Vercel services offered by other-language SDKs (cache, functions, projects/deployments API, sandbox, queue, workflow, connect) are deferred. Every SDK client is configured from one shared [[architecture#Crates#vercel-core#Context]]: the environment snapshot, the connection pool, the request being handled and the OIDC token they lead to. OIDC exchange and verification are deferred. Blob authenticates with `BLOB_READ_WRITE_TOKEN` only, so it uses the context's environment and pool but not its OIDC token.
+Other Vercel services offered by other-language SDKs (cache, functions, projects/deployments API, sandbox, queue, workflow, connect) are deferred. Every SDK client is configured from one shared [[architecture#Crates#vercel-core#Context]]: the environment snapshot, the connection pool, the request being handled and the OIDC token they lead to. OIDC exchange and verification are deferred. Blob uses the context's OIDC token with `BLOB_STORE_ID`, or a read-write token ([[blob#Authentication]]).
 
 Sandbox is in planning: [[sandbox]] collects the wire protocol from the TypeScript and Python SDKs and a proposed crate shape. No sandbox crate exists yet.
 
@@ -115,7 +115,7 @@ Modules:
 - `types`, `body`, `pathname` (validation, blob URLs; `http(s)://` recognised case-insensitively), `timefmt` (`time` and `httpdate` parsing behind `SystemTime`), `idle` (inactivity timeouts for streamed transfers), `progress` (`UploadProgress` and the lock-free counters behind `on_progress`).
 - Wire-level tests use hyper for HTTP request framing and ordinary responses over plain HTTP or the existing throwaway-CA TLS listener; only deliberate dropped, stalled and partial responses use raw sockets.
 
-Examples, one per feature area so each stays short: `quickstart`, `upload_options`, `list`, `private`, `files`, `multipart`, `configure`, `blocking` (needs the `blocking` feature) and `sync`, a complete concurrent program. The crate docs index them.
+Examples, one per feature area so each stays short: `quickstart`, `upload_options`, `list`, `private`, `files`, `multipart`, `configure`, `oidc` (a Vercel OIDC token and `BLOB_STORE_ID`, per request), `blocking` (needs the `blocking` feature) and `sync`, a complete concurrent program. The crate docs index them.
 
 - Each runs against a real store with `BLOB_READ_WRITE_TOKEN` under `examples/<name>/` and deletes what it creates, remote and local. Examples that read back use a fresh pathname per run (`add_random_suffix`): the CDN can serve stale misses for a deleted and re-created pathname. Local temporary files are created exclusively (`create_new`) under per-run names.
 - They follow library lint rules (no `unwrap`), propagating errors with `?` from `main`, and use only existing dev-dependencies.

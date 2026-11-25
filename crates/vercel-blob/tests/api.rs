@@ -7,6 +7,7 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use serde_json::json;
 use support::{MockServer, Reply, TOKEN, head_response, put_response};
+use vercel_blob::credentials::{self, BlobCredentials};
 use vercel_blob::{
     Access, BlobClient, BlobRef, Error, Folder, HeadBlob, HeadBlobHeaders, ListBlob, ListMode,
     ListPage, Part, PutBlob, UploadProgress,
@@ -525,15 +526,201 @@ async fn reads_configuration_from_the_shared_context() {
         requests[0].header("authorization"),
         Some(format!("Bearer {TOKEN}").as_str())
     );
-    // Nothing comes from the process environment.
+    // Nothing comes from the process environment: the first request fails
+    // before anything is sent.
     let err = BlobClient::new(
         &vercel_core::Context::builder()
             .env(vercel_core::env::Env::default())
             .build()
             .unwrap(),
     )
+    .unwrap()
+    .head("a.txt")
+    .await
     .unwrap_err();
     assert!(err.is_missing_credentials(), "{err:?}");
+}
+
+/// A client for `server` built from a context holding only `vars`.
+fn client_with(server: &MockServer, vars: &[(&str, &str)]) -> (BlobClient, vercel_core::Context) {
+    let context = server.context_with(vars);
+    let client = BlobClient::builder(&context)
+        .api_url(server.api_url())
+        .retry(vercel_blob::RetryPolicy::none())
+        .build()
+        .unwrap();
+    (client, context)
+}
+
+// @lat: [[tests#vercel-blob#OIDC tokens authenticate with BLOB_STORE_ID]]
+#[tokio::test]
+async fn oidc_tokens_authenticate_with_blob_store_id() {
+    let server = MockServer::start([
+        Reply::json(200, put_response("a.txt")),
+        Reply::body(200, "text/plain", b"hi".to_vec()),
+    ])
+    .await;
+    let (client, _) = client_with(
+        &server,
+        &[
+            ("BLOB_STORE_ID", "store_store123"),
+            ("VERCEL_OIDC_TOKEN", "oidc-token"),
+        ],
+    );
+    client.put("a.txt", "hello").send().await.unwrap();
+    let put = server.request(0);
+    assert_eq!(put.header("authorization"), Some("Bearer oidc-token"));
+    assert_eq!(put.header("x-vercel-blob-store-id"), Some("store123"));
+    assert!(
+        put.header("x-api-blob-request-id")
+            .unwrap()
+            .starts_with("store123:")
+    );
+    // A pathname resolves to the store's URL with no lookup first.
+    let got = client
+        .get("a.txt")
+        .access(Access::Private)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(got.bytes().await.unwrap().as_ref(), b"hi");
+    let requests = server.requests();
+    assert_eq!(requests.len(), 2, "no `head` before the download");
+    assert_eq!(requests[1].method, "GET");
+    assert_eq!(requests[1].path(), "/a.txt");
+    assert_eq!(
+        requests[1].header("authorization"),
+        Some("Bearer oidc-token")
+    );
+}
+
+// @lat: [[tests#vercel-blob#Request contexts bring their OIDC token]]
+#[tokio::test]
+async fn request_contexts_bring_their_oidc_token() {
+    let server = MockServer::start([Reply::json(200, put_response("a.txt"))]).await;
+    let (client, context) = client_with(&server, &[("BLOB_STORE_ID", "store123")]);
+    // Outside a request there is no token, and no request is made.
+    let err = client.put("a.txt", "hello").send().await.unwrap_err();
+    assert!(err.is_missing_credentials(), "{err:?}");
+    assert!(err.to_string().contains("BLOB_STORE_ID"), "{err}");
+    assert!(server.requests().is_empty());
+    // The request's copy sends the request's token.
+    let mut headers = http::HeaderMap::new();
+    headers.insert("x-vercel-oidc-token", "request-token".parse().unwrap());
+    client
+        .with_context(&context.with_headers(&headers))
+        .put("a.txt", "hello")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        server.request(0).header("authorization"),
+        Some("Bearer request-token")
+    );
+}
+
+// @lat: [[tests#vercel-blob#Read-write tokens back up OIDC; explicit tokens win]]
+#[tokio::test]
+async fn read_write_tokens_back_up_oidc_and_explicit_tokens_win() {
+    let server = MockServer::start([
+        Reply::json(200, put_response("a.txt")),
+        Reply::json(200, put_response("a.txt")),
+        Reply::json(200, put_response("a.txt")),
+    ])
+    .await;
+    // No OIDC token: the read-write token, with its own store id.
+    let (client, _) = client_with(
+        &server,
+        &[("BLOB_STORE_ID", "other"), ("BLOB_READ_WRITE_TOKEN", TOKEN)],
+    );
+    client.put("a.txt", "hello").send().await.unwrap();
+    let req = server.request(0);
+    assert_eq!(
+        req.header("authorization"),
+        Some(format!("Bearer {TOKEN}").as_str())
+    );
+    assert_eq!(req.header("x-vercel-blob-store-id"), Some("store123"));
+    // An explicit token beats the context's OIDC token.
+    let context = server.context_with(&[
+        ("BLOB_STORE_ID", "store123"),
+        ("VERCEL_OIDC_TOKEN", "oidc-token"),
+    ]);
+    let explicit = BlobClient::builder(&context)
+        .token(TOKEN)
+        .api_url(server.api_url())
+        .build()
+        .unwrap();
+    explicit.put("a.txt", "hello").send().await.unwrap();
+    assert_eq!(
+        server.request(1).header("authorization"),
+        Some(format!("Bearer {TOKEN}").as_str())
+    );
+    // A token without a store id sends no store-id header.
+    let unnamed = BlobClient::builder(&server.context())
+        .token("token-without-store-id")
+        .api_url(server.api_url())
+        .build()
+        .unwrap();
+    unnamed.put("a.txt", "hello").send().await.unwrap();
+    assert_eq!(server.request(2).header("x-vercel-blob-store-id"), None);
+}
+
+// @lat: [[tests#vercel-blob#Custom credential providers get the client's context]]
+#[tokio::test]
+async fn custom_credential_providers_get_the_clients_context() {
+    let server = MockServer::start([
+        Reply::json(200, put_response("a.txt")),
+        Reply::body(200, "text/plain", b"hi".to_vec()),
+        Reply::json(200, put_response("a.txt")),
+    ])
+    .await;
+    // A custom provider of tokens without a store id, such as OIDC tokens.
+    let custom = BlobClient::builder(&server.context())
+        .credentials(credentials::from_fn(|_ctx| async {
+            BlobCredentials::new("custom-oidc-token", "store_store123")
+        }))
+        .api_url(server.api_url())
+        .build()
+        .unwrap();
+    custom.put("a.txt", "hello").send().await.unwrap();
+    let put = server.request(0);
+    assert_eq!(
+        put.header("authorization"),
+        Some("Bearer custom-oidc-token")
+    );
+    assert_eq!(put.header("x-vercel-blob-store-id"), Some("store123"));
+    // The store id builds pathname URLs, with no `head` first.
+    let got = custom
+        .get("a.txt")
+        .access(Access::Private)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(got.bytes().await.unwrap().as_ref(), b"hi");
+    assert_eq!(server.request(1).path(), "/a.txt");
+    // A provider gets the client's context: here a request's, from
+    // `with_context`, whose OIDC token it uses for a store of its choosing.
+    let context = server.context();
+    let from_context = BlobClient::builder(&context)
+        .credentials(credentials::from_fn(|ctx| {
+            let ctx = ctx.clone();
+            async move { BlobCredentials::new(ctx.oidc_token().await?, "store123") }
+        }))
+        .api_url(server.api_url())
+        .build()
+        .unwrap();
+    let mut headers = http::HeaderMap::new();
+    headers.insert("x-vercel-oidc-token", "request-token".parse().unwrap());
+    from_context
+        .with_context(&context.with_headers(&headers))
+        .put("a.txt", "hello")
+        .send()
+        .await
+        .unwrap();
+    let put = server.request(2);
+    assert_eq!(put.header("authorization"), Some("Bearer request-token"));
+    assert_eq!(put.header("x-vercel-blob-store-id"), Some("store123"));
+    assert_eq!(server.requests().len(), 3);
 }
 
 /// Spawned by `reads_configuration_from_the_environment`.
@@ -550,10 +737,14 @@ async fn env_child() {
 }
 
 /// Spawned by `reads_configuration_from_the_environment`.
-#[test]
+#[tokio::test]
 #[ignore = "spawned by reads_configuration_from_the_environment"]
-fn missing_token_child() {
-    let err = BlobClient::new(&vercel_core::Context::from_env().unwrap()).unwrap_err();
+async fn missing_token_child() {
+    let err = BlobClient::new(&vercel_core::Context::from_env().unwrap())
+        .unwrap()
+        .head("a.txt")
+        .await
+        .unwrap_err();
     assert!(err.is_missing_credentials(), "{err:?}");
     assert!(err.to_string().contains("BLOB_READ_WRITE_TOKEN"), "{err}");
 }
@@ -965,12 +1156,12 @@ fn rotating_client(
     server: &MockServer,
     calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
 ) -> BlobClient {
-    let provider = vercel_blob::vercel_core::token::from_fn(move || {
+    let provider = credentials::from_fn(move |_ctx| {
         let n = calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
-        async move { Ok(vercel_blob::Token::from(format!("rotating-token-{n}"))) }
+        async move { Ok(BlobCredentials::read_write(format!("rotating-token-{n}"))) }
     });
     BlobClient::builder(&server.context())
-        .token_provider(provider)
+        .credentials(provider)
         .api_url(server.api_url())
         .retry(vercel_blob::RetryPolicy::none())
         .build()
@@ -1007,6 +1198,7 @@ async fn downloads_resolve_tokens_when_they_are_used() {
 #[tokio::test]
 async fn public_url_downloads_need_no_credentials() {
     let server = MockServer::start([Reply::body(200, "text/plain", "hi")]).await;
+    // A `TokenProvider` still plugs in, for read-write tokens.
     let failing = vercel_blob::vercel_core::token::from_fn(|| async {
         Err(vercel_blob::vercel_core::Error::missing_credentials(
             "no token today",

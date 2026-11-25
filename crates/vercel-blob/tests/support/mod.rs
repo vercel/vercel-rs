@@ -285,8 +285,14 @@ impl MockServer {
 
     /// A context with an empty environment and a pool for this server.
     pub fn context(&self) -> vercel_blob::vercel_core::Context {
+        self.context_with(&[])
+    }
+
+    /// A context whose environment holds only `vars`, with a pool for this
+    /// server.
+    pub fn context_with(&self, vars: &[(&str, &str)]) -> vercel_blob::vercel_core::Context {
         vercel_blob::vercel_core::Context::builder()
-            .env(vercel_blob::vercel_core::env::Env::default())
+            .env(vars.iter().copied().collect())
             .http_client(self.pool_builder().build().unwrap())
             .build()
             .unwrap()

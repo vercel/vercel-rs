@@ -8,6 +8,10 @@
 //! VERCEL_BLOB_LIVE_PRIVATE_TOKEN=vercel_blob_rw_... \
 //!   cargo test -p vercel-blob --test live -- --ignored --test-threads 1
 //! ```
+//!
+//! The OIDC test instead takes a Vercel OIDC token for a project the store is
+//! connected to (`vercel project token <project>`) and the store's id:
+//! `VERCEL_BLOB_LIVE_OIDC_TOKEN=... VERCEL_BLOB_LIVE_OIDC_STORE_ID=store_...`.
 #![allow(clippy::unwrap_used)] // test helpers: panicking is the point
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -280,6 +284,59 @@ async fn private_store_requires_the_token() {
     eprintln!("anonymous private get: {:?}", anonymous.err());
 
     cleanup(&blob, &prefix).await;
+}
+
+// @lat: [[tests#vercel-blob#OIDC round trip]]
+#[tokio::test]
+#[ignore = "requires network, VERCEL_BLOB_LIVE_OIDC_TOKEN and VERCEL_BLOB_LIVE_OIDC_STORE_ID"]
+async fn oidc_round_trip() {
+    let var = |name: &str| {
+        std::env::var(name)
+            .ok()
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| panic!("set {name}"))
+    };
+    // Only the OIDC token and the store id: no read-write token to fall back on.
+    let context = vercel_blob::vercel_core::Context::builder()
+        .env(vercel_blob::vercel_core::env::Env::from_iter([
+            ("BLOB_STORE_ID", var("VERCEL_BLOB_LIVE_OIDC_STORE_ID")),
+            ("VERCEL_OIDC_TOKEN", var("VERCEL_BLOB_LIVE_OIDC_TOKEN")),
+        ]))
+        .build()
+        .unwrap();
+    let blob = BlobClient::new(&context).unwrap();
+    delete_under(
+        &blob,
+        "vercel-rs-live/oidc/",
+        Some(Duration::from_secs(3600)),
+    )
+    .await;
+    let prefix = prefix("oidc");
+    let path = format!("{prefix}hello.txt");
+
+    let put = blob
+        .put(&path, "hello over OIDC")
+        .access(Access::Private)
+        .send()
+        .await
+        .unwrap();
+    let head = blob.head(&put).await.unwrap();
+    assert_eq!(head.size, 15);
+    // By pathname: the URL is built from BLOB_STORE_ID, then downloaded with
+    // the OIDC token.
+    let got = blob
+        .get(&path)
+        .access(Access::Private)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(got.bytes().await.unwrap(), "hello over OIDC");
+    let page = blob.list().prefix(&prefix).send().await.unwrap();
+    assert_eq!(page.blobs.len(), 1);
+
+    cleanup(&blob, &prefix).await;
+    let page = blob.list().prefix(&prefix).send().await.unwrap();
+    assert!(page.blobs.is_empty(), "{page:?}");
 }
 
 // @lat: [[tests#vercel-blob#Invalid token is rejected without retries]]

@@ -68,6 +68,7 @@
 //! | `files` | uploading files and streams, saving downloads to disk |
 //! | `multipart` | multipart for in-memory bodies, manual parts, resuming |
 //! | `configure` | explicit tokens, timeouts, retries, a shared context and pool, token providers |
+//! | `oidc` | a Vercel OIDC token and `BLOB_STORE_ID` instead of a read-write token, per request |
 //! | `blocking` | the synchronous API (`--features blocking`) |
 //! | `sync` | a complete program: mirror a directory with concurrent tasks |
 //!
@@ -107,11 +108,20 @@
 //! clients: its environment snapshot and connection pool (TLS roots, an
 //! existing `reqwest::Client`). Unset options come from the environment like
 //! the other SDKs:
+//! `BLOB_STORE_ID` (with the context's Vercel OIDC token),
 //! `BLOB_READ_WRITE_TOKEN` / `VERCEL_BLOB_READ_WRITE_TOKEN`,
 //! `VERCEL_BLOB_API_URL`, `VERCEL_BLOB_RETRIES`,
 //! `VERCEL_BLOB_API_VERSION_OVERRIDE`,
 //! `VERCEL_BLOB_PROXY_THROUGH_ALTERNATIVE_API` and
 //! `VERCEL_BLOB_USE_X_CONTENT_LENGTH`.
+//!
+//! With `BLOB_STORE_ID`, requests authenticate with the context's OIDC
+//! token (falling back to the read-write token). Inside a request, use the
+//! client's copy for the request's context,
+//! `client.with_context(&ctx.with_headers(&headers))`, so its
+//! `x-vercel-oidc-token` is used. Other credentials, fixed or fetched before
+//! every attempt, are given with [`BlobClientBuilder::credentials`]; see
+//! [`credentials`].
 //!
 //! # Retries
 //!
@@ -138,6 +148,7 @@ mod blob_ref;
 pub mod blocking;
 mod body;
 mod client;
+pub mod credentials;
 mod download;
 mod error;
 mod idle;

@@ -6,23 +6,31 @@ Where they disagree, `@vercel/blob` (TypeScript) wins: it is the canonical SDK a
 
 ## Authentication
 
-Blob requests use a read-write token from the client builder, `BLOB_READ_WRITE_TOKEN`, or `VERCEL_BLOB_READ_WRITE_TOKEN`, in that order.
+Blob requests use a Vercel OIDC token with the store id from `BLOB_STORE_ID`, or a read-write token, as `@vercel/blob` and vercel-py do.
 
-The token has the form `vercel_blob_rw_<storeId>_...`; the store id (4th `_`-separated part) builds direct blob URLs and request ids. A store id that is not a valid host label (ASCII alphanumerics and `-`) is ignored.
+Before every request attempt the client asks its `BlobCredentialsProvider` for `BlobCredentials` (a token and the store it is for), passing the client's context. This mirrors vercel-py's credentials factory, as a trait.
 
-Without an explicit token or provider, `BlobClientBuilder::build` reads the environment once and fails with a missing-credentials error naming both variables; the other SDKs defer that error to the first call. A `TokenProvider` is still resolved before every attempt.
+- `DefaultCredentials`, used unless the builder sets others, reads the context each time:
+  1. when `BLOB_STORE_ID` (`store_<id>` or `<id>`) is in the context's environment, the context's OIDC token ([[architecture#Crates#vercel-core#Context#OIDC Token Chain]]) for that store, falling back to `BLOB_READ_WRITE_TOKEN` / `VERCEL_BLOB_READ_WRITE_TOKEN` when there is none;
+  2. else the read-write token.
 
-Tokens are resolved where they are used, as late as possible: API calls per attempt; `get` only to read the store id (reused if no network call follows) and again for a private download, never for a public URL. A rotated credential is therefore never sent after a `head` lookup that already saw a newer one.
+  With neither, the request fails with a missing-credentials error that lists them, before anything is sent. As in the other SDKs, missing credentials are found at the first request, not at build.
+- `builder.token(t)` gives fixed read-write credentials (`BlobCredentials::read_write`), and `token_provider(p)` a `TokenProvider` of read-write tokens. `credentials(p)` takes any provider: `BlobCredentials` itself, `credentials::from_fn(|ctx| async { .. })`, or a type of the app's own. A provider of tokens that include no store id, such as OIDC tokens, returns `BlobCredentials::new(token, store_id)`.
+- A read-write token has the form `vercel_blob_rw_<storeId>_...`; its store id (4th `_`-separated part) builds direct blob URLs, request ids and the store-id header. With OIDC the store id is `BLOB_STORE_ID`'s, because the OIDC token does not include one. A store id that is not a valid host label (ASCII alphanumerics and `-`) is ignored in a token and rejected in `BLOB_STORE_ID` and `BlobCredentials::new`.
+- Inside a request, `client.with_context(&ctx.with_headers(&headers))` is the client's copy for that request: the provider gets that context, so OIDC lookups see its `x-vercel-oidc-token`, and settings and the pool stay shared. A client that uses only read-write tokens never needs one.
+- Client tokens (`handleUpload`) need a read-write token in the other SDKs; they are not implemented here.
+
+Credentials are resolved where they are used, as late as possible: API calls per attempt; `get` only to read the store id (reused if no network call follows) and again for a private download, never for a public URL. A rotated credential is therefore never sent after a `head` lookup that already saw a newer one.
 
 ## Client Configuration
 
-Options left unset on [[crates/vercel-blob/src/client.rs#BlobClientBuilder]] fall back to the environment, then to the defaults the other SDKs use; the environment is read once, at build time.
+Options left unset on [[crates/vercel-blob/src/client.rs#BlobClientBuilder]] fall back to the environment, then to the defaults the other SDKs use. Settings are read from the context's environment snapshot once, at build time; the default credentials are read from it before every attempt ([[blob#Authentication]]).
 
 The environment is the one of the client's required [[architecture#Crates#vercel-core#Context]] (`BlobClient::new(&ctx)` or `BlobClient::builder(&ctx)`), shared with the app's other SDK clients. The async client uses the context's connection pool; the blocking one takes a [[architecture#Crates#vercel-core#Blocking Context]] instead (`blocking::BlobClient::new(&ctx)`), and uses its runtime and pool.
 
 | Setting | Builder | Environment | Default |
 |---|---|---|---|
-| token | `token`, `token_provider` | `BLOB_READ_WRITE_TOKEN`, `VERCEL_BLOB_READ_WRITE_TOKEN` | error |
+| credentials | `token`, `token_provider`, `credentials` | `BLOB_STORE_ID` with the context's OIDC token, else `BLOB_READ_WRITE_TOKEN`, `VERCEL_BLOB_READ_WRITE_TOKEN` | error at the first request |
 | API URL | `api_url` | `VERCEL_BLOB_API_URL`, `NEXT_PUBLIC_VERCEL_BLOB_API_URL` | `https://vercel.com/api/blob` |
 | retries | `retry` | `VERCEL_BLOB_RETRIES` | 10 |
 | timeout | `timeout` (and per operation) | — | 30 s per request (inactivity for streamed transfers) |
@@ -92,7 +100,7 @@ Pathnames are validated before every write: non-empty, at most 950 characters, n
 Every API request carries versioning and tracing headers so the service can deduplicate and debug retries.
 
 - `x-api-version: 12` (override: `VERCEL_BLOB_API_VERSION_OVERRIDE`), as `@vercel/blob` sends; vercel-py still sends 11. Version 12 adds `etag` to put, copy, head and list results.
-- `x-vercel-blob-store-id: <storeId>`, as `@vercel/blob` sends.
+- `x-vercel-blob-store-id: <storeId>`, as `@vercel/blob` sends, for read-write and OIDC tokens alike; never sent empty, for a token without a store id.
 - `x-api-blob-request-id: <storeId>:<unix ms>:<8 hex>`, fixed for one logical call, and `x-api-blob-request-attempt: <n>` counting from 0.
 - `authorization: Bearer <token>` and `user-agent: vercel-rs-blob/<version>`.
 - Put options: `x-content-type`, `x-add-random-suffix`, `x-allow-overwrite`, `x-cache-control-max-age`, `x-vercel-blob-access`.

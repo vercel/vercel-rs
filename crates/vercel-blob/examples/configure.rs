@@ -7,8 +7,9 @@
 
 use std::time::Duration;
 
-use vercel_blob::vercel_core::{Context, http, token};
-use vercel_blob::{BlobClient, RetryPolicy, Token};
+use vercel_blob::credentials::{self, BlobCredentials};
+use vercel_blob::vercel_core::{Context, http};
+use vercel_blob::{BlobClient, RetryPolicy};
 
 #[tokio::main]
 async fn main() -> vercel_blob::Result<()> {
@@ -38,12 +39,12 @@ async fn main() -> vercel_blob::Result<()> {
         .timeout(Duration::from_secs(300))
         .build()?;
 
-    // A provider is asked for a token before every request attempt, so
+    // A credentials provider is asked before every request attempt, so
     // short-lived credentials can be refreshed transparently.
     let refreshing = BlobClient::builder(&context)
-        .token_provider(token::from_fn(move || {
+        .credentials(credentials::from_fn(move |_ctx| {
             let secret = secret.clone(); // fetch or refresh a token here
-            async move { Ok::<Token, _>(secret) }
+            async move { Ok(BlobCredentials::read_write(secret)) }
         }))
         .build()?;
 
