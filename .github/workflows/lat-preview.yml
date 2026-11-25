@@ -1,7 +1,7 @@
 # Renders each PR's lat.md changes (against its merge-base) as a static Lat UI
 # with `lat ui build static --git-diff`, using lat built from the unreleased
 # $LAT_REF branch (cached per commit), force-updates a one-commit orphan
-# branch `lat-preview/<PR#>` with it (through the Git API, so GitHub signs the
+# branch `lat-preview-pr/<PR#>` with it (through the Git API, so GitHub signs the
 # commit), waits for Vercel to deploy that branch, and posts/updates a PR
 # comment linking the deployment. Needs no tokens beyond the built-in
 # GITHUB_TOKEN; access control comes from Vercel's deployment protection.
@@ -26,7 +26,7 @@
 #    can have any name.
 #
 # Other Vercel projects on the same repo need no changes: the artifact branch's
-# root vercel.json sets git.deploymentEnabled=false for lat-preview/**, which
+# root vercel.json sets git.deploymentEnabled=false for lat-preview-pr/**, which
 # applies to any project that has no vercel.json in its own root directory.
 # Ours has one.
 #
@@ -48,7 +48,8 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  BRANCH: lat-preview/${{ github.event.number }}
+  # Not lat-preview/<PR#>: that would collide with a branch named lat-preview.
+  BRANCH: lat-preview-pr/${{ github.event.number }}
   GH_TOKEN: ${{ github.token }}
   LAT_REPO: vercel-labs/lat.md
   LAT_REF: git-diff-base
@@ -60,7 +61,7 @@ jobs:
     if: github.event.action != 'closed'
     runs-on: ubuntu-latest
     permissions:
-      contents: write # push the lat-preview/<PR#> branch
+      contents: write # push the lat-preview-pr/<PR#> branch
       pull-requests: write # post the preview comment
       statuses: read # poll Vercel's commit status
       deployments: read # read the preview URL
@@ -125,7 +126,7 @@ jobs:
           node "$LAT_DIR/dist/src/cli/index.js" ui build static \
             "$RUNNER_TEMP/public" --git-diff "$BASE_SHA"
           tar -czf "$RUNNER_TEMP/site/lat-preview/site.tar.gz" -C "$RUNNER_TEMP/public" .
-          echo '{"git":{"deploymentEnabled":{"lat-preview/**":false}}}' > "$RUNNER_TEMP/site/vercel.json"
+          echo '{"git":{"deploymentEnabled":{"lat-preview-pr/**":false}}}' > "$RUNNER_TEMP/site/vercel.json"
           cat > "$RUNNER_TEMP/site/lat-preview/vercel.json" <<'EOF'
           {
             "framework": null,
@@ -154,8 +155,6 @@ jobs:
           commit=$(jq -n --arg tree "$tree" --arg msg "Lat preview for PR #$PR_NUMBER at $HEAD_SHA" \
               '{message: $msg, tree: $tree, parents: []}' |
             gh api "$api/commits" --input - --jq .sha)
-          echo "Commit $commit verification:"
-          gh api "$api/commits/$commit" --jq .verification
           if gh api "$api/ref/heads/$BRANCH" > /dev/null 2>&1; then
             gh api -X PATCH "$api/refs/heads/$BRANCH" -f sha="$commit" -F force=true
           else
@@ -211,6 +210,6 @@ jobs:
     if: github.event.action == 'closed'
     runs-on: ubuntu-latest
     permissions:
-      contents: write # delete the lat-preview/<PR#> branch
+      contents: write # delete the lat-preview-pr/<PR#> branch
     steps:
       - run: gh api -X DELETE "repos/$GITHUB_REPOSITORY/git/refs/heads/$BRANCH" || true
