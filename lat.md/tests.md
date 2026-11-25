@@ -184,6 +184,60 @@ A blocking context's `with_headers` copy shares its runtime and sees the request
 
 A blocking call made on a blocking runtime's thread fails at once with a configuration error, whether it targets that runtime or another context's, instead of deadlocking.
 
+## vercel-drives
+
+Wire-level tests of the Drives client against a scripted local Drives API; behaviour follows [[drives]].
+
+### Get or create sends the Drives wire format
+
+`get_or_create` posts `{projectId, maxSizeBytes, region}` with only `teamId` in the query, a bearer token and the SDK user agent; `created` is true only for `201`, and the decoded Drive keeps every field.
+
+Mounts made from the Drive carry its project and region.
+
+### Regions are sent only when requested
+
+The call's region beats the client's; `Region::Current` sends `VERCEL_REGION` or nothing, even over a client default; without either no region is sent ([[drives#Regions]]).
+
+### Names are one path segment
+
+Names and ids are percent-encoded as one segment (`/`, `%`, `?`, `#` included) with `teamId` and `projectId` in the query; empty, `.` and `..` names, out-of-range limits and a prefix with a non-name order fail before any request.
+
+### List pages follow the cursor
+
+`pages()` sends limit, cursor and the sort parameters on every page and stops at the last page; it can start at a cursor and stops at an empty page that still has one.
+
+### Drive streams flatten pages
+
+`list().drives()` sends nothing until polled, yields every Drive across pages in order, and ends with a failed page's error as its last item.
+
+### Fork and delete scope by project and name
+
+`fork` posts `{name}` to `/{source}/fork` with the project in the query and returns the new Drive's lineage; `delete` sends no body and returns whichever Drive had the name.
+
+### API errors keep their status and code
+
+`404`, `409` and `403` responses are returned at once as `Error::Api`, with the status, API code, message and JSON body, and the `is_not_found`/`is_conflict` predicates.
+
+### Transient failures are retried twice
+
+`500`, `503` and `429` succeed on the third attempt, the last error is returned after two retries, a `Retry-After` above 20 s is not retried, and connection failures become `Error::Http`.
+
+### Malformed responses are decode errors
+
+A non-JSON body, the wrong envelope, or a Drive missing required fields is `Error::Decode`, without retrying.
+
+### Default credentials follow the OIDC token
+
+The OIDC token is sent for the team and project its claims name, or both environment ids when set; `VERCEL_TOKEN` is used only without one; a request context sends its own token; missing pieces fail before any request ([[drives#Authentication]]).
+
+### Futures are Send and 'static
+
+Operation futures can be `tokio::spawn`ed after the client is dropped ([[api-design#Rust Idioms]]).
+
+### Blocking client mirrors the async API
+
+The blocking client gets or creates, forks, deletes and iterates pages and Drives with the same builders, on a blocking context's runtime.
+
 ## vercel-oidc
 
 Token exchange against a scripted OIDC issuer ([[oidc#Token Exchange]]).

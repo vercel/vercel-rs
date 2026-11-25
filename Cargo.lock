@@ -2013,6 +2013,7 @@ version = "0.1.0-alpha.1"
 dependencies = [
  "vercel-blob",
  "vercel-core",
+ "vercel-drives",
  "vercel-oidc",
 ]
 
@@ -2073,6 +2074,27 @@ dependencies = [
  "tokio-rustls",
  "tracing",
  "webpki-roots",
+]
+
+[[package]]
+name = "vercel-drives"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "base64",
+ "bytes",
+ "futures-core",
+ "futures-util",
+ "http",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "reqwest",
+ "secrecy",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "vercel-core",
 ]
 
 [[package]]

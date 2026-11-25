@@ -18,6 +18,8 @@
 //! | Feature | Default | Service |
 //! |---|---|---|
 //! | `blob` | yes | [`blob`]: Vercel Blob object storage (`vercel-blob`) |
+//! | `drives` | | `drives`: Vercel Drives, persistent filesystems for sandboxes (`vercel-drives`) |
+//! | `drives-blocking` | | the synchronous Drives API |
 //! | `oidc` | | `oidc`: exchanging Vercel OIDC tokens for other audiences (`vercel-oidc`) |
 //!
 //! TLS, compression and protocol features (`rustls-aws-lc-rs`, `rustls-ring`,
@@ -40,6 +42,10 @@ pub use vercel_core as core;
 /// Vercel Blob object storage.
 #[cfg(feature = "blob")]
 pub use vercel_blob as blob;
+
+/// Vercel Drives: persistent filesystems that sandboxes mount.
+#[cfg(feature = "drives")]
+pub use vercel_drives as drives;
 
 /// Vercel OIDC: exchanging tokens for other audiences.
 #[cfg(feature = "oidc")]

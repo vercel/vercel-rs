@@ -6,7 +6,7 @@ vercel-rs is a Cargo workspace of small, focused SDK crates for Vercel services.
 
 The first milestone ships only Vercel Blob: [[architecture#Crates#vercel-core]], [[architecture#Crates#vercel-blob]] and the [[architecture#Crates#vercel facade]]. [[architecture#Crates#vercel-oidc]] (OIDC token exchange) is in the workspace but not yet published.
 
-Other Vercel services offered by other-language SDKs (cache, functions, projects/deployments API, sandbox, queue, workflow, connect) are deferred. Every SDK client is configured from one shared [[architecture#Crates#vercel-core#Context]]: the environment snapshot, the connection pool, the request being handled and the OIDC token they lead to. OIDC token verification is deferred. Blob uses the context's OIDC token with `BLOB_STORE_ID`, or a read-write token ([[blob#Authentication]]).
+Other Vercel services offered by other-language SDKs (cache, functions, projects/deployments API, sandbox, queue, workflow, connect) are deferred. Every SDK client is configured from one shared [[architecture#Crates#vercel-core#Context]]: the environment snapshot, the connection pool, the request being handled and the OIDC token they lead to. OIDC token verification is deferred. vercel-drives manages Drives ([[drives]]), the persistent filesystems sandboxes mount. Blob uses the context's OIDC token with `BLOB_STORE_ID`, or a read-write token ([[blob#Authentication]]).
 
 Sandbox is in planning: [[sandbox]] collects the wire protocol from the TypeScript and Python SDKs and a proposed crate shape. No sandbox crate exists yet.
 
@@ -25,6 +25,7 @@ vercel-rs/
     ├── vercel-blob/      # Blob SDK (async + `blocking` feature)
     │   ├── tests/        # wire-level tests against a scripted local server
     │   └── examples/     # one small runnable program per feature area
+    ├── vercel-drives/    # Drives SDK (async + `blocking` feature)
     ├── vercel-oidc/      # OIDC token exchange
     └── vercel/           # facade, re-exports behind features
 ```
@@ -33,7 +34,7 @@ This mirrors google-cloud-rust (shared `gax` core + per-service crates) and asyn
 
 ## Crates
 
-Each crate has a single responsibility; the dependency graph is `vercel` → `vercel-blob`, `vercel-oidc` → `vercel-core`.
+Each crate has a single responsibility; the dependency graph is `vercel` → `vercel-blob`, `vercel-drives`, `vercel-oidc` → `vercel-core`.
 
 ### vercel-core
 
@@ -167,6 +168,18 @@ Examples, one per feature area so each stays short: `quickstart`, `upload_option
 
 Still planned: see [[blob#Implementation Status]].
 
+### vercel-drives
+
+The Vercel Drives SDK, behaviour in [[drives]]. It lives in `crates/vercel-drives` and is imported as `vercel_drives`.
+
+- `client`: [[crates/vercel-drives/src/client.rs#DriveClient]] and its builder (API URL, credentials, timeout, retry, default region).
+- `request`: the one path every call takes: credentials once per operation, team and project scope, retries through [[crates/vercel-core/src/retry.rs#RetryPolicy#run]], bounded body reads (1 MiB), JSON decoding.
+- `ops`: one request builder per operation (`get`, `get_or_create`, `fork`, `delete`, `list`), each with `send()` and `IntoFuture`; `pages` has the `ListPages` and `ListDrives` streams (built with `try_unfold`).
+- `credentials`: `DriveCredentials` and their providers ([[drives#Authentication]]). `types`: `Drive`, `GetOrCreateDrive`, `ListPage`, `Region`, `SortBy`/`SortOrder`, `DriveMount`/`MountMode`. `error`: one `Error` enum.
+- `blocking` (feature `blocking`): the synchronous mirror.
+
+It is a crate of its own, not part of a future sandbox crate, as in vercel-py and TypeScript: Drives are managed without a sandbox, and the sandbox crate will depend on it for mounts. Examples: `manage` and `manage_blocking` (named apart from Blob's, since workspace examples share one output directory). It has `publish = false` until the crates.io token covers its name.
+
 ### vercel-oidc
 
 Vercel OIDC for applications: exchanging the context's OIDC token for one with another audience; behaviour follows [[oidc]].
@@ -175,11 +188,11 @@ It lives in `crates/vercel-oidc` and is imported as `vercel_oidc`. No service cr
 
 ### vercel facade
 
-The `vercel` crate re-exports service crates behind cargo features (`blob`, default, and `oidc`), so users can depend on one crate and pick services.
+The `vercel` crate re-exports service crates behind cargo features (`blob`, default, `drives` and `oidc`), so users can depend on one crate and pick services.
 
 It currently has `publish = false`: initial [[releases]] ship only vercel-core and vercel-blob. The facade remains available inside the workspace until its publication is explicitly enabled.
 
-It contains no logic of its own: `vercel::blob` is `vercel_blob`, `vercel::oidc` is `vercel_oidc` and `vercel::core` is `vercel_core`. `blob-blocking` enables the blocking API; TLS, compression and protocol features are forwarded to vercel-core.
+It contains no logic of its own: `vercel::blob` is `vercel_blob`, `vercel::drives` is `vercel_drives`, `vercel::oidc` is `vercel_oidc` and `vercel::core` is `vercel_core`. `blob-blocking` and `drives-blocking` enable the blocking APIs; TLS, compression and protocol features are forwarded to vercel-core.
 
 ## Interface Shape
 

@@ -20,6 +20,9 @@ default = ["blob", "rustls-aws-lc-rs", "native-roots", "webpki-roots", "compress
 blob = ["dep:vercel-blob"]
 # Synchronous Blob API (`vercel::blob::blocking`).
 blob-blocking = ["blob", "vercel-blob/blocking"]
+drives = ["dep:vercel-drives"]
+# Synchronous Drives API (`vercel::drives::blocking`).
+drives-blocking = ["drives", "vercel-drives/blocking"]
 oidc = ["dep:vercel-oidc"]
 
 # --- forwarded to vercel-core (see its docs) --------------------------------
@@ -34,6 +37,7 @@ system-proxy = ["vercel-core/system-proxy"]
 
 [dependencies]
 vercel-blob = { workspace = true, optional = true }
+vercel-drives = { workspace = true, optional = true }
 vercel-oidc = { workspace = true, optional = true }
 vercel-core.workspace = true
 

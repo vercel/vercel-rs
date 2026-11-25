@@ -104,4 +104,9 @@ Intentional interface differences from other-language Vercel SDKs, so future wor
 | `onUploadProgress` reports `total = loaded` for streams | `UploadProgress::total` is `Option<u64>`, `None` until a stream ends | The type says the size is unknown |
 | Multipart progress throttled to 150 ms | Every 64 KiB frame reports; callers filter | No timer per upload; filtering is one line |
 | `getDownloadUrl` accepts any URL | `download_url` refuses pathnames and non-Blob hosts | Mistakes fail loudly instead of producing a dead link |
+| vercel-py Drive handles with `fork()`/`delete()` bound to a session | Plain `Drive` values; operations on `DriveClient` take names | Values are cheap to clone and compare; no hidden client in results |
+| vercel-py `Drive.delete()` refreshes the handle and rejects a response for another name | `delete(name)` returns the deleted `Drive` | Nothing to refresh; compare `id` to detect a replacement |
+| `(drive, created)` tuple from `get_or_create_drive` | `GetOrCreateDrive { drive, created }` | Named fields |
+| TS `Drive.list()` awaits the first page and returns it with a paginator (`for await`, `.pages()`, `.toArray()`) | `list()` sends nothing until `.send()`, `.pages()` or `.drives()` is polled; collect with `TryStreamExt::try_collect` | Lazy streams, like every other Rust builder here |
+| `DriveQueryBy*` classes for `query_drives` | `list().sort(SortBy, SortOrder).name_prefix(..)` | Builder setters; a prefix with another order fails as `InvalidInput` |
 | `get(.., { headers })` raw escape hatch | Not offered | Documented as rarely needed and able to override auth; typed setters instead |
