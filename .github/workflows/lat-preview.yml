@@ -21,7 +21,9 @@
 #    enable GitHub Deployments for the project (in its Git settings; via the API
 #    it's gitProviderOptions.createDeployments = "enabled"). New projects have it
 #    off, and it's the only token-free way the workflow can learn the preview URL.
-#    The project can have any name.
+#    Also turn off Pull Request Comments (gitComments.onPullRequest = false), or
+#    the Vercel bot comments on every PR that the build was skipped. The project
+#    can have any name.
 #
 # Other Vercel projects on the same repo need no changes: the artifact branch's
 # root vercel.json sets git.deploymentEnabled=false for lat-preview/**, which
