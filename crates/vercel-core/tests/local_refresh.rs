@@ -233,6 +233,50 @@ async fn the_cli_runs_with_the_contexts_environment() {
     assert_eq!(token(&ctx).await, minted);
 }
 
+// @lat: [[tests#vercel-core#Local Refresh#Planted programs never run]]
+#[tokio::test]
+async fn planted_programs_never_run() {
+    use std::os::unix::fs::PermissionsExt;
+    // An npm-installed `vercel` finds `node` through PATH, which here also
+    // has an empty and a `.` entry: a `node` planted where those lead must
+    // not run.
+    let minted = jwt("prj_1", 3600);
+    let dev = Dev::new(format!(
+        r#"node </dev/null >/dev/null 2>&1; pwd > "$FAKE_CLI_LOG.pwd"; printf '%s' "$PATH" > "$FAKE_CLI_LOG.path"; {}"#,
+        prints(&minted)
+    ));
+    let marker = dev.path("planted-ran");
+    let planted = dev.path("node");
+    std::fs::write(
+        &planted,
+        format!("#!/bin/sh\ntouch '{}'\n", marker.display()),
+    )
+    .unwrap();
+    std::fs::set_permissions(&planted, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!(":.:{}:/usr/bin:/bin", fake_cli_dir().display());
+    // Run from the home directory with this PATH, the planted node does run.
+    std::process::Command::new("/bin/sh")
+        .args(["-c", "node"])
+        .env("PATH", &path)
+        .current_dir(dev.dir.path())
+        .status()
+        .unwrap();
+    assert!(marker.exists(), "the planted node is reachable");
+    std::fs::remove_file(&marker).unwrap();
+    let ctx = dev.context_with(dev.env_with_path(&path, &[]), dev.refresh());
+    assert_eq!(token(&ctx).await, minted);
+    assert!(!marker.exists(), "the planted node ran");
+    // The CLI sees only the absolute entries, and runs in the home
+    // directory rather than this process's working directory.
+    let seen = std::fs::read_to_string(dev.path("calls.path")).unwrap();
+    assert_eq!(seen, format!("{}:/usr/bin:/bin", fake_cli_dir().display()));
+    let pwd = std::fs::read_to_string(dev.path("calls.pwd")).unwrap();
+    assert_eq!(
+        Path::new(pwd.trim()).canonicalize().unwrap(),
+        dev.dir.path().canonicalize().unwrap()
+    );
+}
+
 // @lat: [[tests#vercel-core#Local Refresh#CLI failures say what to do]]
 #[tokio::test]
 async fn cli_failures_say_what_to_do() {

@@ -118,6 +118,10 @@ A linked project or team id that could be read as an option (`--api=…`, `-t`) 
 
 The CLI sees exactly the context's environment snapshot; without `vercel` on its `PATH` the error says to install it, and `cli` runs an executable found nowhere on `PATH`.
 
+#### Planted programs never run
+
+With an empty and a `.` entry on the context's `PATH`, a `node` planted where they lead does not run when the CLI looks `node` up: the CLI sees only the absolute entries and runs in the home directory.
+
 #### CLI failures say what to do
 
 A `login_required` report is missing credentials telling the user to run `vercel login`; a text error keeps the CLI's message and is unavailable, as are success without a token and a CLI killed at its timeout.

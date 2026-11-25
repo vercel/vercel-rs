@@ -113,7 +113,9 @@ The CLI owns its login: where it is stored (file or OS keyring), refreshing an e
 The CLI is run like any subprocess from library code that the developer did not ask for directly, so it is found and started conservatively.
 
 - It is the first `vercel` (`vercel.exe`, `vercel.cmd` on Windows) in an absolute entry of the context's `PATH`, or `LocalRefreshBuilder::cli`'s path. Relative entries (including empty ones, which mean the working directory) are skipped, so a cloned repository cannot plant one. `node_modules/.bin` is not searched.
-- Its environment is exactly the context's snapshot, so a context built from an explicit `Env` controls what the CLI sees; stdin is closed, so it never waits on a prompt.
+- Its environment is the context's snapshot, so a context built from an explicit `Env` controls what the CLI sees, except that `PATH` keeps only its absolute entries: the npm-installed CLI is a script that finds `node` through `PATH`. On Windows `NoDefaultCurrentDirectoryInExePath=1` stops cmd.exe (which runs `vercel.cmd`) looking in the working directory first.
+- It runs in the home directory (else the token cache's directory), never the process's working directory, which may be a cloned repository; the project is always passed explicitly, so the CLI needs no working directory.
+- stdin is closed, so it never waits on a prompt.
 - It is killed after the timeout (default 30 s; the CLI retries failed API calls itself for about 15 s).
 - A failure the CLI reports as JSON (on stderr or stdout) is classified by its `reason` and `retryable` fields: `login_required` and other non-retryable reports are `MissingCredentials` with the CLI's message, `retryable` ones are `CredentialsUnavailable`. A plain-text error (a missing project, a network failure) is `CredentialsUnavailable`, with the CLI's message truncated to 500 characters; stdout is never quoted on success, as it holds the token.
 - No `vercel` on `PATH` is `MissingCredentials` saying to install the CLI or run `vercel env pull`.

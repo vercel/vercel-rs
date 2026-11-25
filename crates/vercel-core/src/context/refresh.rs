@@ -5,7 +5,7 @@
 //! The CLI owns its login: where it keeps it, the OS keyring, refreshing an
 //! expired one and signing requests with a bound key are all left to it.
 
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -378,9 +378,13 @@ impl LocalRefresh {
         project: &Project,
     ) -> std::result::Result<Token, (Error, Scope)> {
         let env = context.env();
+        let trusted_path = env
+            .vars_os()
+            .find(|&(name, _)| is_path_var(name))
+            .and_then(|(_, path)| trusted_path(path));
         let cli = match &self.cli {
             Some(cli) => cli.clone(),
-            None => find_cli(env.get_os("PATH"))
+            None => find_cli(trusted_path.as_deref())
                 .await
                 .ok_or_else(|| (Error::missing_credentials(NO_CLI), Scope::Client))?,
         };
@@ -389,15 +393,28 @@ impl LocalRefresh {
         if let Some(team) = &project.team {
             command.args(["--scope", team]);
         }
+        // The CLI is usually a script that finds `node` through PATH (and,
+        // through cmd.exe on Windows, the working directory first), so
+        // neither may lead into an untrusted directory such as a cloned
+        // repository. The project is always passed explicitly, so the CLI
+        // has no use for the working directory.
         command
             .env_clear()
-            .envs(env.vars_os())
+            .envs(env.vars_os().filter(|&(name, _)| !is_path_var(name)))
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
+        if let Some(path) = &trusted_path {
+            command.env("PATH", path);
+        }
+        if let Some(dir) = trusted_dir(&LocalEnv::new(env)).await {
+            command.current_dir(dir);
+        }
         #[cfg(windows)]
-        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        command
+            .env("NoDefaultCurrentDirectoryInExePath", "1")
+            .creation_flags(0x0800_0000); // CREATE_NO_WINDOW
         let output = match tokio::time::timeout(self.timeout, command.output()).await {
             Ok(Ok(output)) => output,
             Ok(Err(err)) if err.kind() == std::io::ErrorKind::NotFound && self.cli.is_none() => {
@@ -524,9 +541,33 @@ impl LocalRefreshBuilder {
     }
 }
 
-/// The first `vercel` on `path`. Relative entries are skipped: they would
-/// run whatever the working directory, such as a cloned repository,
-/// provides.
+/// `PATH`, which Windows spells in any case.
+fn is_path_var(name: &str) -> bool {
+    match cfg!(windows) {
+        true => name.eq_ignore_ascii_case("PATH"),
+        false => name == "PATH",
+    }
+}
+
+/// A directory to run the CLI in that the user, not a repository, controls:
+/// the home directory, else the token cache's.
+async fn trusted_dir(env: &LocalEnv) -> Option<PathBuf> {
+    for dir in [env.home(), env.data_dir()].into_iter().flatten() {
+        if tokio::fs::metadata(&dir).await.is_ok_and(|m| m.is_dir()) {
+            return Some(dir);
+        }
+    }
+    None
+}
+
+/// `path` without its relative entries (including empty ones, which mean
+/// the working directory): through them, the CLI or the `node` its script
+/// runs could be whatever a cloned repository provides.
+fn trusted_path(path: &OsStr) -> Option<OsString> {
+    std::env::join_paths(std::env::split_paths(path).filter(|dir| dir.is_absolute())).ok()
+}
+
+/// The first `vercel` on `path`.
 async fn find_cli(path: Option<&OsStr>) -> Option<PathBuf> {
     for candidate in cli_candidates(path?) {
         if is_executable(&candidate).await {
@@ -542,9 +583,7 @@ fn cli_candidates(path: &OsStr) -> impl Iterator<Item = PathBuf> {
     } else {
         &["vercel"]
     };
-    std::env::split_paths(path)
-        .filter(|dir| dir.is_absolute())
-        .flat_map(move |dir| names.iter().map(move |name| dir.join(name)))
+    std::env::split_paths(path).flat_map(move |dir| names.iter().map(move |name| dir.join(name)))
 }
 
 async fn is_executable(path: &Path) -> bool {
@@ -784,18 +823,14 @@ mod tests {
     }
 
     #[test]
-    fn the_cli_is_only_looked_for_in_absolute_path_entries() {
+    fn trusted_paths_keep_only_absolute_entries() {
         let (abs, rel) = if cfg!(windows) {
             (r"C:\bin", "bin")
         } else {
             ("/bin", "bin")
         };
         let path = std::env::join_paths([rel, abs, "", "."]).unwrap();
-        let dirs: Vec<PathBuf> = cli_candidates(&path)
-            .map(|p| p.parent().unwrap().to_owned())
-            .collect();
-        assert!(!dirs.is_empty());
-        assert!(dirs.iter().all(|dir| dir == Path::new(abs)), "{dirs:?}");
+        assert_eq!(trusted_path(&path).unwrap(), OsStr::new(abs));
     }
 
     #[test]

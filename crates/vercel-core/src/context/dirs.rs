@@ -32,6 +32,11 @@ impl LocalEnv {
         }
     }
 
+    /// The user's home directory.
+    pub(crate) fn home(&self) -> Option<PathBuf> {
+        self.home.clone()
+    }
+
     /// Where the shared token cache lives: `XDG_DATA_HOME` on every
     /// platform, else `~/Library/Application Support` (macOS),
     /// `%LOCALAPPDATA%` (Windows) or `~/.local/share`.
