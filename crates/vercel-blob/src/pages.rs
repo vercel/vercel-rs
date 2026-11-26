@@ -6,7 +6,7 @@ use std::task::{Context, Poll};
 
 use futures_core::Stream;
 use futures_util::StreamExt;
-use vercel_core::token::BoxFuture;
+use futures_util::stream::{self, BoxStream};
 
 use crate::ops::ListRequest;
 use crate::{ListPage, Result};
@@ -17,18 +17,24 @@ use crate::{ListPage, Result};
 /// [`next_page`](Self::next_page).
 #[must_use = "streams do nothing unless polled"]
 pub struct ListPages {
-    /// The next page's request; its cursor advances after each page.
-    request: ListRequest,
-    pending: Option<BoxFuture<'static, Result<ListPage>>>,
-    done: bool,
+    inner: BoxStream<'static, Result<ListPage>>,
 }
 
 impl ListPages {
     pub(crate) fn new(request: ListRequest) -> Self {
+        let inner = stream::try_unfold(Some(request), |next| async move {
+            let Some(mut request) = next else {
+                return Ok(None);
+            };
+            let page = request.clone().send().await?;
+            let next = page.next_cursor().map(|cursor| {
+                request.cursor = Some(cursor.to_owned());
+                request
+            });
+            Ok(Some((page, next)))
+        });
         Self {
-            request,
-            pending: None,
-            done: false,
+            inner: inner.boxed(),
         }
     }
 
@@ -42,35 +48,12 @@ impl Stream for ListPages {
     type Item = Result<ListPage>;
 
     fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-        if self.done {
-            return Poll::Ready(None);
-        }
-        let this = &mut *self;
-        let pending = this
-            .pending
-            .get_or_insert_with(|| Box::pin(this.request.clone().send()));
-        let result = match pending.as_mut().poll(cx) {
-            Poll::Ready(result) => result,
-            Poll::Pending => return Poll::Pending,
-        };
-        this.pending = None;
-        match &result {
-            Ok(page) => match page.next_cursor() {
-                Some(cursor) => this.request.cursor = Some(cursor.to_owned()),
-                None => this.done = true,
-            },
-            Err(_) => this.done = true,
-        }
-        Poll::Ready(Some(result))
+        self.inner.poll_next_unpin(cx)
     }
 }
 
 impl fmt::Debug for ListPages {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("ListPages")
-            .field("request", &self.request)
-            .field("in_flight", &self.pending.is_some())
-            .field("done", &self.done)
-            .finish()
+        f.debug_struct("ListPages").finish_non_exhaustive()
     }
 }
