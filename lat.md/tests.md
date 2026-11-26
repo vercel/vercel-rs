@@ -82,10 +82,6 @@ A request's header token wins in the context derived for that request and is nev
 
 A valid token file wins over `VERCEL_OIDC_TOKEN`; a missing or expired file falls through to it, and with no fresher source an environment token near expiry is still served.
 
-#### Expiration buffers skip short-lived tokens
-
-A token that would expire within the requested `expiration_buffer` is skipped, whether it came from the environment or the request, so the lookup fails instead of handing out a token about to lapse.
-
 #### Contexts share one pool
 
 A context builds its connection pool once, when first asked, and contexts derived per request share it; a pool given to the builder is used as is and none is built.
@@ -94,13 +90,13 @@ A context builds its connection pool once, when first asked, and contexts derive
 
 A missing file is tried again after the retry delay; within 60 s of expiry a rotated file is read, earlier rotations wait until the file is due, and a failed re-read keeps the last valid token.
 
+#### Token files are re-read every 5 minutes
+
+Far from expiry, a rotated file is not looked at for 5 minutes after the last read, and is picked up once they have passed.
+
 #### Token files near expiry are read at most every 30 s
 
 Inside a token's final 60 s an unrotated file is not re-read on every lookup: the next read waits for the 30 s retry window, and a rotation is picked up once it has passed.
-
-#### Expiration buffers re-read the token file
-
-A cached file token that is valid but expires within the caller's `expiration_buffer` sends the lookup back to the file before it is due, so an early rotation is picked up instead of being missed.
 
 ### Blocking Context
 

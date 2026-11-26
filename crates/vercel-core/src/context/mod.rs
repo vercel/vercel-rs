@@ -21,7 +21,7 @@ use std::fmt;
 use std::future::IntoFuture;
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
-use std::time::{Duration, SystemTime};
+use std::time::SystemTime;
 
 use http::HeaderMap;
 
@@ -167,7 +167,6 @@ impl Context {
     pub fn oidc_token(&self) -> OidcTokenRequest {
         OidcTokenRequest {
             context: self.clone(),
-            expiration_buffer: Duration::ZERO,
         }
     }
 }
@@ -254,25 +253,15 @@ impl ContextBuilder {
 #[must_use = "requests do nothing until awaited"]
 pub struct OidcTokenRequest {
     context: Context,
-    expiration_buffer: Duration,
 }
 
 impl fmt::Debug for OidcTokenRequest {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("OidcTokenRequest")
-            .field("expiration_buffer", &self.expiration_buffer)
-            .finish_non_exhaustive()
+        f.debug_struct("OidcTokenRequest").finish_non_exhaustive()
     }
 }
 
 impl OidcTokenRequest {
-    /// Requires the token to stay valid this long (default zero); sources
-    /// whose token expires sooner are skipped.
-    pub fn expiration_buffer(mut self, buffer: Duration) -> Self {
-        self.expiration_buffer = buffer;
-        self
-    }
-
     /// Looks up the token. Fails with [`Error::MissingCredentials`] when no
     /// source has one. The future owns everything it uses, so it is
     /// `Send + 'static`.
@@ -282,23 +271,19 @@ impl OidcTokenRequest {
 
     async fn resolve(self) -> Result<Token> {
         let shared = &self.context.shared;
-        let buffer = self.expiration_buffer;
         let now = SystemTime::now();
-        let need = now.checked_add(buffer).unwrap_or(now);
         if let Some(token) = self.context.header(OIDC_HEADER).map(Token::from)
-            && jwt::valid_at(&token, need).unwrap_or(true)
+            && jwt::valid_at(&token, now).unwrap_or(true)
         {
             return Ok(token);
         }
         // The file is the source that rotates, so it beats the environment
         // token, which never changes for the life of the process.
-        if let Some((token, exp)) = shared.file.read(now, need).await
-            && exp > need
-        {
+        if let Some(token) = shared.file.read(now).await {
             return Ok(token);
         }
         if let Some(token) = &shared.oidc_token
-            && jwt::valid_at(token, need).unwrap_or(true)
+            && jwt::valid_at(token, now).unwrap_or(true)
         {
             return Ok(token.clone());
         }
@@ -390,29 +375,6 @@ mod tests {
         let expiring = expiring_in(10 * 60);
         let ctx = context(&[(OIDC_TOKEN_VAR, expiring.expose())]);
         assert_eq!(resolve(ctx.oidc_token()).await, expiring.expose());
-    }
-
-    // @lat: [[tests#vercel-core#Context#Expiration buffers skip short-lived tokens]]
-    #[tokio::test]
-    async fn expiration_buffers_skip_short_lived_tokens() {
-        let short = expiring_in(5 * 60);
-        let ctx = context(&[(OIDC_TOKEN_VAR, short.expose())]);
-        assert_eq!(resolve(ctx.oidc_token()).await, short.expose());
-        let buffer = Duration::from_secs(10 * 60);
-        let err = ctx
-            .oidc_token()
-            .expiration_buffer(buffer)
-            .await
-            .unwrap_err();
-        assert!(matches!(err, Error::MissingCredentials(_)), "{err}");
-        // A request token is held to the buffer too.
-        let request = ctx.with_headers(&headers(&short));
-        let err = request
-            .oidc_token()
-            .expiration_buffer(buffer)
-            .await
-            .unwrap_err();
-        assert!(matches!(err, Error::MissingCredentials(_)), "{err}");
     }
 
     #[tokio::test]

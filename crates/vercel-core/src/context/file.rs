@@ -10,16 +10,20 @@ use secrecy::zeroize::Zeroizing;
 use super::jwt;
 use crate::Token;
 
+/// A token read from the file is served this long at most before the file
+/// is read again.
+const MAX_AGE: Duration = Duration::from_secs(5 * 60);
 /// Re-read the file this long before its token expires.
 const REFRESH_BUFFER: Duration = Duration::from_secs(60);
 /// After a failed read, wait this long before trying the file again.
 const RETRY_AFTER: Duration = Duration::from_secs(30);
 
-/// The token file, re-read only when its token nears expiry.
+/// The token file, re-read every 5 minutes, and sooner when its token is
+/// about to expire.
 ///
-/// The platform must rotate the file no later than 60 s before the current
-/// token's `exp`: until then the token already read is served without
-/// looking at the file again.
+/// A rotation is picked up within 5 minutes, so the platform must rotate the
+/// file at least that long before the current token's `exp` for no lookup
+/// to see it lapse.
 pub(super) struct TokenFile {
     path: Option<PathBuf>,
     retry_after: Duration,
@@ -57,21 +61,13 @@ impl TokenFile {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The file's token and its expiry, if it has one that is unexpired at
-    /// `now`. A valid token already read that expires by `need` sends the
-    /// lookup back to the file even before it is due.
-    pub(super) async fn read(
-        &self,
-        now: SystemTime,
-        need: SystemTime,
-    ) -> Option<(Token, SystemTime)> {
+    /// The file's token, if it has one that is unexpired at `now`.
+    pub(super) async fn read(&self, now: SystemTime) -> Option<Token> {
         let path = self.path.as_ref()?;
         {
             let state = self.state();
-            let last = state.last.clone().filter(|(_, exp)| *exp > now);
-            let too_short = last.as_ref().is_some_and(|(_, exp)| *exp <= need);
-            if !too_short && now < state.next_read {
-                return last;
+            if now < state.next_read {
+                return live(&state, now);
             }
         }
         let found = read_token(path)
@@ -87,7 +83,7 @@ impl TokenFile {
             // rotated, look again at most every `retry_after`.
             Some((_, exp)) => exp
                 .checked_sub(REFRESH_BUFFER)
-                .map_or(retry, |due| due.max(retry)),
+                .map_or(retry, |due| due.min(now + MAX_AGE).max(retry)),
             None => retry,
         };
         let mut state = self.state();
@@ -96,8 +92,17 @@ impl TokenFile {
             state.last.clone_from(&found);
         }
         // A failed re-read keeps serving the last token while it is valid.
-        state.last.clone().filter(|(_, exp)| *exp > now)
+        live(&state, now)
     }
+}
+
+/// The token last read, if it is unexpired at `now`.
+fn live(state: &State, now: SystemTime) -> Option<Token> {
+    state
+        .last
+        .as_ref()
+        .filter(|(_, exp)| *exp > now)
+        .map(|(token, _)| token.clone())
 }
 
 /// Reads a whole file as a token, trimmed; `None` if missing or empty.
@@ -121,30 +126,30 @@ mod tests {
         let now = SystemTime::now;
 
         // Missing file: nothing, and with no throttle it is tried again.
-        assert!(file.read(now(), now()).await.is_none());
+        assert!(file.read(now()).await.is_none());
         let first = expiring_in(30);
         std::fs::write(&path, first.expose()).unwrap();
-        let (token, _) = file.read(now(), now()).await.unwrap();
+        let token = file.read(now()).await.unwrap();
         assert_eq!(token.expose(), first.expose());
 
         // Within 60 s of expiry the file is due again: a rotated file is read.
         let second = expiring_in(3600);
         std::fs::write(&path, format!("{}\n", second.expose())).unwrap();
-        let (token, _) = file.read(now(), now()).await.unwrap();
+        let token = file.read(now()).await.unwrap();
         assert_eq!(token.expose(), second.expose());
 
         // Far from expiry, rotations are not looked at until the file is due.
         let third = expiring_in(7200);
         std::fs::write(&path, third.expose()).unwrap();
-        let (token, _) = file.read(now(), now()).await.unwrap();
+        let token = file.read(now()).await.unwrap();
         assert_eq!(token.expose(), second.expose());
 
         // A failed re-read keeps the last valid token.
         let file = TokenFile::new(Some(path.clone())).with_retry_after(Duration::ZERO);
         std::fs::write(&path, first.expose()).unwrap();
-        file.read(now(), now()).await.unwrap();
+        file.read(now()).await.unwrap();
         std::fs::remove_file(&path).unwrap();
-        let (token, _) = file.read(now(), now()).await.unwrap();
+        let token = file.read(now()).await.unwrap();
         assert_eq!(token.expose(), first.expose());
     }
 
@@ -158,37 +163,37 @@ mod tests {
         let expiring = expiring_in(30);
         std::fs::write(&path, expiring.expose()).unwrap();
         let at = |secs| now + Duration::from_secs(secs);
-        file.read(now, now).await.unwrap();
+        file.read(now).await.unwrap();
         // Rotated within the final 60 s: not looked at again at once…
         let rotated = expiring_in(3600);
         std::fs::write(&path, rotated.expose()).unwrap();
-        let (token, _) = file.read(at(1), at(1)).await.unwrap();
+        let token = file.read(at(1)).await.unwrap();
         assert_eq!(token.expose(), expiring.expose());
-        let (token, _) = file.read(at(29), at(29)).await.unwrap();
+        let token = file.read(at(29)).await.unwrap();
         assert_eq!(token.expose(), expiring.expose());
         // …but picked up once the 30 s retry window has passed.
-        let (token, _) = file.read(at(31), at(31)).await.unwrap();
+        let token = file.read(at(31)).await.unwrap();
         assert_eq!(token.expose(), rotated.expose());
     }
 
-    // @lat: [[tests#vercel-core#Context#Expiration buffers re-read the token file]]
+    // @lat: [[tests#vercel-core#Context#Token files are re-read every 5 minutes]]
     #[tokio::test]
-    async fn expiration_buffers_re_read_the_token_file() {
+    async fn token_files_are_re_read_every_5_minutes() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("token");
         let file = TokenFile::new(Some(path.clone()));
         let now = SystemTime::now();
-        let first = expiring_in(5 * 60);
+        let at = |secs| now + Duration::from_secs(secs);
+        let first = expiring_in(2 * 3600);
         std::fs::write(&path, first.expose()).unwrap();
-        file.read(now, now).await.unwrap();
-        // Rotated early: not due yet, so the cached token is served…
-        let rotated = expiring_in(3600);
+        file.read(now).await.unwrap();
+        // Far from expiry, a rotation waits for the 5 minutes to pass…
+        let rotated = expiring_in(3 * 3600);
         std::fs::write(&path, rotated.expose()).unwrap();
-        let (token, _) = file.read(now, now).await.unwrap();
+        let token = file.read(at(299)).await.unwrap();
         assert_eq!(token.expose(), first.expose());
-        // …unless the caller needs it valid past its expiry.
-        let need = now + Duration::from_secs(10 * 60);
-        let (token, _) = file.read(now, need).await.unwrap();
+        // …and is picked up then.
+        let token = file.read(at(301)).await.unwrap();
         assert_eq!(token.expose(), rotated.expose());
     }
 }
