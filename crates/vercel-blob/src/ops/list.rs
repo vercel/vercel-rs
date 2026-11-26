@@ -3,7 +3,7 @@ use std::time::Duration;
 use http::Method;
 
 use crate::request::ApiCall;
-use crate::{BlobClient, ListMode, ListPage, ListPages, Result};
+use crate::{BlobClient, ListBlobs, ListMode, ListPage, ListPages, Result};
 
 /// Lists blobs. Created by [`BlobClient::list`].
 ///
@@ -98,5 +98,23 @@ impl ListRequest {
     /// ```
     pub fn pages(self) -> ListPages {
         ListPages::new(self)
+    }
+
+    /// Every blob across pages, starting at [`cursor`](Self::cursor) (or the
+    /// beginning), fetched lazily one page at a time. A failed page is an
+    /// `Err` item and ends the stream. In [`ListMode::Folded`] only blobs
+    /// are returned; [`pages`](Self::pages) also has the folders.
+    ///
+    /// ```no_run
+    /// # async fn run(client: vercel_blob::BlobClient) -> vercel_blob::Result<()> {
+    /// let mut blobs = client.list().prefix("reports/").blobs();
+    /// while let Some(item) = blobs.next_blob().await {
+    ///     let item = item?;
+    ///     println!("{} ({} bytes)", item.pathname, item.size);
+    /// }
+    /// # Ok(()) }
+    /// ```
+    pub fn blobs(self) -> ListBlobs {
+        ListBlobs::new(self.pages())
     }
 }

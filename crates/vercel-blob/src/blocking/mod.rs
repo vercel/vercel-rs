@@ -55,7 +55,7 @@ use bytes::Bytes;
 use http::{HeaderMap, StatusCode};
 use vercel_core::{RetryPolicy, Token, TokenProvider};
 
-use crate::{BlobRef, Body, BodyStream, Error, ListPage, Part, Result};
+use crate::{BlobRef, Body, BodyStream, Error, ListBlob, ListPage, Part, Result};
 
 /// A synchronous Vercel Blob client; see the [module docs](self).
 ///
@@ -503,6 +503,42 @@ impl fmt::Debug for ListPages {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_tuple("blocking::ListPages")
             .field(&self.inner)
+            .finish()
+    }
+}
+
+/// An [`Iterator`] of every blob across pages. Created by
+/// [`ops::ListRequest::blobs`]; see [`crate::ops::ListRequest::blobs`].
+///
+/// Each page is fetched with one blocking call; a failed page is an `Err`
+/// item and ends the iterator.
+#[must_use = "iterators do nothing unless consumed"]
+pub struct ListBlobs {
+    pub(crate) pages: ListPages,
+    pub(crate) page: std::vec::IntoIter<ListBlob>,
+}
+
+impl Iterator for ListBlobs {
+    type Item = Result<ListBlob>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        loop {
+            if let Some(blob) = self.page.next() {
+                return Some(Ok(blob));
+            }
+            match self.pages.next()? {
+                Ok(page) => self.page = page.blobs.into_iter(),
+                Err(err) => return Some(Err(err)),
+            }
+        }
+    }
+}
+
+impl fmt::Debug for ListBlobs {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("blocking::ListBlobs")
+            .field("pages", &self.pages)
+            .field("buffered", &self.page.len())
             .finish()
     }
 }

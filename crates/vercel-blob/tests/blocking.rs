@@ -38,6 +38,11 @@ fn blocking_client_mirrors_the_async_api() {
             json!({ "blobs": [item("a")], "cursor": "c1", "hasMore": true }),
         ),
         Reply::json(200, json!({ "blobs": [item("b")], "hasMore": false })),
+        Reply::json(
+            200,
+            json!({ "blobs": [item("c")], "cursor": "c1", "hasMore": true }),
+        ),
+        Reply::json(200, json!({ "blobs": [item("d")], "hasMore": false })),
         Reply::json(200, json!({ "uploadId": "u", "key": "k" })),
         Reply::json(200, json!({ "etag": "e1" })),
         Reply::json(200, put_response("big.bin")),
@@ -72,13 +77,19 @@ fn blocking_client_mirrors_the_async_api() {
         .flat_map(|page| page.unwrap().blobs.into_iter().map(|b| b.pathname))
         .collect();
     assert_eq!(names, ["a", "b"]);
+    let names: Vec<String> = client
+        .list()
+        .blobs()
+        .map(|blob| blob.unwrap().pathname)
+        .collect();
+    assert_eq!(names, ["c", "d"]);
 
     let upload = client.create_multipart_upload("big.bin").send().unwrap();
     let part = upload.upload_part(1, vec![1u8; 10]).send().unwrap();
     assert_eq!(upload.complete([part]).send().unwrap().pathname, "big.bin");
 
     client.delete([&put]).send().unwrap();
-    assert_eq!(server.requests().len(), 9);
+    assert_eq!(server.requests().len(), 11);
 }
 
 // @lat: [[tests#vercel-blob#Blocking calls work from any thread without panicking]]

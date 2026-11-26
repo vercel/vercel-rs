@@ -234,6 +234,62 @@ async fn list_pages_follow_the_cursor() {
     assert_eq!(requests[1].param("cursor").as_deref(), Some("c1"));
 }
 
+// @lat: [[tests#vercel-blob#Blob streams flatten pages]]
+#[tokio::test]
+async fn blob_streams_flatten_pages() {
+    let item = |name: &str| {
+        json!({
+            "url": format!("https://store123.public.blob.vercel-storage.com/{name}"),
+            "downloadUrl": "d", "pathname": name, "size": 1,
+            "uploadedAt": "2024-01-15T10:30:00.000Z",
+        })
+    };
+    let server = MockServer::start([
+        Reply::json(
+            200,
+            json!({ "blobs": [item("a"), item("b")], "cursor": "c1", "hasMore": true }),
+        ),
+        // A folded page may hold only folders; the stream moves past it.
+        Reply::json(
+            200,
+            json!({ "blobs": [], "folders": ["x/"], "cursor": "c2", "hasMore": true }),
+        ),
+        Reply::json(
+            200,
+            json!({ "blobs": [item("c")], "cursor": "c3", "hasMore": true }),
+        ),
+        Reply::error(403, "forbidden", "no"),
+    ])
+    .await;
+    let mut blobs = server.client().list().mode(ListMode::Folded).blobs();
+    assert!(server.requests().is_empty(), "nothing is sent until polled");
+    let mut names = Vec::new();
+    let mut errors = 0;
+    while let Some(item) = blobs.next_blob().await {
+        match item {
+            Ok(item) => names.push(item.pathname),
+            Err(Error::Forbidden(_)) => errors += 1,
+            Err(err) => panic!("{err:?}"),
+        }
+    }
+    assert_eq!(names, ["a", "b", "c"]);
+    assert_eq!(errors, 1, "the failed page is the last item");
+    let cursors: Vec<_> = server
+        .requests()
+        .iter()
+        .map(|req| req.param("cursor"))
+        .collect();
+    assert_eq!(
+        cursors,
+        [
+            None,
+            Some("c1".into()),
+            Some("c2".into()),
+            Some("c3".into())
+        ]
+    );
+}
+
 #[tokio::test]
 async fn list_pages_end_after_an_error() {
     let server = MockServer::start([Reply::error(403, "forbidden", "no")]).await;

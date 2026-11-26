@@ -1,15 +1,15 @@
-//! [`ListPages`]: automatic pagination for `list`.
+//! [`ListPages`] and [`ListBlobs`]: automatic pagination for `list`.
 
 use std::fmt;
 use std::pin::Pin;
 use std::task::{Context, Poll};
 
 use futures_core::Stream;
-use futures_util::StreamExt;
 use futures_util::stream::{self, BoxStream};
+use futures_util::{StreamExt, TryStreamExt};
 
 use crate::ops::ListRequest;
-use crate::{ListPage, Result};
+use crate::{ListBlob, ListPage, Result};
 
 /// A [`Stream`] of [`ListPage`]s. Created by [`ListRequest::pages`].
 ///
@@ -55,5 +55,47 @@ impl Stream for ListPages {
 impl fmt::Debug for ListPages {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ListPages").finish_non_exhaustive()
+    }
+}
+
+/// A [`Stream`] of every [`ListBlob`] across pages. Created by
+/// [`ListRequest::blobs`].
+///
+/// Pages are fetched lazily, one request at a time; a failed page is
+/// returned as an `Err` item and ends the stream. Folders of a
+/// [folded](crate::ListMode::Folded) listing are not included: use
+/// [`ListRequest::pages`] for those.
+#[must_use = "streams do nothing unless polled"]
+pub struct ListBlobs {
+    inner: BoxStream<'static, Result<ListBlob>>,
+}
+
+impl ListBlobs {
+    pub(crate) fn new(pages: ListPages) -> Self {
+        let inner = pages
+            .map_ok(|page| stream::iter(page.blobs.into_iter().map(Ok)))
+            .try_flatten();
+        Self {
+            inner: inner.boxed(),
+        }
+    }
+
+    /// The next blob, or `None` once every blob has been returned.
+    pub async fn next_blob(&mut self) -> Option<Result<ListBlob>> {
+        self.next().await
+    }
+}
+
+impl Stream for ListBlobs {
+    type Item = Result<ListBlob>;
+
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        self.inner.poll_next_unpin(cx)
+    }
+}
+
+impl fmt::Debug for ListBlobs {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ListBlobs").finish_non_exhaustive()
     }
 }

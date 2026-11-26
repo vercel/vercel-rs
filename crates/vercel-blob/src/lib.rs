@@ -40,11 +40,11 @@
 //! let avatar = client.get(&put).await?;
 //! let bytes = avatar.bytes().await?;
 //!
-//! let mut pages = client.list().prefix("avatars/").pages();
-//! while let Some(page) = pages.next_page().await {
-//!     for item in page?.blobs {
-//!         println!("{} ({} bytes)", item.pathname, item.size);
-//!     }
+//! // Every blob under a prefix, fetching pages as needed (or `.pages()`).
+//! let mut blobs = client.list().prefix("avatars/").blobs();
+//! while let Some(item) = blobs.next_blob().await {
+//!     let item = item?;
+//!     println!("{} ({} bytes)", item.pathname, item.size);
 //! }
 //!
 //! client.delete([&put]).await?;
@@ -168,7 +168,7 @@ pub use client::{BlobClient, BlobClientBuilder};
 pub use download::{BodyStream, GetBlob};
 pub use error::{Error, Result};
 pub use multipart::MultipartUpload;
-pub use pages::ListPages;
+pub use pages::{ListBlobs, ListPages};
 pub use progress::UploadProgress;
 pub use types::{
     Access, Folder, HeadBlob, HeadBlobHeaders, ListBlob, ListMode, ListPage, Part, PutBlob,

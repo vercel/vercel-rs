@@ -189,7 +189,7 @@ Every example is also run against real stores before it changes; `sync` mirrors 
 
 vercel-blob covers the full API: single-request, file and stream uploads, multipart, downloads to disk, and the blocking facade.
 
-Done: client and builder, put (in-memory bodies, multipart), the manual multipart API, head, list (pages and a cursor-following stream), delete, copy, create_folder, streaming get, error mapping, retries, the [[runtime#Blocking API]], and one example per feature area ([[architecture#Crates#vercel-blob]]).
+Done: client and builder, put (in-memory bodies, multipart), the manual multipart API, head, list (pages, and streams of pages or blobs that follow the cursor), delete, copy, create_folder, streaming get, error mapping, retries, the [[runtime#Blocking API]], and one example per feature area ([[architecture#Crates#vercel-blob]]).
 
 Also done: upload progress and download URLs.
 

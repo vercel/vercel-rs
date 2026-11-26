@@ -140,6 +140,10 @@ A put is `PUT <api>?pathname=` with the body, bearer token, `x-api-version: 12`,
 
 `pages()` sends the prefix, limit and mode on every request, passes each page's cursor to the next, and ends after the page whose `hasMore` is false.
 
+### Blob streams flatten pages
+
+`list().blobs()` sends nothing until polled, yields every blob across pages in order (moving past folder-only pages of a folded listing), and ends with a failed page's error as its last item.
+
 ### Get streams private blobs with the token
 
 A get by private URL sends the bearer token (inferred from the host, no setter) and `cache=0`, exposes header metadata (content type, size, ETag, `Last-Modified`) and streams the full body.

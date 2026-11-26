@@ -108,7 +108,7 @@ Modules:
 - `client`: [[crates/vercel-blob/src/client.rs#BlobClient]] and [[crates/vercel-blob/src/client.rs#BlobClientBuilder]]; non-secret env settings are read once at build ([[blob#Client Configuration]]).
 - `request`: the one path every API call takes: headers, request id, retries through [[crates/vercel-core/src/retry.rs#RetryPolicy#run]], bounded body reads, JSON decoding.
 - `ops/`: only request builders, one per operation (put, head, list, delete, copy, create_folder, get, multipart create/upload/complete), each with `send()` and `IntoFuture`. One setter schema generates async upload setters and blocking forwards, including resumed uploads.
-- `blob_ref` ([[crates/vercel-blob/src/blob_ref.rs#BlobRef]]), `download` (`GetBlob`, `BodyStream`, `save_to`), `pages` (`ListPages`), `multipart` (`MultipartUpload`).
+- `blob_ref` ([[crates/vercel-blob/src/blob_ref.rs#BlobRef]]), `download` (`GetBlob`, `BodyStream`, `save_to`), `pages` (`ListPages`, `ListBlobs`), `multipart` (`MultipartUpload`).
 - `upload`: the shared multipart engine (source-driven bounded driver, part regrouping, file and stream sources) and `StreamBody`, the lock-free streaming request body.
 - `blocking/` (feature `blocking`): the synchronous mirror on a per-client runtime thread ([[runtime#Blocking API]]).
 - `error`: [[crates/vercel-blob/src/error.rs#Error]], one variant per Blob error code ([[blob#Errors]]).

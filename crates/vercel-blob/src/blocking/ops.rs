@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use super::{GetBlob, ListPages, MultipartUpload, Rt};
+use super::{GetBlob, ListBlobs, ListPages, MultipartUpload, Rt};
 use crate::{Access, Folder, HeadBlob, ListMode, ListPage, Part, PutBlob, Result, UploadProgress};
 
 /// Defines a blocking builder wrapping an async one: forwards the listed
@@ -90,6 +90,15 @@ impl ListRequest {
         ListPages {
             inner: Some(self.inner.pages()),
             rt: self.rt,
+        }
+    }
+
+    /// Every blob across pages, fetching each page on demand; see
+    /// [`crate::ops::ListRequest::blobs`].
+    pub fn blobs(self) -> ListBlobs {
+        ListBlobs {
+            pages: self.pages(),
+            page: Vec::new().into_iter(),
         }
     }
 }
