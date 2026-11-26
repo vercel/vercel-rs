@@ -98,7 +98,7 @@ Intentional interface differences from other-language Vercel SDKs, so future wor
 | Blob error classes per code, transport errors as "unknown" | One variant per code carrying `ApiError`; transport stays `Error::Http` | Exhaustive `match` with full context |
 | `datetime` fields | `std::time::SystemTime` | No pre-1.0 date crate in public signatures |
 | `get` buffers the body into the result | `GetBlob` streams: `bytes()`, `chunk()`, `into_stream()` | No hidden buffering; plugs into axum |
-| `iter_objects` generators | `ListRequest::pages()`: a `Stream` plus `next_page()` | Usable with or without stream combinators |
+| vercel-py `query_blobs` / `query_blob_entries`: async iterators of blobs, or of blobs and folders | `ListRequest::pages()`: a `Stream` of `ListPage`s, plus `next_page()` for use without stream combinators | A page is what the API returns: it carries the cursor a caller needs to stop and resume later (e.g. paging a UI), and in folded mode its blobs and folders side by side without a blob-or-folder enum. A per-blob stream is not offered yet; it can be layered on `pages()` as Drives' `list().drives()` is |
 | `delete` returns a count | `delete(..).send()` returns `()` | The count was just the input length |
 | API URL + `/delete` by string concatenation | suffix appended to the URL's path; a configured query is kept | Concatenation put the suffix into the query of a query-bearing API URL |
 | `onUploadProgress` reports `total = loaded` for streams | `UploadProgress::total` is `Option<u64>`, `None` until a stream ends | The type says the size is unknown |
