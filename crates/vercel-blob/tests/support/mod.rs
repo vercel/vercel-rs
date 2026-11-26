@@ -72,10 +72,11 @@ pub enum Reply {
     Drop,
     /// Keep the connection open without answering, until the client leaves.
     Stall,
-    /// Send `first`, pause, then send `rest`: a download that is slow midway.
-    Delayed {
+    /// Send `first`, wait until `gate` is notified, then send `rest`: a
+    /// download held midway until the test lets it finish.
+    Gated {
         first: Vec<u8>,
-        pause: Duration,
+        gate: Arc<tokio::sync::Notify>,
         rest: Vec<u8>,
     },
     /// Send `chunks` one at a time with a pause before each: a download that
@@ -104,7 +105,7 @@ impl std::fmt::Debug for Reply {
             Self::Respond { status, .. } => write!(f, "Respond({status})"),
             Self::Drop => f.write_str("Drop"),
             Self::Stall => f.write_str("Stall"),
-            Self::Delayed { .. } => f.write_str("Delayed"),
+            Self::Gated { .. } => f.write_str("Gated"),
             Self::Trickle { .. } => f.write_str("Trickle"),
             Self::Partial { status, .. } => write!(f, "Partial({status})"),
             Self::With(_) => f.write_str("With(..)"),
@@ -456,7 +457,7 @@ async fn write_fault(socket: &mut (impl AsyncRead + AsyncWrite + Unpin), reply: 
             let mut sink = [0u8; 1024];
             while socket.read(&mut sink).await.is_ok_and(|n| n > 0) {}
         }
-        Reply::Delayed { first, pause, rest } => {
+        Reply::Gated { first, gate, rest } => {
             let head = format!(
                 "HTTP/1.1 200 X\r\ncontent-type: application/octet-stream\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
                 first.len() + rest.len()
@@ -464,7 +465,7 @@ async fn write_fault(socket: &mut (impl AsyncRead + AsyncWrite + Unpin), reply: 
             let _ = socket.write_all(head.as_bytes()).await;
             let _ = socket.write_all(&first).await;
             let _ = socket.flush().await;
-            tokio::time::sleep(pause).await;
+            gate.notified().await;
             let _ = socket.write_all(&rest).await;
             let _ = socket.shutdown().await;
         }
