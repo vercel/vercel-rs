@@ -83,11 +83,10 @@ vercel-blob's transfer plumbing (`idle` timeouts, `progress`, `StreamBody`, capp
 3. `VERCEL_OIDC_TOKEN`, set in builds and by `vercel env pull`.
 
 - The file comes before the environment variable because it is the source that rotates: the variable is fixed for the life of the process, so on a runtime that sets both, a fresher file token must not lose to a static one.
-- `expiration_buffer` (per lookup, default zero) is a hard requirement: tokens expiring sooner are skipped, so a caller can ask for one that outlives a long job.
 - A token that is not a JWT has no expiry to check and is passed on as is.
 - Nothing found is `MissingCredentials`, naming the fix.
 
-The token file is read through `tokio::fs`, its last token kept behind a `std::sync::Mutex` that is never held across the read; it is re-read 60 s before its token expires and at most every 30 s after a failed read or inside that final 60 s; a failed re-read keeps serving the last token while it is valid. The platform must rotate the file no later than 60 s before the current token's `exp`: until then the token already read is served without looking at the file again, unless it expires within the caller's `expiration_buffer`, in which case the file is read on every such lookup.
+The token file is read through `tokio::fs`, its last token kept behind a `std::sync::Mutex` that is never held across the read; it is re-read every 5 minutes, and 60 s before its token expires if that is sooner, and at most every 30 s after a failed read or inside that final 60 s; a failed re-read keeps serving the last token while it is valid. A rotation is picked up within 5 minutes, so the platform should rotate the file at least that long before the current token's `exp` (Vercel's tokens last about 2 hours and rotate about hourly).
 
 #### Blocking Context
 
