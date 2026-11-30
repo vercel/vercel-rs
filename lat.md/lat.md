@@ -11,6 +11,6 @@ This directory defines the high-level concepts, business logic, and architecture
 - [[blob]] — Vercel Blob behaviour: auth, endpoints, headers, retries, multipart, errors
 - [[drives]] — Vercel Drives behaviour: endpoints, credentials, regions, retries, mounts
 - [[oidc]] — Vercel OIDC for applications: token exchange
-- [[sandbox]] — planning notes for a future Sandbox crate: wire protocol, SDK divergences, proposed shape
+- [[sandbox]] — Vercel Sandbox: vercel-py's design, wire protocol, the Rust design and the PR plan
 - [[standards]] — lints, secrets handling, input validation, docs, commit conventions
 - [[tests]] — test specifications enforced via `@lat:` comments in test code
