@@ -66,7 +66,7 @@ vercel-blob's transfer plumbing (`idle` timeouts, `progress`, `StreamBody`, capp
 [[crates/vercel-core/src/context/mod.rs#Context]] is what every SDK client is configured from: the environment snapshot, the connection pool, the request being handled (if any) and the OIDC token they lead to.
 
 - `Context::from_env()` reads the process once; `Context::builder()` takes an `Env`, a pool (`http_client`) or its `tls`, an OIDC token file and local refresh settings instead.
-- `ctx.http_client()` is the pool every client built from the context shares, built when first needed unless one was given ([[api-design#Connection Pools And Timeouts]]). Local refresh mints over it too.
+- `ctx.http_client()` is the pool every client built from the context shares, built when first needed unless one was given ([[api-design#Connection Pools And Timeouts]]).
 - `ctx.with_headers(&headers)` is the context of one request: a cheap copy sharing everything else, such as the pool, the token file already read and local refresh's caches.
 - Every client requires one (`BlobClient::new(&ctx)`, `BlobClient::builder(&ctx)`): there is no client constructor that reads the process environment itself, so clients share the context's environment snapshot and pool unless the app deliberately builds several contexts. `Context::from_env()` is the one place the process is read.
 - A client that uses request data is shared app-wide and gives a per-request copy with `with_context(&request_ctx)`, keeping its own caches.
@@ -85,10 +85,9 @@ vercel-blob's transfer plumbing (`idle` timeouts, `progress`, `StreamBody`, capp
 
 - The file comes before the environment variable because it is the source that rotates: the variable is fixed for the life of the process, so on a runtime that sets both, a fresher file token must not lose to a static one.
 - An environment token with less than 15 minutes left yields to step 4 when it has one, so a long-running process picks up a fresh one in time; with nothing fresher it is still used while valid.
-- `project` and `team` (feature `local-refresh`) choose what local refresh mints for; `without_local_refresh()` stops before it.
+- The lookup's `project` and `team` (`ctx.oidc_token().project(…)`, feature `local-refresh`) choose what local refresh mints for; `without_local_refresh()` stops before it.
 - A token that is not a JWT has no expiry to check and is passed on as is.
 - Nothing found is `MissingCredentials`, naming the fix; a failed mint is `CredentialsUnavailable` (retrying may help) or `MissingCredentials` (no CLI, no login, or a failure the CLI reports as not retryable).
-
 
 The token file is read through `tokio::fs`, its last token kept behind a `std::sync::Mutex` that is never held across the read; it is re-read every 5 minutes, and 60 s before its token expires if that is sooner, and at most every 30 s after a failed read or inside that final 60 s; a failed re-read keeps serving the last token while it is valid. A rotation is picked up within 5 minutes, so the platform should rotate the file at least that long before the current token's `exp` (Vercel's tokens last about 2 hours and rotate about hourly).
 
@@ -101,8 +100,8 @@ Feature `local-refresh` (off by default) adds [[crates/vercel-core/src/context/r
 1. The project and team are the lookup's or `LocalRefresh`'s `project`/`team` (ids or slugs), which win over `.vercel/project.json` found by walking up from `project_dir` (default: the working directory); the file fills in whichever is missing, and a project alone is enough when nothing is linked. Ids that do not start with a letter or digit, or contain anything but letters, digits, `_`, `-` and `.`, are ignored: they name the cache file and are passed to the CLI, so they must not leave the cache directory or be read as options.
 2. A token minted earlier by this `LocalRefresh` for the same project and team, or cached in `<data dir>/com.vercel.token/<project>.json`, is used until 15 minutes before it expires, and after that only if minting fails or is paused (the copy in memory first, which is all an explicit target has).
 3. Otherwise it runs `vercel project token <project> --format=json [--scope <team>]` and reads `{"token": …}` from stdout. Concurrent lookups share one run: mints are serialized by a `tokio::sync::Mutex`, and each caller that gets it first checks for a token minted or a failure recorded meanwhile.
-4. A failed mint pauses minting for 30 s, whether or not a cached token exists: lookups in that window get the same failure or the still-valid cached token, without running the CLI again. A failure about the CLI or its login (not found, timed out, `login_required`) pauses every target; any other pauses only that project and team.
-5. The token is written to a new `0600` file in a `0700` directory and renamed into place, on the blocking pool, so another local user never gets a window to open it and readers never see a partial file.
+4. A failed mint pauses minting for 30 s, whether or not a cached token exists: lookups in that window get the same failure or the still-valid cached token, without running the CLI again. A failure about the CLI or its login (not found, failing to start, timed out, `login_required`) pauses every target; any other pauses only that project and team.
+5. The token is written to a new `0600` file (in a `0700` directory if one is created) and renamed into place, on the blocking pool, so another local user never gets a window to open it and readers never see a partial file.
 
 The disk cache holds only the linked project's tokens, named by its id, which is globally unique and the name other Vercel tools share. Tokens for an explicit `project` or `team` are kept in memory, keyed by both (at most 16 targets): a slug names a project only within its team, so one file per slug could hand one team's token to another.
 
@@ -114,11 +113,11 @@ The CLI is run like any subprocess from library code that the developer did not 
 
 - It is the first `vercel` (`vercel.exe`, `vercel.cmd` on Windows) in an absolute entry of the context's `PATH`, or `LocalRefreshBuilder::cli`'s path. Relative entries (including empty ones, which mean the working directory) are skipped, so a cloned repository cannot plant one. `node_modules/.bin` is not searched.
 - Its environment is the context's snapshot, so a context built from an explicit `Env` controls what the CLI sees, except that `PATH` keeps only its absolute entries (if none remain, minting fails rather than run the CLI: an empty `PATH` also means the working directory, and with none, bash, macOS's `/bin/sh`, searches a default ending in `.`): the npm-installed CLI is a script that finds `node` through `PATH`. On Windows `NoDefaultCurrentDirectoryInExePath=1` stops cmd.exe (which runs `vercel.cmd`) looking in the working directory first.
-- It runs in the home directory (else the token cache's directory), never the process's working directory, which may be a cloned repository; the project is always passed explicitly, so the CLI needs no working directory.
+- It runs in the home directory, else the default token cache root (`XDG_DATA_HOME` or the platform data directory), rather than the process's working directory, which may be a cloned repository; if neither exists it inherits the working directory; the project is always passed explicitly, so the CLI needs no working directory.
 - stdin is closed, so it never waits on a prompt.
 - It is killed after the timeout (default 30 s; the CLI retries failed API calls itself for about 15 s). Only the direct child is killed: on Windows, when the CLI is `vercel.cmd`, that is cmd.exe, and its `node` keeps running until it finishes on its own. Killing the whole tree would need a job object, which is not worth a `windows` dependency for a backstop that fires only well after the CLI's own retries.
 - A failure the CLI reports as JSON (on stderr or stdout) is classified by its `reason` and `retryable` fields: `login_required` and other non-retryable reports are `MissingCredentials` with the CLI's message, `retryable` ones are `CredentialsUnavailable`. A plain-text error (a missing project, a network failure) is `CredentialsUnavailable`, with the CLI's message truncated to 500 characters; stdout is never quoted on success, as it holds the token.
-- No `vercel` on `PATH` is `MissingCredentials` saying to install the CLI or run `vercel env pull`.
+- No `vercel` on `PATH`, or no absolute entry on it, is `MissingCredentials` saying to install the CLI or run `vercel env pull`.
 
 ###### Directories
 
@@ -132,7 +131,6 @@ Each is left out on purpose, until a consumer needs it.
 
 - Minting without the CLI (from its `auth.json` over HTTP): faster by a process start, but it means tracking how the CLI stores and refreshes its login.
 - A blocking API: every consumer resolves tokens on its own runtime.
-- A blocking or synchronous exchange, and persisting exchanged tokens across processes.
 
 #### Blocking Context
 
