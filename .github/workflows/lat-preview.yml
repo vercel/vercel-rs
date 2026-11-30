@@ -1,6 +1,5 @@
 # Renders each PR's lat.md changes (against its merge-base) as a static Lat UI
-# with `lat ui build static --git-diff`, using lat built from the unreleased
-# $LAT_REF branch (cached per commit), force-updates a one-commit orphan
+# with `lat ui build static --git-diff`, force-updates a one-commit orphan
 # branch `lat-preview-pr/<PR#>` with it (through the Git API, so GitHub signs the
 # commit), waits for Vercel to deploy that branch, and posts/updates a PR
 # comment linking the deployment. Needs no tokens beyond the built-in
@@ -51,8 +50,6 @@ env:
   # Not lat-preview/<PR#>: that would collide with a branch named lat-preview.
   BRANCH: lat-preview-pr/${{ github.event.number }}
   GH_TOKEN: ${{ github.token }}
-  LAT_REPO: vercel-labs/lat.md
-  LAT_REF: git-diff-base
   PR_NUMBER: ${{ github.event.number }}
 
 jobs:
@@ -76,54 +73,12 @@ jobs:
         with:
           node-version: '24'
 
-      - name: Resolve lat revision
-        id: lat
-        run: |
-          sha=$(git ls-remote "https://github.com/$LAT_REPO" "refs/heads/$LAT_REF" | cut -f1)
-          test -n "$sha"
-          echo "sha=$sha" >> "$GITHUB_OUTPUT"
-          echo "dir=$RUNNER_TEMP/lat" >> "$GITHUB_OUTPUT"
-
-      - name: Restore lat build
-        id: lat-cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ steps.lat.outputs.dir }}
-          key: lat-${{ steps.lat.outputs.sha }}
-
-      # Only the parts `lat ui build static` needs: the embed (Rust/WASM + model
-      # weights) packages are skipped, so the top-level tsc reports missing-module
-      # type errors but still emits JS. The stemmer build needs rustup, which the
-      # runner has; it installs the WASM target and wasm-bindgen itself.
-      - name: Build lat
-        if: steps.lat-cache.outputs.cache-hit != 'true'
-        env:
-          LAT_SHA: ${{ steps.lat.outputs.sha }}
-          LAT_DIR: ${{ steps.lat.outputs.dir }}
-          COREPACK_ENABLE_DOWNLOAD_PROMPT: '0'
-        run: |
-          src="$RUNNER_TEMP/lat-src"
-          git init -q "$src" && cd "$src"
-          git fetch -q --depth 1 "https://github.com/$LAT_REPO" "$LAT_SHA"
-          git checkout -q FETCH_HEAD
-          corepack enable
-          pnpm install --frozen-lockfile
-          pnpm build:core
-          pnpm --filter @lat.md/server build
-          pnpm --filter @lat.md/stemmer build
-          node scripts/clean-build.mjs
-          pnpm exec tsc || true
-          pnpm build:view
-          test -f dist/src/cli/index.js
-          pnpm --filter lat.md deploy --prod --legacy "$LAT_DIR"
-
       - name: Render Lat preview
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          LAT_DIR: ${{ steps.lat.outputs.dir }}
         run: |
           mkdir -p "$RUNNER_TEMP/site/lat-preview"
-          node "$LAT_DIR/dist/src/cli/index.js" ui build static \
+          npx --yes lat.md@0.13.12 ui build static \
             "$RUNNER_TEMP/public" --git-diff "$BASE_SHA"
           tar -czf "$RUNNER_TEMP/site/lat-preview/site.tar.gz" -C "$RUNNER_TEMP/public" .
           echo '{"git":{"deploymentEnabled":{"lat-preview-pr/**":false}}}' > "$RUNNER_TEMP/site/vercel.json"
