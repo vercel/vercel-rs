@@ -93,6 +93,14 @@ Tests prove behaviour on every supported platform and feature combination; key b
 - Never mutate the process environment (`set_var` is `unsafe`, which is forbidden): spawn the test binary as a child with the variables set, as `honours_ssl_cert_file` does.
 - Prefer socket-free tests where possible (e.g. `reqwest::Body::wrap`), so they also run in sandboxes that forbid listening sockets.
 
+## Lat Preview
+
+Every PR gets a rendered Lat UI of its `lat.md/` changes against the merge-base, linked from a PR comment, so reviewers can read the knowledge-graph diff.
+
+`.github/workflows/lat-preview.yml` builds the site with `lat ui build static --git-diff`, using lat built from an unreleased branch and cached per commit. It force-updates a one-commit orphan branch `lat-preview-pr/<PR#>` holding the site as a tarball that the preview project's build unpacks, creating the commit through the REST Git API so GitHub signs it (the enterprise ruleset requires signed commits), waits for Vercel's GitHub Deployment of that commit, and upserts the comment. The branch is deleted when the PR closes. It needs only `GITHUB_TOKEN`; Vercel deployment protection gates access.
+
+The Vercel project is `vercel-rs-lat-preview` in `vercel-internal-playground`, with Root Directory `lat-preview` and GitHub Deployments (`gitProviderOptions.createDeployments`) enabled. That setting is how the workflow learns the URL. Pull Request Comments (`gitComments.onPullRequest`) are off, so the Vercel bot doesn't report the skipped build on every PR. The committed `lat-preview/vercel.json` (`ignoreCommand: exit 0`) makes the project skip normal branches; the artifact branch carries the real build config. Fork PRs get a read-only token and are not supported.
+
 ## License
 
 Apache-2.0: `license = "Apache-2.0"` in `[workspace.package]`, for its explicit patent grant and Vercel's precedent in the AI SDK.
