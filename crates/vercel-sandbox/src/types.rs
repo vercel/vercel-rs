@@ -5,6 +5,7 @@ use std::fmt;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::Deserialize;
+use serde_json::{Map, Value};
 use vercel_drives::MountMode;
 
 use crate::{Error, Result};
@@ -193,8 +194,9 @@ impl SessionInfo {
 /// A sandbox's configuration and state, as of when it was fetched.
 ///
 /// Fields the API did not report are `None` or empty. While a session is
-/// attached, `status`, `cwd`, `region`, `memory`, `vcpus`,
-/// `execution_time_limit` and `network_id` fall back to the session's.
+/// attached, `status` is the session's, and `cwd`, `region`, `memory`,
+/// `vcpus`, `execution_time_limit` and `network_id` fall back to the
+/// session's.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct SandboxInfo {
@@ -286,6 +288,147 @@ impl SandboxInfo {
             .iter()
             .find(|route| route.port == port)
             .map(|route| route.url.as_str())
+    }
+
+    /// Records `session` as the current session. The sandbox's status is
+    /// then the session's, and what the sandbox does not say for itself
+    /// (cwd, region, resources, time limit, network) is taken from it.
+    pub(crate) fn attach(&mut self, session: SessionInfo) {
+        self.status = session.status.or(self.status);
+        self.execution_time_limit = self.execution_time_limit.or(session.execution_time_limit);
+        self.memory = self.memory.or(session.memory);
+        self.vcpus = self.vcpus.or(session.vcpus);
+        if self.cwd.is_none() {
+            self.cwd.clone_from(&session.cwd);
+        }
+        if self.region.is_none() {
+            self.region.clone_from(&session.region);
+        }
+        if self.network_id.is_none() {
+            self.network_id.clone_from(&session.network_id);
+        }
+        self.session = Some(session);
+    }
+
+    /// The session's status when one is attached, else the sandbox's.
+    pub(crate) fn effective_status(&self) -> Option<Status> {
+        self.session
+            .as_ref()
+            .and_then(|session| session.status)
+            .or(self.status)
+    }
+}
+
+/// What a new sandbox's filesystem is initialized from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Source {
+    /// A Git repository.
+    Git(GitSource),
+    /// A tarball at a URL.
+    Tarball {
+        /// The tarball's URL.
+        url: String,
+    },
+}
+
+impl Source {
+    /// A tarball at `url`.
+    pub fn tarball(url: impl Into<String>) -> Self {
+        Self::Tarball { url: url.into() }
+    }
+
+    pub(crate) fn to_json(&self) -> Value {
+        let mut source = Map::new();
+        match self {
+            Self::Git(git) => {
+                source.insert("type".into(), "git".into());
+                source.insert("url".into(), git.url.as_str().into());
+                if let Some(depth) = git.depth {
+                    source.insert("depth".into(), depth.into());
+                }
+                if let Some(revision) = &git.revision {
+                    source.insert("revision".into(), revision.as_str().into());
+                }
+                if let Some((username, password)) = &git.credentials {
+                    source.insert("username".into(), username.as_str().into());
+                    source.insert("password".into(), password.as_str().into());
+                }
+            }
+            Self::Tarball { url } => {
+                source.insert("type".into(), "tarball".into());
+                source.insert("url".into(), url.as_str().into());
+            }
+        }
+        Value::Object(source)
+    }
+}
+
+impl From<GitSource> for Source {
+    fn from(git: GitSource) -> Self {
+        Self::Git(git)
+    }
+}
+
+/// A Git repository to clone into a new sandbox.
+///
+/// `Debug` never prints the password.
+///
+/// ```
+/// use vercel_sandbox::GitSource;
+///
+/// let source = GitSource::new("https://github.com/vercel/next.js")
+///     .revision("canary")
+///     .depth(1);
+/// # drop(source);
+/// ```
+#[derive(Clone, PartialEq, Eq)]
+#[must_use]
+pub struct GitSource {
+    url: String,
+    depth: Option<u32>,
+    revision: Option<String>,
+    credentials: Option<(String, String)>,
+}
+
+impl GitSource {
+    /// The repository at `url`.
+    pub fn new(url: impl Into<String>) -> Self {
+        Self {
+            url: url.into(),
+            depth: None,
+            revision: None,
+            credentials: None,
+        }
+    }
+
+    /// Clones only the last `depth` commits.
+    pub fn depth(mut self, depth: u32) -> Self {
+        self.depth = Some(depth);
+        self
+    }
+
+    /// Checks out this branch, tag or commit.
+    pub fn revision(mut self, revision: impl Into<String>) -> Self {
+        self.revision = Some(revision.into());
+        self
+    }
+
+    /// Authenticates the clone, for a private repository.
+    pub fn credentials(mut self, username: impl Into<String>, password: impl Into<String>) -> Self {
+        self.credentials = Some((username.into(), password.into()));
+        self
+    }
+}
+
+impl fmt::Debug for GitSource {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("GitSource")
+            .field("url", &self.url)
+            .field("depth", &self.depth)
+            .field("revision", &self.revision)
+            .field("credentials", &self.credentials.as_ref().map(|_| "***"))
+            .finish()
     }
 }
 
@@ -471,39 +614,59 @@ pub(crate) struct SandboxResponse {
 }
 
 impl SandboxResponse {
-    /// The sandbox in the response. `project_id` is the project the request
-    /// was scoped to.
+    /// The sandbox in a full response: what it leaves out is unknown.
+    /// `project_id` is the project the request was scoped to.
     pub(crate) fn into_info(self, project_id: &str) -> Result<SandboxInfo> {
+        self.into_info_over(project_id, None)
+    }
+
+    /// The sandbox in a response that may leave out its session, routes and
+    /// mounts, which then stay as they are in `previous`.
+    pub(crate) fn into_update_of(self, previous: &SandboxInfo) -> Result<SandboxInfo> {
+        self.into_info_over(&previous.project_id, Some(previous))
+    }
+
+    fn into_info_over(
+        self,
+        project_id: &str,
+        previous: Option<&SandboxInfo>,
+    ) -> Result<SandboxInfo> {
         let wire = self
             .sandbox
             .ok_or_else(|| Error::unexpected("the response has no `sandbox`"))?;
-        let mut info = sandbox_info(wire, project_id)?;
+        let mut info = match previous {
+            Some(previous) => wire.into_update_of(previous)?,
+            None => sandbox_info(wire, project_id)?,
+        };
         if let Some(routes) = self.routes {
             info.routes = routes.into_iter().map(Route::from).collect();
         }
         if let Some(session) = self.session {
-            let session = SessionInfo::from(session);
-            inherit_from_session(&mut info, &session);
-            info.session = Some(session);
+            info.attach(session.into());
         }
         Ok(info)
     }
 }
 
-/// A sandbox takes what it does not say from its session.
-fn inherit_from_session(info: &mut SandboxInfo, session: &SessionInfo) {
-    info.status = info.status.or(session.status);
-    info.execution_time_limit = info.execution_time_limit.or(session.execution_time_limit);
-    info.memory = info.memory.or(session.memory);
-    info.vcpus = info.vcpus.or(session.vcpus);
-    if info.cwd.is_none() {
-        info.cwd.clone_from(&session.cwd);
-    }
-    if info.region.is_none() {
-        info.region.clone_from(&session.region);
-    }
-    if info.network_id.is_none() {
-        info.network_id.clone_from(&session.network_id);
+impl WireSandbox {
+    /// This sandbox over `previous`: a response with only the sandbox keeps
+    /// the routes, the session (while it is still the current one) and, when
+    /// it lists none, the mounts already known.
+    pub(crate) fn into_update_of(self, previous: &SandboxInfo) -> Result<SandboxInfo> {
+        let has_mounts = self.mounts.is_some();
+        let mut info = sandbox_info(self, &previous.project_id)?;
+        info.routes.clone_from(&previous.routes);
+        let current = previous
+            .session
+            .clone()
+            .filter(|session| session.id == info.current_session_id);
+        if let Some(session) = current {
+            info.attach(session);
+        }
+        if !has_mounts {
+            info.mounts.clone_from(&previous.mounts);
+        }
+        Ok(info)
     }
 }
 
@@ -553,27 +716,30 @@ pub(crate) fn sandbox_info(wire: WireSandbox, project_id: &str) -> Result<Sandbo
     })
 }
 
-/// `{"session": {...}}`.
+/// `{"session": {...}, "sandbox"?: {...}}`.
 #[derive(Deserialize)]
 pub(crate) struct SessionResponse {
     #[serde(default)]
     session: Option<WireSession>,
+    #[serde(default)]
+    pub(crate) sandbox: Option<WireSandbox>,
 }
 
 impl SessionResponse {
     /// The session, which must be the one the request was for.
-    pub(crate) fn into_session(self, id: &str) -> Result<SessionInfo> {
+    pub(crate) fn into_session(self, id: &str) -> Result<(SessionInfo, Option<WireSandbox>)> {
         let session = SessionInfo::from(
             self.session
                 .ok_or_else(|| Error::unexpected("the response has no `session`"))?,
         );
+        let sandbox = self.sandbox;
         if session.id != id {
             return Err(Error::unexpected(format!(
                 "asked for session {id:?}, got {:?}",
                 session.id
             )));
         }
-        Ok(session)
+        Ok((session, sandbox))
     }
 }
 
@@ -615,4 +781,8 @@ fn from_millis(ms: u64) -> SystemTime {
     UNIX_EPOCH
         .checked_add(Duration::from_millis(ms))
         .unwrap_or(UNIX_EPOCH)
+}
+
+pub(crate) fn to_millis(duration: Duration) -> u64 {
+    u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
 }

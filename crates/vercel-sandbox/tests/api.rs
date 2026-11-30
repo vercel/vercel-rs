@@ -15,8 +15,8 @@ use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use vercel_core::credentials::ProjectCredentials;
 use vercel_core::{Context, RetryPolicy};
-use vercel_drives::MountMode;
-use vercel_sandbox::{Error, SandboxClient, SortBy, SortOrder, Status, StopReason};
+use vercel_drives::{Drive, DriveMount, MountMode, Region};
+use vercel_sandbox::{Error, GitSource, SandboxClient, SortBy, SortOrder, Status, StopReason};
 
 #[derive(Clone, Debug)]
 struct Recorded {
@@ -116,6 +116,7 @@ impl Api {
 }
 
 const TEAM: [(&str, &str); 1] = [("teamId", "team_123")];
+const SCOPE: [(&str, &str); 2] = [("teamId", "team_123"), ("projectId", "prj_123")];
 
 fn query(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
     pairs
@@ -259,6 +260,363 @@ async fn get_decodes_the_sandbox_its_session_and_routes() {
     assert!(err.is_not_found());
     assert_eq!(err.code(), Some("not_found"));
     assert_eq!(err.api_error().unwrap().message, "nope");
+}
+
+// @lat: [[tests#vercel-sandbox#Create sends the sandbox wire format]]
+#[tokio::test]
+async fn create_sends_the_sandbox_wire_format() {
+    let api = Api::start(|_, n| match n {
+        0 => reply(200, sandbox_json("sbx_1", "pending")),
+        _ => reply(200, sandbox_json("sbx_1", "running")),
+    })
+    .await;
+    let sandboxes = client(&api);
+
+    let sandbox = sandboxes
+        .create()
+        .name("preview")
+        .image("node:24")
+        .source(
+            GitSource::new("https://github.com/vercel/next.js")
+                .revision("canary")
+                .depth(1)
+                .credentials("user", "secret"),
+        )
+        .port(3000)
+        .port(8080)
+        .execution_time_limit(Duration::from_secs(600))
+        .vcpus(4)
+        .memory(8192)
+        .persistent(true)
+        .npm_credentials(true)
+        .network_id("net_1")
+        .env("NODE_ENV", "production")
+        .tag("env", "preview")
+        .mount("/data", "cache")
+        .mount(
+            "/src/",
+            DriveMount::new("source").with_mode(MountMode::Snapshot),
+        )
+        .region("iad1")
+        .failover_regions(["sfo1"])
+        .expiry_notification_lead_time(Duration::from_secs(60))
+        .await
+        .unwrap();
+
+    let requests = api.requests();
+    let create = &requests[0];
+    assert_eq!(
+        (create.method.as_str(), create.path.as_str()),
+        ("POST", "/v3/sandboxes")
+    );
+    assert_eq!(create.query, query(&TEAM));
+    assert_eq!(create.headers["authorization"], "Bearer token");
+    assert_eq!(create.headers["content-type"], "application/json");
+    let agent = create.headers["user-agent"].to_str().unwrap();
+    assert!(agent.starts_with("vercel-rs-sandbox/"), "{agent}");
+    assert_eq!(
+        create.body,
+        json!({
+            "projectId": "prj_123",
+            "name": "preview",
+            "image": "node:24",
+            "source": {
+                "type": "git",
+                "url": "https://github.com/vercel/next.js",
+                "revision": "canary",
+                "depth": 1,
+                "username": "user",
+                "password": "secret",
+            },
+            "ports": [3000, 8080],
+            "timeout": 600_000,
+            "resources": { "vcpus": 4, "memory": 8192 },
+            "persistent": true,
+            "credentials": { "npm": true },
+            "networkId": "net_1",
+            "env": { "NODE_ENV": "production" },
+            "tags": { "env": "preview" },
+            "mounts": {
+                "/data": { "drive": "cache", "mode": "read-write" },
+                "/src": { "drive": "source", "mode": "snapshot" },
+            },
+            "region": "iad1",
+            "failoverRegions": ["sfo1"],
+            "expiryNotificationLeadTime": 60_000,
+        })
+    );
+
+    // The sandbox was pending, so it was fetched again until running.
+    let poll = &requests[1];
+    assert_eq!(
+        (poll.method.as_str(), poll.path.as_str()),
+        ("GET", "/v2/sandboxes/preview")
+    );
+    assert_eq!(
+        poll.query,
+        query(&[
+            ("teamId", "team_123"),
+            ("projectId", "prj_123"),
+            ("resume", "false")
+        ])
+    );
+    assert_eq!(requests.len(), 2);
+
+    // The sandbox that came back running is the one returned.
+    assert_eq!(sandbox.name(), "preview");
+    assert_eq!(sandbox.info().status, Some(Status::Running));
+    assert_eq!(sandbox.current_session().unwrap().id(), "sbx_1");
+
+    // Secrets stay out of `Debug`.
+    let request = sandboxes
+        .create()
+        .env("TOKEN", "hunter2")
+        .source(GitSource::new("https://x").credentials("user", "secret"));
+    let debug = format!("{request:?}");
+    assert!(debug.contains("TOKEN") && !debug.contains("hunter2") && !debug.contains("secret"));
+}
+
+// @lat: [[tests#vercel-sandbox#Creation fails unless the sandbox runs]]
+#[tokio::test]
+async fn creation_fails_unless_the_sandbox_runs() {
+    let api = Api::start(|_, n| match n {
+        0 => reply(200, sandbox_json("sbx_1", "pending")),
+        1 => reply(200, sandbox_json("sbx_1", "failed")),
+        2 => reply(200, sandbox_json("sbx_1", "booting")),
+        _ => reply(200, json!({ "session": session_json("sbx_1", "running") })),
+    })
+    .await;
+    let sandboxes = client(&api);
+
+    let err = sandboxes.create().await.unwrap_err();
+    assert!(
+        matches!(&err, Error::NotRunning { name, status: Status::Failed } if name == "preview"),
+        "{err}"
+    );
+    // A status the SDK does not know, and a response without a sandbox.
+    let err = sandboxes.fork("base").await.unwrap_err();
+    assert!(matches!(err, Error::UnexpectedResponse(_)), "{err}");
+    let err = sandboxes.create().await.unwrap_err();
+    assert!(matches!(err, Error::UnexpectedResponse(_)), "{err}");
+    assert_eq!(api.requests().len(), 4);
+}
+
+// @lat: [[tests#vercel-sandbox#Get or create recreates a sandbox with a lost snapshot]]
+#[tokio::test]
+async fn get_or_create_recreates_a_sandbox_with_a_lost_snapshot() {
+    // Found: returned as is, resumed by default.
+    let api = Api::start(|_, _| reply(200, sandbox_json("sbx_1", "running"))).await;
+    let found = client(&api)
+        .get_or_create("preview")
+        .image("node:24")
+        .await
+        .unwrap();
+    assert!(!found.created);
+    assert_eq!(
+        api.last().query,
+        query(&[
+            ("teamId", "team_123"),
+            ("projectId", "prj_123"),
+            ("resume", "true")
+        ])
+    );
+    client(&api)
+        .get_or_create("preview")
+        .resume(false)
+        .await
+        .unwrap();
+    assert_eq!(
+        api.last().query[2],
+        ("resume".to_owned(), "false".to_owned())
+    );
+
+    // Missing: created with the options.
+    let api = Api::start(|request, _| match request.method.as_str() {
+        "GET" => reply(404, error_json("not_found")),
+        _ => reply(200, sandbox_json("sbx_1", "running")),
+    })
+    .await;
+    let made = client(&api)
+        .get_or_create("preview")
+        .image("node:24")
+        .await
+        .unwrap();
+    assert!(made.created);
+    let create = api.last();
+    assert_eq!(
+        (create.method.as_str(), create.path.as_str()),
+        ("POST", "/v3/sandboxes")
+    );
+    assert_eq!(
+        create.body,
+        json!({ "projectId": "prj_123", "name": "preview", "image": "node:24" })
+    );
+
+    // Its snapshot is gone: deleted (a 404 there is fine), then created.
+    for delete_status in [200, 404] {
+        let api = Api::start(move |request, _| match request.method.as_str() {
+            "GET" => reply(410, error_json("snapshot_not_found")),
+            "DELETE" => reply(delete_status, sandbox_json("sbx_0", "stopped")),
+            _ => reply(200, sandbox_json("sbx_1", "running")),
+        })
+        .await;
+        let made = client(&api).get_or_create("preview").await.unwrap();
+        assert!(made.created);
+        let requests = api.requests();
+        let methods: Vec<_> = requests.iter().map(|r| r.method.as_str()).collect();
+        assert_eq!(methods, ["GET", "DELETE", "POST"]);
+        assert_eq!(requests[1].path, "/v2/sandboxes/preview");
+        assert_eq!(requests[1].query, query(&SCOPE));
+    }
+
+    // Invalid options fail before the stale sandbox is deleted; any other
+    // error is returned as is.
+    let api = Api::start(|_, _| reply(410, error_json("snapshot_not_found"))).await;
+    let err = client(&api)
+        .get_or_create("preview")
+        .mount("data", "cache")
+        .await
+        .unwrap_err();
+    assert!(is_invalid(&err), "{err}");
+    assert_eq!(api.requests().len(), 1);
+    let api = Api::start(|_, _| reply(410, error_json("sandbox_stopped"))).await;
+    let err = client(&api).get_or_create("preview").await.unwrap_err();
+    assert_eq!(err.code(), Some("sandbox_stopped"));
+    assert_eq!(api.requests().len(), 1);
+}
+
+// @lat: [[tests#vercel-sandbox#Forks never inherit mounts]]
+#[tokio::test]
+async fn forks_never_inherit_mounts() {
+    let api = Api::start(|_, _| reply(200, sandbox_json("sbx_2", "running"))).await;
+    let sandboxes = client(&api);
+
+    sandboxes.fork("base/1").await.unwrap();
+    let fork = api.last();
+    assert_eq!(
+        (fork.method.as_str(), fork.path.as_str()),
+        ("POST", "/v2/sandboxes/base%2F1/fork")
+    );
+    assert_eq!(fork.query, query(&SCOPE));
+    assert_eq!(fork.body, json!({ "mounts": {} }));
+
+    sandboxes
+        .fork("base")
+        .name("copy")
+        .image("node:22")
+        .mount("/data", "cache")
+        .vcpus(2)
+        .await
+        .unwrap();
+    assert_eq!(
+        api.last().body,
+        json!({
+            "name": "copy",
+            "image": "node:22",
+            "resources": { "vcpus": 2 },
+            "mounts": { "/data": { "drive": "cache", "mode": "read-write" } },
+        })
+    );
+}
+
+fn drive(name: &str, project: &str, region: &str) -> Drive {
+    Drive::new(
+        "drive_1",
+        name,
+        project,
+        region,
+        1 << 30,
+        UNIX_EPOCH,
+        UNIX_EPOCH,
+    )
+}
+
+// @lat: [[tests#vercel-sandbox#Mounts are checked before sending]]
+#[tokio::test]
+async fn mounts_are_checked_before_sending() {
+    let api = Api::start(|_, _| reply(200, sandbox_json("sbx_1", "running"))).await;
+    let sandboxes = client(&api);
+    let create = || sandboxes.create();
+
+    let rejected = [
+        create().mount("data", "a"),
+        create().mount("/", "a"),
+        create().mount("/a/../b", "a"),
+        create().mount("/run/cell", "a"),
+        create().mount("/a", "a").mount("/a/b", "b"),
+        create().mount("/a", "a").mount("/a/", "b"),
+        create().mount("/a", "a").mount("/b", "a"),
+        create()
+            .mount("/a", "a")
+            .mount("/b", "b")
+            .mount("/c", "c")
+            .mount("/d", "d")
+            .mount("/e", "e"),
+        create().mount("/a", drive("a", "prj_other", "iad1")),
+        create()
+            .mount("/a", drive("a", "prj_123", "iad1"))
+            .mount("/b", drive("b", "prj_123", "sfo1")),
+        create()
+            .mount("/a", drive("a", "prj_123", "iad1"))
+            .region("sfo1"),
+        create().failover_regions(["sfo1", "sfo1"]),
+    ];
+    for request in rejected {
+        let debug = format!("{request:?}");
+        let err = request.await.unwrap_err();
+        assert!(is_invalid(&err), "{debug}: {err}");
+    }
+    assert!(api.requests().is_empty());
+
+    // Sibling paths that share a prefix do not overlap; an empty set of
+    // mounts is left out of a new sandbox.
+    create()
+        .mount("/data", drive("a", "prj_123", "iad1").snapshot())
+        .mount("/database", "b")
+        .region("iad1")
+        .await
+        .unwrap();
+    assert_eq!(
+        api.last().body["mounts"],
+        json!({
+            "/data": { "drive": "a", "mode": "snapshot" },
+            "/database": { "drive": "b", "mode": "read-write" },
+        })
+    );
+    create().await.unwrap();
+    assert_eq!(api.last().body, json!({ "projectId": "prj_123" }));
+}
+
+// @lat: [[tests#vercel-sandbox#Regions are sent only when requested]]
+#[tokio::test]
+async fn regions_are_sent_only_when_requested() {
+    let api = Api::start(|_, _| reply(200, sandbox_json("sbx_1", "running"))).await;
+    let on_vercel = context(&[("VERCEL_REGION", "fra1")]);
+    let region = |body: &Value| body.get("region").cloned();
+
+    let plain = builder(&api, &on_vercel).build().unwrap();
+    plain.create().await.unwrap();
+    assert_eq!(region(&api.last().body), None);
+    plain.create().region(Region::Current).await.unwrap();
+    assert_eq!(region(&api.last().body), Some(json!("fra1")));
+
+    let pinned = builder(&api, &on_vercel).region("sfo1").build().unwrap();
+    pinned.create().await.unwrap();
+    assert_eq!(region(&api.last().body), Some(json!("sfo1")));
+    pinned.fork("base").region("iad1").await.unwrap();
+    assert_eq!(region(&api.last().body), Some(json!("iad1")));
+
+    // `Current` off Vercel sends nothing, even over a client default.
+    let local = builder(&api, &context(&[])).region("sfo1").build().unwrap();
+    local.create().region(Region::Current).await.unwrap();
+    assert_eq!(region(&api.last().body), None);
+
+    // The client's default is for new sandboxes, not updates.
+    let sandbox = pinned.get("preview").await.unwrap();
+    sandbox.update().vcpus(4).await.unwrap();
+    assert_eq!(api.last().body, json!({ "resources": { "vcpus": 4 } }));
+    sandbox.update().region("iad1").await.unwrap();
+    assert_eq!(api.last().body, json!({ "region": "iad1" }));
 }
 
 fn sandboxes_page(names: &[&str], next: Option<&str>) -> Value {
@@ -433,6 +791,349 @@ fn session_reply(id: &str, status: &str) -> Reply {
     reply(200, json!({ "session": session_json(id, status) }))
 }
 
+// @lat: [[tests#vercel-sandbox#A stopped sandbox is resumed once]]
+#[tokio::test]
+async fn a_stopped_sandbox_is_resumed_once() {
+    let api = Api::start(|request, n| match (request.method.as_str(), n) {
+        ("GET", 0) => reply(200, sandbox_json("sbx_1", "running")),
+        ("GET", _) => reply(200, sandbox_json("sbx_2", "running")),
+        _ if request.path.contains("/sbx_1/") => reply(410, error_json("sandbox_stopped")),
+        _ if request.path.contains("/sbx_2/") => session_reply("sbx_2", "running"),
+        _ => reply(422, error_json("sandbox_stopping")),
+    })
+    .await;
+    let sandboxes = client(&api);
+    let sandbox = sandboxes.get("preview").await.unwrap();
+    let pinned = sandbox.current_session().unwrap();
+
+    let session = sandbox
+        .extend_execution_time_limit(Duration::from_secs(60))
+        .await
+        .unwrap();
+    assert_eq!(session.id, "sbx_2");
+    let requests = api.requests();
+    let sent: Vec<_> = requests[1..]
+        .iter()
+        .map(|r| (r.method.as_str(), r.path.as_str()))
+        .collect();
+    assert_eq!(
+        sent,
+        [
+            ("POST", "/v2/sandboxes/sessions/sbx_1/extend-timeout"),
+            ("GET", "/v2/sandboxes/preview"),
+            ("POST", "/v2/sandboxes/sessions/sbx_2/extend-timeout"),
+        ]
+    );
+    assert_eq!(requests[1].query, query(&TEAM));
+    assert_eq!(requests[1].body, json!({ "duration": 60_000 }));
+    assert_eq!(
+        requests[2].query[2],
+        ("resume".to_owned(), "true".to_owned())
+    );
+    // Clones of the handle see the new session.
+    assert_eq!(sandbox.clone().info().current_session_id, "sbx_2");
+    assert_eq!(sandbox.current_session().unwrap().id(), "sbx_2");
+
+    // A session handle stays with its session.
+    let err = pinned
+        .extend_execution_time_limit(Duration::from_secs(60))
+        .await
+        .unwrap_err();
+    assert!(err.is_session_gone());
+    assert_eq!(api.requests().len(), 5);
+
+    // The second failure is returned: one resume, one more try.
+    let api = Api::start(|request, _| match request.method.as_str() {
+        "GET" => reply(200, sandbox_json("sbx_1", "running")),
+        _ => reply(410, error_json("sandbox_stopped")),
+    })
+    .await;
+    let sandbox = client(&api).get("preview").await.unwrap();
+    let err = sandbox
+        .extend_execution_time_limit(Duration::from_secs(1))
+        .await
+        .unwrap_err();
+    assert!(err.is_session_gone());
+    assert_eq!(api.requests().len(), 4);
+}
+
+// @lat: [[tests#vercel-sandbox#Concurrent callers share one resume]]
+#[tokio::test(flavor = "multi_thread")]
+async fn concurrent_callers_share_one_resume() {
+    let api = Api::start(|request, n| match (request.method.as_str(), n) {
+        ("GET", 0) => reply(200, sandbox_json("sbx_1", "running")),
+        ("GET", _) => {
+            // Long enough for every caller to be waiting on this resume.
+            std::thread::sleep(Duration::from_millis(200));
+            reply(200, sandbox_json("sbx_2", "running"))
+        }
+        _ if request.path.contains("/sbx_1/") => reply(410, error_json("sandbox_stopped")),
+        _ => session_reply("sbx_2", "running"),
+    })
+    .await;
+    let sandbox = client(&api).get("preview").await.unwrap();
+
+    let extend = || {
+        sandbox
+            .clone()
+            .extend_execution_time_limit(Duration::from_secs(1))
+    };
+    let (a, b, c) = tokio::join!(
+        tokio::spawn(extend()),
+        tokio::spawn(extend()),
+        sandbox.session()
+    );
+    assert_eq!(a.unwrap().unwrap().id, "sbx_2");
+    assert_eq!(b.unwrap().unwrap().id, "sbx_2");
+    assert_eq!(c.unwrap().id(), "sbx_2");
+    let resumes = api
+        .requests()
+        .iter()
+        .filter(|r| r.query.contains(&("resume".to_owned(), "true".to_owned())))
+        .count();
+    assert_eq!(resumes, 1);
+
+    // A failed resume fails every caller waiting on it, and the next call
+    // starts a new one.
+    let api = Api::start(|request, n| match (request.method.as_str(), n) {
+        ("GET", 0) => reply(200, sandbox_json("sbx_1", "stopped")),
+        _ => {
+            std::thread::sleep(Duration::from_millis(100));
+            reply(403, error_json("forbidden"))
+        }
+    })
+    .await;
+    let sandbox = client(&api).get("preview").await.unwrap();
+    let (a, b) = tokio::join!(sandbox.session(), sandbox.session());
+    for err in [a.unwrap_err(), b.unwrap_err()] {
+        assert_eq!(err.code(), Some("forbidden"), "{err}");
+        assert_eq!(err.status().map(|s| s.as_u16()), Some(403));
+    }
+    assert_eq!(api.requests().len(), 2);
+    sandbox.session().await.unwrap_err();
+    assert_eq!(api.requests().len(), 3);
+}
+
+// @lat: [[tests#vercel-sandbox#Stop keeps what the response leaves out]]
+#[tokio::test]
+async fn stop_keeps_what_the_response_leaves_out() {
+    let api = Api::start(|request, _| match request.method.as_str() {
+        "GET" if request.path.contains("sbx_9") => session_reply("sbx_9", "running"),
+        "GET" => reply(200, sandbox_json("sbx_1", "running")),
+        _ if request.path.contains("sbx_9") => session_reply("sbx_1", "stopped"),
+        _ => reply(
+            200,
+            json!({
+                "session": session_json("sbx_1", "stopped"),
+                "sandbox": { "name": "preview", "currentSessionId": "sbx_1", "status": "stopped" },
+            }),
+        ),
+    })
+    .await;
+    let sandboxes = client(&api);
+    let sandbox = sandboxes.get("preview").await.unwrap();
+
+    let info = sandbox.stop().await.unwrap();
+    let stop = api.last();
+    assert_eq!(
+        (stop.method.as_str(), stop.path.as_str()),
+        ("POST", "/v2/sandboxes/sessions/sbx_1/stop")
+    );
+    assert_eq!((stop.query, stop.body), (query(&TEAM), json!({})));
+    assert_eq!(info.status, Some(Status::Stopped));
+    assert_eq!(
+        info.session.as_ref().and_then(|s| s.status),
+        Some(Status::Stopped)
+    );
+    assert_eq!(info.url(3000), Some("https://sb-1.vercel.run"));
+    assert_eq!(info.mounts.len(), 2);
+    assert_eq!(info, sandbox.info());
+
+    // A reply with only the session still makes the sandbox stopped.
+    let api = Api::start(|request, _| match request.method.as_str() {
+        "GET" => reply(200, sandbox_json("sbx_1", "running")),
+        _ => session_reply("sbx_1", "stopped"),
+    })
+    .await;
+    let quiet = client(&api).get("preview").await.unwrap();
+    assert_eq!(quiet.info().status, Some(Status::Running));
+    let info = quiet.stop().await.unwrap();
+    assert_eq!(info.status, Some(Status::Stopped));
+    assert_eq!(quiet.info().status, Some(Status::Stopped));
+
+    // A session handle records the stop too, and a reply about another
+    // session is refused.
+    let session = sandbox.current_session().unwrap();
+    assert_eq!(session.stop().await.unwrap().status, Some(Status::Stopped));
+    assert_eq!(session.info().status, Some(Status::Stopped));
+    let other = sandboxes.session("sbx_9").await.unwrap();
+    let err = other.stop().await.unwrap_err();
+    assert!(matches!(err, Error::UnexpectedResponse(_)), "{err}");
+}
+
+// @lat: [[tests#vercel-sandbox#Update extends a running session first]]
+#[tokio::test]
+async fn update_extends_a_running_session_first() {
+    let api = Api::start(|request, _| match request.method.as_str() {
+        "GET" => reply(200, sandbox_json("sbx_1", "running")),
+        "POST" => {
+            let mut session = session_json("sbx_1", "running");
+            session["timeout"] = json!(900_000);
+            reply(200, json!({ "session": session }))
+        }
+        _ => reply(
+            200,
+            json!({ "sandbox": {
+                "name": "preview", "currentSessionId": "sbx_1", "timeout": 900_000, "mounts": {},
+            } }),
+        ),
+    })
+    .await;
+    let sandbox = client(&api).get("preview").await.unwrap();
+
+    let info = sandbox
+        .update()
+        .execution_time_limit(Duration::from_secs(900))
+        .clear_network_id()
+        .clear_mounts()
+        .tag("env", "prod")
+        .await
+        .unwrap();
+    let requests = api.requests();
+    let extend = &requests[1];
+    assert_eq!(extend.path, "/v2/sandboxes/sessions/sbx_1/extend-timeout");
+    assert_eq!(extend.body, json!({ "duration": 600_000 }));
+    let patch = &requests[2];
+    assert_eq!(
+        (patch.method.as_str(), patch.path.as_str()),
+        ("PATCH", "/v2/sandboxes/preview")
+    );
+    assert_eq!(patch.query, query(&SCOPE));
+    assert_eq!(
+        patch.body,
+        json!({ "timeout": 900_000, "networkId": null, "mounts": {}, "tags": { "env": "prod" } })
+    );
+    // The response has only the sandbox: routes and the extended session
+    // stay, and its empty mounts replace the old ones.
+    assert_eq!(info.execution_time_limit, Some(Duration::from_secs(900)));
+    assert_eq!(info.url(3000), Some("https://sb-1.vercel.run"));
+    assert!(info.mounts.is_empty());
+    // What the response does not say is still known from the session.
+    assert_eq!(info.status, Some(Status::Running));
+    assert_eq!(info.cwd.as_deref(), Some("/vercel/sandbox"));
+    assert_eq!((info.vcpus, info.memory), (Some(2), Some(4096)));
+    let session = info.session.unwrap();
+    assert_eq!(session.execution_time_limit, Some(Duration::from_secs(900)));
+
+    // Not a longer limit now: only the PATCH is sent.
+    sandbox
+        .update()
+        .execution_time_limit(Duration::from_secs(900))
+        .await
+        .unwrap();
+    assert_eq!(api.requests().len(), 4);
+
+    // A session that is ending does not stop the update; other failures do.
+    for (status, code, saved) in [
+        (410, "sandbox_stopped", true),
+        (422, "sandbox_stopping", true),
+        (422, "sandbox_snapshotting", false),
+        (403, "forbidden", false),
+    ] {
+        let api = Api::start(move |request, _| match request.method.as_str() {
+            "GET" => reply(200, sandbox_json("sbx_1", "running")),
+            "POST" => reply(status, error_json(code)),
+            _ => reply(
+                200,
+                json!({ "sandbox": { "name": "preview", "currentSessionId": "sbx_1" } }),
+            ),
+        })
+        .await;
+        let sandbox = client(&api).get("preview").await.unwrap();
+        let result = sandbox
+            .update()
+            .execution_time_limit(Duration::from_secs(900))
+            .await;
+        assert_eq!(result.is_ok(), saved, "{code}");
+        assert_eq!(api.last().method == "PATCH", saved, "{code}");
+    }
+
+    // A stopped sandbox is not resumed.
+    let api = Api::start(|request, _| match request.method.as_str() {
+        "GET" => reply(200, sandbox_json("sbx_1", "stopped")),
+        _ => reply(
+            200,
+            json!({ "sandbox": { "name": "preview", "currentSessionId": "sbx_1" } }),
+        ),
+    })
+    .await;
+    let sandbox = client(&api).get("preview").await.unwrap();
+    sandbox
+        .update()
+        .execution_time_limit(Duration::from_secs(900))
+        .await
+        .unwrap();
+    assert_eq!(api.requests().len(), 2);
+}
+
+// @lat: [[tests#vercel-sandbox#Delete keeps orphan snapshots unless asked]]
+#[tokio::test]
+async fn delete_keeps_orphan_snapshots_unless_asked() {
+    let api = Api::start(|request, _| match request.method.as_str() {
+        "GET" => reply(200, sandbox_json("sbx_1", "stopped")),
+        _ => reply(
+            200,
+            json!({ "sandbox": { "name": "preview", "currentSessionId": "sbx_1", "status": "stopped" } }),
+        ),
+    })
+    .await;
+    let sandbox = client(&api).get("preview").await.unwrap();
+
+    sandbox.delete().await.unwrap();
+    let delete = api.last();
+    assert_eq!(
+        (delete.method.as_str(), delete.path.as_str()),
+        ("DELETE", "/v2/sandboxes/preview")
+    );
+    assert_eq!((delete.query, delete.body), (query(&SCOPE), Value::Null));
+
+    sandbox
+        .delete()
+        .delete_orphan_snapshots(true)
+        .await
+        .unwrap();
+    assert_eq!(
+        api.last().query[2],
+        ("deleteOrphanSnapshots".to_owned(), "true".to_owned())
+    );
+}
+
+// @lat: [[tests#vercel-sandbox#Session-gone errors are told from other failures]]
+#[tokio::test]
+async fn session_gone_errors_are_told_from_other_failures() {
+    let cases = [
+        (410, "sandbox_stopped", true),
+        (410, "whatever", true),
+        (409, "sandbox_stopped", true),
+        (422, "sandbox_stopping", true),
+        (422, "sandbox_snapshotting", true),
+        (410, "sandbox_stream_closed", false),
+        (404, "not_found", false),
+        (409, "conflict", false),
+    ];
+    for (status, code, gone) in cases {
+        let api = Api::start(move |_, _| reply(status, error_json(code))).await;
+        let err = client(&api).session("sbx_1").await.unwrap_err();
+        assert!(matches!(err, Error::Api(_)), "{err}");
+        assert_eq!(err.is_session_gone(), gone, "{status} {code}");
+        assert_eq!(err.code(), Some(code));
+        assert_eq!(err.status().map(|s| s.as_u16()), Some(status));
+        assert_eq!(err.is_not_found(), status == 404);
+        assert_eq!(err.api_error().unwrap().message, "nope");
+        assert_eq!(api.requests().len(), 1);
+    }
+}
+
 // @lat: [[tests#vercel-sandbox#Transient sandbox failures are retried twice]]
 #[tokio::test]
 async fn transient_sandbox_failures_are_retried_twice() {
@@ -447,7 +1148,7 @@ async fn transient_sandbox_failures_are_retried_twice() {
     }
 
     let api = Api::start(|_, _| reply(502, error_json("bad_gateway"))).await;
-    let err = client(&api).get("preview").await.unwrap_err();
+    let err = client(&api).create().await.unwrap_err();
     assert_eq!(err.status().map(|s| s.as_u16()), Some(502));
     assert_eq!(api.requests().len(), 3);
 
@@ -470,10 +1171,11 @@ async fn transient_sandbox_failures_are_retried_twice() {
 // @lat: [[tests#vercel-sandbox#Sandbox futures are Send and 'static]]
 #[tokio::test]
 async fn sandbox_futures_are_send_and_static() {
-    let api = Api::start(|request, _| match request.path.as_str() {
-        "/v2/sandboxes/sessions" => reply(404, error_json("not_found")),
-        path if path.contains("/sessions/") => session_reply("sbx_1", "running"),
-        _ => reply(200, sandbox_json("sbx_1", "running")),
+    let api = Api::start(|request, _| match request.method.as_str() {
+        "GET" if request.path.contains("/sessions/") => session_reply("sbx_1", "running"),
+        "GET" => reply(200, sandbox_json("sbx_1", "running")),
+        "POST" if request.path.ends_with("/stop") => session_reply("sbx_1", "stopped"),
+        _ => session_reply("sbx_1", "running"),
     })
     .await;
     let sandboxes = client(&api);
@@ -483,11 +1185,17 @@ async fn sandbox_futures_are_send_and_static() {
     let get = sandboxes.get("preview").send();
     let list = sandboxes.sessions().send();
     let refresh = sandbox.refresh();
+    let acquire = sandbox.session();
+    let extend = sandbox.extend_execution_time_limit(Duration::from_secs(1));
+    let stop = sandbox.stop();
     let session_refresh = session.refresh();
     drop((sandboxes, sandbox, session));
 
     tokio::spawn(get).await.unwrap().unwrap();
     tokio::spawn(list).await.unwrap().unwrap_err();
     tokio::spawn(refresh).await.unwrap().unwrap();
+    tokio::spawn(acquire).await.unwrap().unwrap();
+    tokio::spawn(extend).await.unwrap().unwrap();
+    tokio::spawn(stop).await.unwrap().unwrap();
     tokio::spawn(session_refresh).await.unwrap().unwrap();
 }

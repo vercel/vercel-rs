@@ -9,9 +9,13 @@ use vercel_core::credentials::{
     DefaultCredentials, ProjectCredentials, ProjectCredentialsProvider,
 };
 use vercel_core::{Context, RetryPolicy};
+use vercel_drives::Region;
 
 use crate::Result;
-use crate::ops::{GetRequest, GetSessionRequest, ListRequest, ListSessionsRequest};
+use crate::ops::{
+    CreateRequest, ForkRequest, GetOrCreateRequest, GetRequest, GetSessionRequest, ListRequest,
+    ListSessionsRequest, ResumeRequest,
+};
 
 /// A Vercel Sandbox client.
 ///
@@ -29,8 +33,10 @@ use crate::ops::{GetRequest, GetSessionRequest, ListRequest, ListSessionsRequest
 ///
 /// let ctx = Context::from_env()?; // once, shared by every SDK client
 /// let sandboxes = SandboxClient::new(&ctx)?;
-/// let sandbox = sandboxes.get("preview").await?;
+/// let sandbox = sandboxes.create().image("node:24").port(3000).await?;
 /// println!("{} at {:?}", sandbox.name(), sandbox.info().url(3000));
+/// sandbox.stop().await?;
+/// sandbox.delete().await?;
 /// # Ok(()) }
 /// ```
 #[derive(Clone)]
@@ -47,6 +53,7 @@ pub(crate) struct Inner {
     pub(crate) user_agent: HeaderValue,
     pub(crate) retry: RetryPolicy,
     pub(crate) timeout: Option<Duration>,
+    pub(crate) region: Option<Region>,
 }
 
 impl fmt::Debug for SandboxClient {
@@ -56,6 +63,7 @@ impl fmt::Debug for SandboxClient {
             .field("api_url", &inner.api_url.as_str())
             .field("retry", &inner.retry)
             .field("timeout", &inner.timeout)
+            .field("region", &inner.region)
             .finish_non_exhaustive()
     }
 }
@@ -79,6 +87,7 @@ impl SandboxClient {
             api_url: None,
             timeout: None,
             retry: None,
+            region: None,
         }
     }
 
@@ -99,10 +108,35 @@ impl SandboxClient {
         }
     }
 
+    /// Creates a sandbox and waits until it is running.
+    pub fn create(&self) -> CreateRequest {
+        CreateRequest::new(self.clone())
+    }
+
+    /// Creates a sandbox from the sandbox named `source`: from its current
+    /// snapshot, or its image when it has none. The fork inherits the
+    /// source's configuration except its Drive mounts; options set here
+    /// replace what they name.
+    pub fn fork(&self, source: impl Into<String>) -> ForkRequest {
+        ForkRequest::new(self.clone(), source.into())
+    }
+
     /// Looks a sandbox up by name without resuming it. A missing sandbox is
     /// a `404` ([`Error::is_not_found`](crate::Error::is_not_found)).
     pub fn get(&self, name: impl Into<String>) -> GetRequest {
         GetRequest::new(self.clone(), name.into())
+    }
+
+    /// Looks a sandbox up by name and starts a session if it is stopped.
+    pub fn resume(&self, name: impl Into<String>) -> ResumeRequest {
+        ResumeRequest::new(self.clone(), name.into())
+    }
+
+    /// Returns the sandbox named `name`, resumed, or creates it if there is
+    /// none; [`GetOrCreateSandbox::created`](crate::GetOrCreateSandbox::created)
+    /// says which. The creation options are used only when it is created.
+    pub fn get_or_create(&self, name: impl Into<String>) -> GetOrCreateRequest {
+        GetOrCreateRequest::new(self.clone(), name.into())
     }
 
     /// Lists the project's sandboxes, one page per
@@ -139,6 +173,7 @@ pub struct SandboxClientBuilder {
     api_url: Option<String>,
     timeout: Option<Duration>,
     retry: Option<RetryPolicy>,
+    region: Option<Region>,
 }
 
 impl fmt::Debug for SandboxClientBuilder {
@@ -149,6 +184,7 @@ impl fmt::Debug for SandboxClientBuilder {
             .field("api_url", &self.api_url)
             .field("timeout", &self.timeout)
             .field("retry", &self.retry)
+            .field("region", &self.region)
             .finish()
     }
 }
@@ -188,6 +224,14 @@ impl SandboxClientBuilder {
         self
     }
 
+    /// The region of sandboxes created or forked without one of their own.
+    /// Without it, no region is sent and the API places the sandbox;
+    /// [`Region::Current`] uses the function's region.
+    pub fn region(mut self, region: impl Into<Region>) -> Self {
+        self.region = Some(region.into());
+        self
+    }
+
     /// Builds the client. Fails if the [`api_url`](Self::api_url) is not a
     /// base URL, or the context's pool cannot be built.
     pub fn build(self) -> Result<SandboxClient> {
@@ -217,6 +261,7 @@ impl SandboxClientBuilder {
                 user_agent,
                 retry: self.retry.unwrap_or_else(default_retry),
                 timeout: self.timeout,
+                region: self.region,
             }),
             context: self.context,
         })

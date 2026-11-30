@@ -2,22 +2,40 @@
 
 use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
+use futures_util::FutureExt;
+use futures_util::future::{BoxFuture, Shared};
 use http::Method;
+use serde_json::{Map, Value};
 
-use crate::ops::ListSessionsRequest;
+use crate::ops::{DeleteRequest, ListSessionsRequest, UpdateRequest};
 use crate::request::{ApiCall, ProjectIn, check_name};
-use crate::types::{SandboxResponse, SessionResponse};
-use crate::{Result, SandboxClient, SandboxInfo, SessionInfo};
+use crate::types::{SandboxResponse, SessionResponse, WireSandbox, to_millis};
+use crate::{Error, Result, SandboxClient, SandboxInfo, SessionInfo, Status};
+
+/// How often a booting sandbox is polled, as in vercel-py.
+const BOOT_POLL_INTERVAL: Duration = Duration::from_millis(500);
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// One resume, polled by every caller that needs it.
+type Resume = Shared<BoxFuture<'static, Result<SandboxInfo, Arc<Error>>>>;
+
 /// A handle to a named sandbox.
 ///
 /// Cheap to clone; clones share what is known about the sandbox
 /// ([`info`](Self::info)), which every operation on any of them updates.
+///
+/// A sandbox persists across sessions. Operations that need a running
+/// session use the current one; if it has stopped, they resume the sandbox
+/// and try once more, and concurrent callers share that resume. Use
+/// [`session`](Self::session) for a handle that stays with one session.
+///
+/// Nothing stops or deletes a sandbox when its handles are dropped: call
+/// [`stop`](Self::stop) and [`delete`](Self::delete).
 #[derive(Clone)]
 pub struct Sandbox {
     client: SandboxClient,
@@ -28,6 +46,7 @@ struct SharedState {
     name: String,
     project_id: String,
     info: Mutex<SandboxInfo>,
+    resume: Mutex<Option<Resume>>,
 }
 
 impl fmt::Debug for Sandbox {
@@ -47,8 +66,13 @@ impl Sandbox {
                 name: info.name.clone(),
                 project_id: info.project_id.clone(),
                 info: Mutex::new(info),
+                resume: Mutex::new(None),
             }),
         }
+    }
+
+    pub(crate) fn client(&self) -> &SandboxClient {
+        &self.client
     }
 
     /// The sandbox's name.
@@ -91,12 +115,167 @@ impl Sandbox {
         }
     }
 
+    /// A running session of the sandbox: the current one, or a new one if
+    /// it has stopped. The returned handle stays with that session and
+    /// never resumes.
+    pub fn session(&self) -> impl Future<Output = Result<Session>> + Send + 'static + use<> {
+        let this = self.clone();
+        async move {
+            match this.resume().await {
+                Err(err)
+                    if matches!(
+                        err.code(),
+                        Some("sandbox_stopping" | "sandbox_snapshotting")
+                    ) =>
+                {
+                    this.resume().await?;
+                }
+                result => result?,
+            }
+            this.current_session()
+                .ok_or_else(|| Error::unexpected("the resumed sandbox has no `session`"))
+        }
+    }
+
+    /// Stops the current session. The sandbox stays, and can be resumed.
+    pub fn stop(&self) -> impl Future<Output = Result<SandboxInfo>> + Send + 'static + use<> {
+        let this = self.clone();
+        async move {
+            let id = lock(&this.shared.info).current_session_id.clone();
+            let (session, sandbox) = stop_session(&this.client, &id).await?;
+            let mut info = lock(&this.shared.info);
+            if info.current_session_id != id {
+                return Ok(info.clone());
+            }
+            if let Some(sandbox) = sandbox {
+                let updated = sandbox.into_update_of(&info)?;
+                if updated.current_session_id == id {
+                    *info = updated;
+                }
+            }
+            info.attach(session);
+            Ok(info.clone())
+        }
+    }
+
+    /// Lets the current session run for `by` longer than its execution time
+    /// limit, resuming the sandbox if it has stopped.
+    pub fn extend_execution_time_limit(
+        &self,
+        by: Duration,
+    ) -> impl Future<Output = Result<SessionInfo>> + Send + 'static + use<> {
+        let this = self.clone();
+        async move {
+            let client = this.client.clone();
+            let session = this
+                .with_session(move |id| {
+                    let client = client.clone();
+                    async move { extend_session(&client, &id, by).await }
+                })
+                .await?;
+            this.apply_session(&session);
+            Ok(session)
+        }
+    }
+
+    /// Changes the sandbox's configuration, for its next session.
+    pub fn update(&self) -> UpdateRequest {
+        UpdateRequest::new(self.clone())
+    }
+
+    /// Deletes the sandbox for good.
+    pub fn delete(&self) -> DeleteRequest {
+        DeleteRequest::new(self.clone())
+    }
+
     /// Lists the sandbox's sessions, past and present.
     pub fn sessions(&self) -> ListSessionsRequest {
         ListSessionsRequest::new(self.client.clone())
             .sandbox(self.name())
             .project(self.project_id())
     }
+
+    /// Records `session` if it is still the current one.
+    pub(crate) fn apply_session(&self, session: &SessionInfo) {
+        let mut info = lock(&self.shared.info);
+        if info.current_session_id == session.id {
+            info.attach(session.clone());
+        }
+    }
+
+    // @lat: [[sandbox#Wire Protocol#Errors And Lifecycle]]
+    /// Runs `op` on the current session; if that session is gone, resumes
+    /// the sandbox and runs it once more on the new one.
+    pub(crate) async fn with_session<T, F, Fut>(&self, op: F) -> Result<T>
+    where
+        F: Fn(String) -> Fut,
+        Fut: Future<Output = Result<T>>,
+    {
+        let id = lock(&self.shared.info).current_session_id.clone();
+        match op(id).await {
+            Err(err) if err.is_session_gone() => {
+                self.resume().await?;
+                let id = lock(&self.shared.info).current_session_id.clone();
+                op(id).await
+            }
+            result => result,
+        }
+    }
+
+    /// Resumes the sandbox, joining a resume already under way.
+    ///
+    /// The resume is one shared future that every waiting caller polls, so
+    /// it survives any of them being cancelled and no lock is held while it
+    /// runs. It knows nothing of the handle: whichever caller sees it finish
+    /// first takes it out of the slot and records the sandbox it fetched.
+    fn resume(&self) -> impl Future<Output = Result<()>> + Send + 'static + use<> {
+        let shared = Arc::clone(&self.shared);
+        let resume = lock(&shared.resume)
+            .get_or_insert_with(|| {
+                resume_once(
+                    self.client.clone(),
+                    shared.name.clone(),
+                    shared.project_id.clone(),
+                )
+                .boxed()
+                .shared()
+            })
+            .clone();
+        async move {
+            let result = resume.clone().await;
+            {
+                let mut slot = lock(&shared.resume);
+                if slot.as_ref().is_some_and(|current| current.ptr_eq(&resume)) {
+                    *slot = None;
+                    if let Ok(info) = &result {
+                        lock(&shared.info).clone_from(info);
+                    }
+                }
+            }
+            drop(resume);
+            match result {
+                Ok(_) => Ok(()),
+                Err(err) => Err(Arc::try_unwrap(err).unwrap_or_else(Error::Shared)),
+            }
+        }
+    }
+}
+
+async fn resume_once(
+    client: SandboxClient,
+    name: String,
+    project_id: String,
+) -> Result<SandboxInfo, Arc<Error>> {
+    let info = client
+        .fetch_sandbox(&name, Some(&project_id), true)
+        .await
+        .map_err(Arc::new)?;
+    if info.session.is_none() {
+        return Err(Arc::new(Error::unexpected(
+            "the resumed sandbox has no `session`",
+        )));
+    }
+    Ok(info)
 }
 
 impl SandboxClient {
@@ -116,23 +295,73 @@ impl SandboxClient {
         let response: SandboxResponse = self.call_as(&credentials, call).await?;
         response.into_info(project)
     }
+
+    /// Polls a new sandbox until it is running, as vercel-py does.
+    pub(crate) async fn wait_until_running(&self, mut info: SandboxInfo) -> Result<SandboxInfo> {
+        loop {
+            match info.effective_status() {
+                Some(Status::Running) => return Ok(info),
+                Some(status @ (Status::Stopped | Status::Failed | Status::Aborted)) => {
+                    return Err(Error::NotRunning {
+                        name: info.name,
+                        status,
+                    });
+                }
+                Some(Status::Pending | Status::Stopping | Status::Snapshotting) => {}
+                Some(Status::Unknown) | None => {
+                    return Err(Error::unexpected(format!(
+                        "sandbox {:?} reports no status the SDK knows",
+                        info.name
+                    )));
+                }
+            }
+            tokio::time::sleep(BOOT_POLL_INTERVAL).await;
+            info = self
+                .fetch_sandbox(&info.name, Some(&info.project_id), false)
+                .await?;
+        }
+    }
+}
+
+fn session_call(method: Method, id: &str, action: Option<&str>) -> Result<ApiCall> {
+    check_name(id, "session id")?;
+    let segments = ["v2", "sandboxes", "sessions", id]
+        .into_iter()
+        .chain(action);
+    Ok(ApiCall::new(method, segments, ProjectIn::Nowhere))
 }
 
 pub(crate) async fn fetch_session(client: &SandboxClient, id: &str) -> Result<SessionInfo> {
-    check_name(id, "session id")?;
-    let call = ApiCall::new(
-        Method::GET,
-        ["v2", "sandboxes", "sessions", id],
-        ProjectIn::Nowhere,
-    );
+    let response: SessionResponse = client.call(session_call(Method::GET, id, None)?).await?;
+    Ok(response.into_session(id)?.0)
+}
+
+async fn stop_session(
+    client: &SandboxClient,
+    id: &str,
+) -> Result<(SessionInfo, Option<WireSandbox>)> {
+    let call = session_call(Method::POST, id, Some("stop"))?.body(Map::new());
     let response: SessionResponse = client.call(call).await?;
     response.into_session(id)
+}
+
+pub(crate) async fn extend_session(
+    client: &SandboxClient,
+    id: &str,
+    by: Duration,
+) -> Result<SessionInfo> {
+    let body = Map::from_iter([("duration".to_owned(), Value::from(to_millis(by)))]);
+    let call = session_call(Method::POST, id, Some("extend-timeout"))?.body(body);
+    let response: SessionResponse = client.call(call).await?;
+    Ok(response.into_session(id)?.0)
 }
 
 /// A handle to one session: one boot of a sandbox.
 ///
 /// Cheap to clone; clones share what is known about the session
-/// ([`info`](Self::info)).
+/// ([`info`](Self::info)). Unlike a [`Sandbox`], it stays with its session:
+/// once that has stopped, operations fail with an error for which
+/// [`Error::is_session_gone`] is true.
 #[derive(Clone)]
 pub struct Session {
     client: SandboxClient,
@@ -177,5 +406,37 @@ impl Session {
     pub fn refresh(&self) -> impl Future<Output = Result<SessionInfo>> + Send + 'static + use<> {
         let this = self.clone();
         async move { Ok(this.updated(fetch_session(&this.client, &this.id).await?)) }
+    }
+
+    /// Stops the session. Its sandbox stays, and can be resumed.
+    pub fn stop(&self) -> impl Future<Output = Result<SessionInfo>> + Send + 'static + use<> {
+        let this = self.clone();
+        async move { Ok(this.updated(stop_session(&this.client, &this.id).await?.0)) }
+    }
+
+    /// Lets the session run for `by` longer than its execution time limit.
+    pub fn extend_execution_time_limit(
+        &self,
+        by: Duration,
+    ) -> impl Future<Output = Result<SessionInfo>> + Send + 'static + use<> {
+        let this = self.clone();
+        async move { Ok(this.updated(extend_session(&this.client, &this.id, by).await?)) }
+    }
+}
+
+/// The result of [`SandboxClient::get_or_create`].
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct GetOrCreateSandbox {
+    /// The sandbox, existing or new.
+    pub sandbox: Sandbox,
+    /// `true` if this call created it.
+    pub created: bool,
+}
+
+impl GetOrCreateSandbox {
+    /// A result for `sandbox`, `created` by the call or not.
+    pub fn new(sandbox: Sandbox, created: bool) -> Self {
+        Self { sandbox, created }
     }
 }

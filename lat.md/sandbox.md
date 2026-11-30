@@ -1,8 +1,8 @@
 # Sandbox
 
-Vercel Sandbox: how vercel-py's SDK is built, the wire protocol it speaks, the Rust design, and the PR plan. vercel-sandbox looks up and lists sandboxes so far.
+Vercel Sandbox: how vercel-py's SDK is built, the wire protocol it speaks, the Rust design, and the PR plan. vercel-sandbox implements the lifecycle part so far.
 
-Status: [[architecture#Crates#vercel-sandbox]] covers the read half of PR 1 of [[sandbox#Plan]]. Everything else here is plan; wire facts were read from source and must be re-verified against the reference SDK when each PR starts.
+Status: [[architecture#Crates#vercel-sandbox]] covers PR 1 of [[sandbox#Plan]]. Everything else here is plan; wire facts were read from source and must be re-verified against the reference SDK when each PR starts.
 
 ## Reference SDKs
 
@@ -221,11 +221,11 @@ A `vercel-sandbox` crate on vercel-core and vercel-drives, following [[api-desig
 
 ### Shape
 
-Indicative API, to be refined in each PR. Names follow Vercel's terms and tokio's; behaviour follows the wire protocol above.
+Indicative API: the lifecycle calls exist, commands and files are still plan. Names follow Vercel's terms and tokio's; behaviour follows the wire protocol above.
 
 ```rust
 let client = SandboxClient::new(&ctx)?;
-let sbx = client.create().image("node:24").port(3000).send().await?;
+let sbx = client.create().image("node:24").port(3000).await?;
 
 let out = sbx.command("npm").arg("test").output().await?;      // Output { status, stdout, stderr }
 let mut child = sbx.command("npm").args(["run", "dev"]).spawn().await?;
@@ -238,13 +238,27 @@ let bytes = fs.read("/etc/hostname").await?;
 sbx.stop().await?;
 ```
 
-- **`SandboxClient`**: `Clone + Send + Sync`, built from a `Context`; `create`, `fork`, `get`, `get_or_create`, `resume`, `list`, `sessions`, `snapshots`, `snapshot(id)`. Builders end in `.send()` and implement `IntoFuture`.
-- **`Sandbox`**: a cheap-clone handle (client, name, the `SandboxInfo` it was fetched with, a shared current-session slot). Session-bound calls resume and replay once. `info()`, `refresh()`, `update()`, `stop()`, `delete()`, `session()`, `current_session()`.
-- **`Session`**: pinned to one session id; never resumes. The same `command`, `fs`, `user` surface.
-- **One execution core**: `Sandbox`, `Session` and `User` each wrap an internal target (resuming, pinned, or user-wrapping) that `Command` and `Fs` are generic over at runtime, so the surface is written once.
+- **`SandboxClient`**: `Clone + Send + Sync`, built from a `Context`; `create`, `fork`, `get`, `get_or_create`, `resume`, `list`, `session(id)`, `sessions`; later `snapshots`, `snapshot(id)`. Builders end in `.send()` and implement `IntoFuture`.
+- **`Sandbox`**: a cheap-clone handle (client, name, project, and the latest `SandboxInfo`, shared by its clones). `info()`, `refresh()`, `update()`, `stop()`, `delete()`, `session()`, `current_session()`, `sessions()`, `extend_execution_time_limit()`.
+- **`Session`**: pinned to one session id; never resumes. `info()`, `refresh()`, `stop()`, `extend_execution_time_limit()`; later the same `command`, `fs`, `user` surface as `Sandbox`.
+- **One execution core** (planned): `Sandbox`, `Session` and `User` each wrap an internal target (resuming, pinned, or user-wrapping) that `Command` and `Fs` are generic over at runtime, so the surface is written once.
 - **No scope cleanup**: Rust has no async drop and [[runtime#Runtime Compatibility Rules]] forbids hidden spawns, so nothing stops or deletes a sandbox on drop; callers call `stop()` and `delete()`.
-- **Mounts** take [[crates/vercel-drives/src/types.rs#DriveMount]]; Drive operations are not re-exported.
-- **Errors**: one `#[non_exhaustive]` `Error` with `is_not_found()`, `is_session_gone()`, `is_broken_pipe()`, `code()`; in-band stream errors are their own variant. `AsyncRead`/`AsyncWrite` impls wrap it in `io::Error`, recoverable by downcast.
+- **Mounts** take [[crates/vercel-drives/src/types.rs#DriveMount]] and regions `vercel_drives::Region`; the crate is re-exported as `vercel_sandbox::vercel_drives`, its items and Drive operations are not.
+- **Errors**: one `#[non_exhaustive]` `Error` with `is_not_found()`, `is_session_gone()`, `code()`, `status()`; later `is_broken_pipe()` and an in-band stream error variant. `AsyncRead`/`AsyncWrite` impls will wrap it in `io::Error`, recoverable by downcast.
+
+### Lifecycle
+
+What vercel-sandbox does today beyond one request per call: waiting for a new sandbox, sharing a resume, and keeping a handle's state current.
+
+- **Boot**: `create`, `fork` and a creating `get_or_create` poll `GET` every 0.5 s until the session (else the sandbox) is `running`. `stopped`, `failed` and `aborted` are `Error::NotRunning`; an unknown or missing status is `Error::UnexpectedResponse`. There is no opt-out and no deadline of its own: wrap the future in `tokio::time::timeout`.
+- **Resume and replay**: [[crates/vercel-sandbox/src/handle.rs#Sandbox#with_session]] runs an operation on the current session id and, on [[crates/vercel-sandbox/src/error.rs#Error#is_session_gone]], resumes and runs it once more. Only `extend_execution_time_limit` uses it so far; commands and files will.
+- **Shared resume**: one `futures_util::future::Shared` future sits in a mutex-guarded slot; callers clone it and poll it, so there is no owner to cancel and no lock across `.await` ([[api-design#Rust Idioms]]). The future knows nothing of the handle: the first caller to see it finish takes it out of the slot (if it is still the one there) and records the sandbox it fetched.
+- **Shared failure**: waiters on a failed resume each get `Error::Shared` around the one error, which the predicates see through; a single caller gets the error itself.
+- **`session()`** always resumes (a `GET …?resume=true`), and once more if that fails with `sandbox_stopping` or `sandbox_snapshotting`, as vercel-py does.
+- **State**: a handle's `SandboxInfo` always reflects its current session: `status` is the session's, and cwd, region, resources, time limit and network come from it where the sandbox omits them. A full response replaces the info; a response with only the sandbox (`PATCH`, `DELETE`, stop) keeps the known routes, the session while it is still current, and the mounts unless it lists some; a response with only a session (stop, extend) updates the session and the status.
+- **Identity checks**: a session response for another id than the one asked for is `Error::UnexpectedResponse`.
+- **Not carried over from vercel-py**: private `__*` parameters and `__includeSystemRoutes`, the per-call project override (handles use their sandbox's project), and the `VERCEL_SANDBOX_TELEMETRY_DISABLED` opt-out (the `User-Agent` comes from vercel-core).
+- **Deferred to their PRs**: network policy (2), snapshot source, expiration, retention and `currentSnapshotId` (8).
 
 ### Process API
 
@@ -310,17 +324,13 @@ sbx.stop().await?;
 
 ### Internal Structure
 
-Modules mirror vercel-drives where the concerns match, with one directory per subsystem so PRs touch disjoint files.
+Modules mirror vercel-drives where the concerns match, with one directory per subsystem so PRs touch disjoint files. The first two groups exist; the rest is planned.
 
-- `client`, `request` (credentials, scope, retries, decoding, as in vercel-drives), `error`, `pages`.
-- `types/`: `sandbox`, `session`, `snapshot`, `source`, `network_policy`, `mounts`.
-- `ops/`: request builders for lifecycle and snapshot calls.
-- `sandbox`, `session`: handles; `resume`: the shared resume and replay-once wrapper.
-- `process/`: `command`, `child`, `stdio` (demultiplexer and readers), `stdin`, `frames` (CBOR Sequence decoding), `logs` (reconnect by offsets).
-- `fs/`: `mod` (the `Fs` surface), `archive` (tar.gz encoder), `scripts`, `file`, `read_dir`, `metadata`.
-- `user/`, and `pty/` behind a `pty` feature.
-
-Shared resume is a `futures_util::future::Shared` future kept in a mutex-guarded slot: callers clone and poll it, so there is no owner to cancel and no lock across `.await` ([[api-design#Rust Idioms]]).
+- `client`, `request` (credentials, scope, retries, decoding, as in vercel-drives), `error`, `pages`, `types`, `mounts`.
+- `ops`: request builders for lifecycle calls; `handle`: both handles, the shared resume and the replay-once wrapper.
+- Planned `process/`: `command`, `child`, `stdio` (demultiplexer and readers), `stdin`, `frames` (CBOR Sequence decoding), `logs` (reconnect by offsets).
+- Planned `fs/`: `mod` (the `Fs` surface), `archive` (tar.gz encoder), `scripts`, `file`, `read_dir`, `metadata`.
+- Planned `network_policy`, `snapshot`, `user/`, and `pty/` behind a `pty` feature.
 
 ### Dependencies
 
@@ -339,14 +349,14 @@ A stack of PRs, each usable and tested against a scripted local server like verc
 |---|---|---|
 | 0a | vercel-core: hoist project credentials (token, team, project, provider, default chain) out of vercel-drives; Drives keeps its names as aliases (done) | |
 | 0b | vercel-core: move Blob's streaming body and idle-timeout plumbing to core, as [[architecture#Crates#vercel-core]] anticipates for a second streaming crate | |
-| 1 | Crate, client, request path, errors; `Sandbox`/`Session` types and handles; create, get, get-or-create, resume, list, update, delete, fork; stop, extend timeout; sessions list; wait-for-running; shared resume; mounts via vercel-drives | 0a |
+| 1 | Crate, client, request path, errors; `Sandbox`/`Session` types and handles; create, get, get-or-create, resume, list, update, delete, fork; stop, extend timeout; sessions list; wait-for-running; shared resume; mounts via vercel-drives (done) | 0a |
 | 2 | Network policy types, validation, readback; live update ordering | 1 |
 | 3 | Commands: frame decoder, `Command`, `output`, `status`, `spawn`, `wait`, `try_wait`, `kill`, `signal`, list and reattach | 1 |
 | 4 | Output streams: logs endpoint, demultiplexer, `ChildStdout`/`ChildStderr`, reconnect by offsets, `wait_with_output`, interrupted-run fallback | 3 |
 | 5 | Stdin: `ChildStdin`, offset protocol and retries, `output()` with input | 3 |
 | 6 | Native files: `read`, `write`, `write_files`, `create_dir(_all)`, `open`, `create`, `upload`, `download`; archive encoder | 1, 0b |
 | 7 | Command-backed files: `try_exists`, `metadata`, `read_dir`, `remove_*`, `rename`, `copy`, `set_permissions` | 3, 6 |
-| 8 | Snapshots: `snapshot()`, list, get, delete, snapshot source, expiration and retention, `snapshot_not_found` recreation | 1 |
+| 8 | Snapshots: `snapshot()`, list, get, delete, snapshot source, expiration and retention, `currentSnapshotId` on update | 1 |
 | 9 | PTY behind `pty` | 1 |
 | 10 | Users: `user(name)`, `create_user`, wrapped commands, user file operations | 5, 7 |
 | 11 | `blocking` mirror (shaped like `std::process` and `std::fs`), facade feature, examples | all |
@@ -357,9 +367,9 @@ PRs 2, 3, 6, 8 and 9 are independent of each other once 1 lands. Out of scope un
 
 Decisions to settle before or during the PRs they affect; each changes the public API or observable behaviour.
 
-- Credentials (0a): settled. They live in vercel-core as `vercel_core::credentials`; the sandbox crate should alias them as Drives does (`DriveCredentials`). Open: which names it gives them.
+- Region: `vercel_drives::Region` is also the sandbox region type. Hoist it to vercel-core, as vercel-py keeps it in its core package?
+- Create (1, built): it waits for `running` as Python does. Add an opt-out matching TypeScript?
 - Detached start (3): Python retries the POST on transport errors and `5xx`, which can start a command twice. Proposed: retry only failures known to precede the request, plus `429`.
-- Create (1): wait for `running` as Python does (proposed), with or without an opt-out matching TypeScript?
 - Paths (6): `AsRef<str>` as proposed, or `AsRef<Path>` for a closer tokio match?
 - Stdio (3): is omitting `inherit()` acceptable, or should `status()` copy output to the local process as Python's `run_command` does by default?
 - Unread output (4): unbounded buffering as proposed, or a bound with pipe-like backpressure?

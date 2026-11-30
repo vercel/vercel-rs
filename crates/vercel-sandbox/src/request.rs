@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use http::{HeaderMap, Method, StatusCode, header};
 use serde::de::DeserializeOwned;
+use serde_json::{Map, Value};
 use vercel_core::ApiError;
 use vercel_core::credentials::ProjectCredentials;
 use vercel_core::retry::{self, RetryDecision};
@@ -19,8 +20,8 @@ const MAX_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
 const MAX_RETRY_AFTER: Duration = Duration::from_secs(20);
 
 /// Where the project a request is scoped to goes. The API is not uniform:
-/// listings take `project`, calls on one sandbox `projectId`, and calls on
-/// a session nothing.
+/// listings take `project`, calls on one sandbox `projectId`, creation a
+/// `projectId` body field, and calls on a session nothing.
 #[derive(Clone, Copy)]
 pub(crate) enum ProjectIn {
     Nowhere,
@@ -28,6 +29,7 @@ pub(crate) enum ProjectIn {
     Query,
     /// `?project=`.
     ListQuery,
+    Body,
 }
 
 pub(crate) struct ApiCall {
@@ -35,6 +37,7 @@ pub(crate) struct ApiCall {
     /// Path segments after the API URL, each percent-encoded as one segment.
     segments: Vec<String>,
     query: Vec<(&'static str, String)>,
+    body: Option<Map<String, Value>>,
     project_in: ProjectIn,
     /// The project of the sandbox the call is for, when it is not the
     /// credentials' own.
@@ -51,6 +54,7 @@ impl ApiCall {
             method,
             segments: segments.into_iter().map(Into::into).collect(),
             query: Vec::new(),
+            body: None,
             project_in,
             project: None,
         }
@@ -63,6 +67,11 @@ impl ApiCall {
 
     pub(crate) fn query(mut self, name: &'static str, value: impl Into<String>) -> Self {
         self.query.push((name, value.into()));
+        self
+    }
+
+    pub(crate) fn body(mut self, body: Map<String, Value>) -> Self {
+        self.body = Some(body);
         self
     }
 }
@@ -109,12 +118,21 @@ impl SandboxClient {
                 ProjectIn::ListQuery => {
                     query.append_pair("project", project);
                 }
-                ProjectIn::Nowhere => {}
+                ProjectIn::Nowhere | ProjectIn::Body => {}
             }
             for (name, value) in &call.query {
                 query.append_pair(name, value);
             }
         }
+        let body = call
+            .body
+            .map(|mut body| {
+                if let ProjectIn::Body = call.project_in {
+                    body.insert("projectId".into(), project.into());
+                }
+                serde_json::to_vec(&body).map_err(Error::Decode)
+            })
+            .transpose()?;
         let timeout = inner.timeout;
 
         let bytes = inner
@@ -128,6 +146,9 @@ impl SandboxClient {
                         .header(header::USER_AGENT, inner.user_agent.clone())
                         .header(header::ACCEPT, "application/json")
                         .header(header::CONTENT_TYPE, "application/json");
+                    if let Some(body) = &body {
+                        request = request.body(body.clone());
+                    }
                     if let Some(timeout) = timeout {
                         request = request.timeout(timeout);
                     }

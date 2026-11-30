@@ -70,6 +70,12 @@ Each published crate has a README for crates.io; those with code are compiled as
 
 While releases are alphas, READMEs and crate docs open with the [[releases#Experimental Notice]].
 
+### Crate Index
+
+Each crate's top-level docs carry a hand-written index: a table that groups the items at the crate root by role, each one linked.
+
+rustdoc lists a module's items by kind and then alphabetically, with no way to group or reorder them, so a root that holds every type users name ([[api-design#Rust Idioms]]) puts clients, handles, results and streams in one flat list. The index sits after the opening example, uses rows such as client, handles, snapshots of state, inputs, results, streams, errors and request builders, and is updated whenever an item is added to the root. vercel-sandbox has one; vercel-blob, vercel-drives and vercel-core still need theirs.
+
 ## Commits And Branches
 
 Conventional Commits (`feat(blob): …`, `fix(core)!: …`) make history scannable and drive generated changelogs and semver bumps at release time.
