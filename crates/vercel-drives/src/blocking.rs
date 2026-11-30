@@ -261,8 +261,6 @@ pub mod ops {
     blocking_request! {
         /// Looks a Drive up; see [`crate::ops::GetRequest`].
         GetRequest -> Drive;
-        /// Overrides the client's per-attempt timeout.
-        fn timeout(timeout: Duration);
     }
 
     blocking_request! {
@@ -272,22 +270,16 @@ pub mod ops {
         fn max_size_bytes(max_size_bytes: u64);
         /// The region of a new Drive.
         fn region(region: impl Into<Region>);
-        /// Overrides the client's per-attempt timeout.
-        fn timeout(timeout: Duration);
     }
 
     blocking_request! {
         /// Forks a Drive; see [`crate::ops::ForkRequest`].
         ForkRequest -> Drive;
-        /// Overrides the client's per-attempt timeout.
-        fn timeout(timeout: Duration);
     }
 
     blocking_request! {
         /// Deletes a Drive; see [`crate::ops::DeleteRequest`].
         DeleteRequest -> Drive;
-        /// Overrides the client's per-attempt timeout.
-        fn timeout(timeout: Duration);
     }
 
     blocking_request! {
@@ -301,8 +293,6 @@ pub mod ops {
         fn limit(limit: u32);
         /// Continues from a previous page's cursor.
         fn cursor(cursor: impl Into<String>);
-        /// Overrides the client's per-attempt timeout.
-        fn timeout(timeout: Duration);
     }
 
     impl ListRequest {

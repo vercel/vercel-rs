@@ -7,7 +7,6 @@
 //! Only builders live here; everything they return is at the crate root.
 
 use std::future::IntoFuture;
-use std::time::Duration;
 
 use http::{Method, StatusCode};
 use serde_json::{Map, Value};
@@ -40,28 +39,17 @@ macro_rules! into_future {
 pub struct GetRequest {
     client: DriveClient,
     name_or_id: String,
-    timeout: Option<Duration>,
 }
 
 impl GetRequest {
     pub(crate) fn new(client: DriveClient, name_or_id: String) -> Self {
-        Self {
-            client,
-            name_or_id,
-            timeout: None,
-        }
-    }
-
-    /// Overrides the client's per-attempt timeout.
-    pub fn timeout(mut self, timeout: Duration) -> Self {
-        self.timeout = Some(timeout);
-        self
+        Self { client, name_or_id }
     }
 
     /// Sends the request.
     pub async fn send(self) -> Result<Drive> {
         check_name(&self.name_or_id, "name_or_id")?;
-        let call = ApiCall::new(Method::GET, [self.name_or_id]).timeout(self.timeout);
+        let call = ApiCall::new(Method::GET, [self.name_or_id]);
         let (_, response): (_, DriveResponse) = self.client.call(call).await?;
         Ok(response.drive.into())
     }
@@ -78,7 +66,6 @@ pub struct GetOrCreateRequest {
     name: String,
     max_size_bytes: Option<u64>,
     region: Option<Region>,
-    timeout: Option<Duration>,
 }
 
 impl GetOrCreateRequest {
@@ -88,7 +75,6 @@ impl GetOrCreateRequest {
             name,
             max_size_bytes: None,
             region: None,
-            timeout: None,
         }
     }
 
@@ -104,12 +90,6 @@ impl GetOrCreateRequest {
     /// An existing Drive must already be there.
     pub fn region(mut self, region: impl Into<Region>) -> Self {
         self.region = Some(region.into());
-        self
-    }
-
-    /// Overrides the client's per-attempt timeout.
-    pub fn timeout(mut self, timeout: Duration) -> Self {
-        self.timeout = Some(timeout);
         self
     }
 
@@ -130,9 +110,7 @@ impl GetOrCreateRequest {
         if let Some(region) = region {
             body.insert("region".into(), Value::String(region));
         }
-        let call = ApiCall::new(Method::POST, [self.name])
-            .body(body, ProjectIn::Body)
-            .timeout(self.timeout);
+        let call = ApiCall::new(Method::POST, [self.name]).body(body, ProjectIn::Body);
         let (status, response): (_, DriveResponse) = client.call(call).await?;
         Ok(GetOrCreateDrive::new(
             response.drive.into(),
@@ -150,7 +128,6 @@ pub struct ForkRequest {
     client: DriveClient,
     source: String,
     name: String,
-    timeout: Option<Duration>,
 }
 
 impl ForkRequest {
@@ -159,14 +136,7 @@ impl ForkRequest {
             client,
             source,
             name,
-            timeout: None,
         }
-    }
-
-    /// Overrides the client's per-attempt timeout.
-    pub fn timeout(mut self, timeout: Duration) -> Self {
-        self.timeout = Some(timeout);
-        self
     }
 
     /// Sends the request; returns the new Drive.
@@ -175,8 +145,7 @@ impl ForkRequest {
         check_name(&self.name, "name")?;
         let body = Map::from_iter([("name".to_owned(), Value::String(self.name))]);
         let call = ApiCall::new(Method::POST, [self.source, "fork".to_owned()])
-            .body(body, ProjectIn::Query)
-            .timeout(self.timeout);
+            .body(body, ProjectIn::Query);
         let (_, response): (_, DriveResponse) = self.client.call(call).await?;
         Ok(response.drive.into())
     }
@@ -190,28 +159,17 @@ into_future!(ForkRequest -> Drive);
 pub struct DeleteRequest {
     client: DriveClient,
     name: String,
-    timeout: Option<Duration>,
 }
 
 impl DeleteRequest {
     pub(crate) fn new(client: DriveClient, name: String) -> Self {
-        Self {
-            client,
-            name,
-            timeout: None,
-        }
-    }
-
-    /// Overrides the client's per-attempt timeout.
-    pub fn timeout(mut self, timeout: Duration) -> Self {
-        self.timeout = Some(timeout);
-        self
+        Self { client, name }
     }
 
     /// Sends the request; returns the deleted Drive.
     pub async fn send(self) -> Result<Drive> {
         check_name(&self.name, "name")?;
-        let call = ApiCall::new(Method::DELETE, [self.name]).timeout(self.timeout);
+        let call = ApiCall::new(Method::DELETE, [self.name]);
         let (_, response): (_, DriveResponse) = self.client.call(call).await?;
         Ok(response.drive.into())
     }
@@ -231,7 +189,6 @@ pub struct ListRequest {
     name_prefix: Option<String>,
     limit: Option<u32>,
     cursor: Option<String>,
-    timeout: Option<Duration>,
 }
 
 impl ListRequest {
@@ -242,7 +199,6 @@ impl ListRequest {
             name_prefix: None,
             limit: None,
             cursor: None,
-            timeout: None,
         }
     }
 
@@ -273,12 +229,6 @@ impl ListRequest {
         self
     }
 
-    /// Overrides the client's per-attempt timeout for each page request.
-    pub fn timeout(mut self, timeout: Duration) -> Self {
-        self.timeout = Some(timeout);
-        self
-    }
-
     /// Fetches one page.
     pub async fn send(self) -> Result<ListPage> {
         let call = self.call()?;
@@ -287,7 +237,7 @@ impl ListRequest {
     }
 
     fn call(&self) -> Result<ApiCall> {
-        let mut call = ApiCall::new(Method::GET, []).timeout(self.timeout);
+        let mut call = ApiCall::new(Method::GET, []);
         if let Some(limit) = self.limit {
             if !(1..=DriveClient::MAX_PAGE_SIZE).contains(&limit) {
                 return Err(Error::invalid_input(format!(

@@ -32,7 +32,6 @@ pub(crate) struct ApiCall {
     query: Vec<(&'static str, String)>,
     body: Option<Map<String, Value>>,
     project: ProjectIn,
-    timeout: Option<Duration>,
 }
 
 impl ApiCall {
@@ -43,7 +42,6 @@ impl ApiCall {
             query: Vec::new(),
             body: None,
             project: ProjectIn::Query,
-            timeout: None,
         }
     }
 
@@ -55,11 +53,6 @@ impl ApiCall {
     pub(crate) fn body(mut self, body: Map<String, Value>, project: ProjectIn) -> Self {
         self.body = Some(body);
         self.project = project;
-        self
-    }
-
-    pub(crate) fn timeout(mut self, timeout: Option<Duration>) -> Self {
-        self.timeout = timeout;
         self
     }
 }
@@ -105,7 +98,7 @@ impl DriveClient {
                 serde_json::to_vec(&body).map_err(Error::Decode)
             })
             .transpose()?;
-        let timeout = call.timeout.or(inner.timeout);
+        let timeout = inner.timeout;
 
         let (status, bytes) = inner
             .retry

@@ -52,16 +52,20 @@ Entity results require explicit identity and metadata, while neutral collections
 
 ## Connection Pools And Timeouts
 
-The SDK owns no global state. Consumers decide pool sharing and can override timeouts at every level, including on a shared pool.
+The SDK owns no global state. Consumers decide pool sharing and can override timeouts per client and per pool, including on a shared pool.
 
 - **Pools**: the `reqwest::Client` (a connection pool) belongs to the [[architecture#Crates#vercel-core#Context]] the clients are built from, so every client built from one context shares it. The context builds it with the SDK defaults (and its `tls`) when first needed, unless one is injected with `Context::builder().http_client(..)`. Blocking clients share the pool of a [[architecture#Crates#vercel-core#Blocking Context]], built on its runtime, because a pool is bound to the runtime that drives it. [[crates/vercel-core/src/http.rs#builder]] makes building a pool with SDK defaults one line.
 - **Timeouts**, most specific wins:
-  1. per operation, e.g. `client.put(..).timeout(d)`;
+  1. per operation, e.g. `client.put(..).timeout(d)`, only where operations of one client take very different times (Blob's uploads and downloads against its metadata calls);
   2. per SDK client, `BlobClient::builder(&ctx).timeout(d)`;
   3. the pool's own default ([[crates/vercel-core/src/http.rs#DEFAULT_TIMEOUT]], or whatever the consumer configured).
 
+  These bound one HTTP attempt, so a stuck attempt can be retried. A deadline on a whole operation (credential lookup, retries and backoff included) is the caller's: wrap its future in `tokio::time::timeout`, which also cancels the request when it fires; blocking callers set the pool's timeout through `blocking::Context::builder().http_client_builder(..)`. A timed-out mutation may still have been applied.
+
+  vercel-oidc's exchange is the exception to level 2: a fixed 10 s, which a caller needing less wraps in `tokio::time::timeout`.
+
   Levels 1 and 2 are applied with reqwest's per-request timeout, which replaces the pool default in both directions. That is why overrides work on injected and shared pools ([[tests#vercel-core#Per-request timeout overrides pool timeout]]).
-- reqwest cannot unset a pool timeout, only replace it. Requests with a body and downloads replace it with a year-long ceiling and are bounded by inactivity instead ([[blob#Client Configuration#Timeouts]]); bodiless requests keep a total timeout.
+- reqwest cannot unset a pool timeout, only replace it. Blob's requests with a body and its downloads replace it with a year-long ceiling and are bounded by inactivity instead ([[blob#Client Configuration#Timeouts]]); its bodiless requests keep a total timeout. Services whose bodies are small JSON (Drives, the OIDC exchange) keep a total timeout throughout.
 - SDK code applies timeouts per request with `RequestBuilder::timeout`, never by rebuilding the pool, and never adds process-wide clients, pools, caches or `static` mutable state.
 
 ## Retries

@@ -187,9 +187,10 @@ impl DriveClientBuilder {
         self
     }
 
-    /// Per-attempt timeout for every request, overridable per operation.
-    /// Without one, the pool's own timeout applies
+    /// Total timeout for each request attempt, instead of the pool's own
     /// ([`vercel_core::http::DEFAULT_TIMEOUT`] unless configured otherwise).
+    /// A timed-out attempt is retried. For a deadline on a whole operation,
+    /// retries included, wrap its future in `tokio::time::timeout`.
     pub fn timeout(mut self, timeout: Duration) -> Self {
         self.timeout = Some(timeout);
         self

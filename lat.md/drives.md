@@ -48,7 +48,7 @@ Transport failures, `429` and `5xx` are retried twice, mutations included, match
 - Backoff is 400–800 ms, then 800–1600 ms: [[crates/vercel-core/src/retry.rs#RetryPolicy]] with a 400 ms base and its 0–100% jitter reproduces vercel-py's `uniform(0.4, 0.8) * 2^n`.
 - A `429` with a numeric `Retry-After` waits that long instead (vercel-py adds it to the backoff); one over 20 s is returned at once.
 - Other statuses are `Error::Api`, keeping the status, `code`, message and body: `is_not_found()` (`404`), `is_conflict()` (`409`), `code()` for the cause such as `drive_not_initialized`.
-- Requests have no timeout of their own: the pool's applies unless the client or operation sets one ([[api-design#Connection Pools And Timeouts]]). vercel-py has no read timeout by default.
+- Each attempt has the pool's total timeout unless `DriveClientBuilder::timeout` replaces it, like vercel-py's `request_timeout`; a timed-out attempt is retried. There are no per-operation timeouts: calls are small metadata requests, and a whole-operation deadline is `tokio::time::timeout` ([[api-design#Connection Pools And Timeouts]]). vercel-py has no read timeout by default; ours is the pool's 60 s.
 
 ## Mounts
 
