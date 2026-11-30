@@ -22,6 +22,7 @@ blob = ["dep:vercel-blob"]
 blob-blocking = ["blob", "vercel-blob/blocking"]
 drives = ["dep:vercel-drives"]
 oidc = ["dep:vercel-oidc"]
+sandbox = ["dep:vercel-sandbox"]
 
 # --- forwarded to vercel-core (see its docs) --------------------------------
 rustls-aws-lc-rs = ["vercel-core/rustls-aws-lc-rs"]
@@ -37,6 +38,7 @@ system-proxy = ["vercel-core/system-proxy"]
 vercel-blob = { workspace = true, optional = true }
 vercel-drives = { workspace = true, optional = true }
 vercel-oidc = { workspace = true, optional = true }
+vercel-sandbox = { workspace = true, optional = true }
 vercel-core.workspace = true
 
 [lints]

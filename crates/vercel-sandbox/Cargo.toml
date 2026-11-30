@@ -1,0 +1,52 @@
+[package]
+name = "vercel-sandbox"
+description = "Experimental alpha Vercel Sandbox SDK: isolated microVMs for running untrusted code"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+keywords = ["vercel", "sdk", "sandbox", "microvm"]
+categories.workspace = true
+# Not published yet: the crates.io token is scoped to the published crates.
+publish = false
+
+[features]
+default = ["rustls-aws-lc-rs", "native-roots", "webpki-roots", "compression"]
+
+# TLS and protocol features are forwarded to vercel-core; see its docs and
+# lat.md/portability.md for the trade-offs.
+rustls-aws-lc-rs = ["vercel-core/rustls-aws-lc-rs", "vercel-drives/rustls-aws-lc-rs"]
+rustls-ring = ["vercel-core/rustls-ring", "vercel-drives/rustls-ring"]
+native-roots = ["vercel-core/native-roots", "vercel-drives/native-roots"]
+webpki-roots = ["vercel-core/webpki-roots", "vercel-drives/webpki-roots"]
+compression = ["vercel-core/compression", "vercel-drives/compression"]
+http2 = ["vercel-core/http2", "vercel-drives/http2"]
+hickory-dns = ["vercel-core/hickory-dns", "vercel-drives/hickory-dns"]
+system-proxy = ["vercel-core/system-proxy", "vercel-drives/system-proxy"]
+
+[dependencies]
+futures-core.workspace = true
+futures-util.workspace = true
+http.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+vercel-core.workspace = true
+vercel-drives.workspace = true
+
+[dev-dependencies]
+bytes.workspace = true
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "net"] }
+
+[lints]
+workspace = true
+
+[package.metadata.docs.rs]
+features = ["rustls-aws-lc-rs", "native-roots", "webpki-roots", "compression", "http2"]

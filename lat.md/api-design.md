@@ -113,4 +113,7 @@ Intentional interface differences from other-language Vercel SDKs, so future wor
 | `(drive, created)` tuple from `get_or_create_drive` | `GetOrCreateDrive { drive, created }` | Named fields |
 | TS `Drive.list()` awaits the first page and returns it with a paginator (`for await`, `.pages()`, `.toArray()`) | `list()` sends nothing until `.send()`, `.pages()` or `.drives()` is polled; collect with `TryStreamExt::try_collect` | Lazy streams, like every other Rust builder here |
 | `DriveQueryBy*` classes for `query_drives` | `list().sort(SortBy, SortOrder).name_prefix(..)` | Builder setters; a prefix with another order fails as `InvalidInput` |
+| vercel-py sandbox handles that refresh in place and expose every field as a property | `Sandbox`/`Session` handles with `info()` returning a `SandboxInfo`/`SessionInfo` snapshot | Plain values to read and compare; the handle only carries identity and the latest state |
+| vercel-py `SandboxQueryBy*` classes for `query_sandboxes` | `list().sort(..).name_prefix(..).tag(..)` | Builder setters; combinations the classes cannot express fail as `InvalidInput` |
+| vercel-py `Sandbox*` credential classes aliasing the shared ones | `vercel_core::credentials` types used directly | One set of names; nothing sandbox-specific about them |
 | `get(.., { headers })` raw escape hatch | Not offered | Documented as rarely needed and able to override auth; typed setters instead |

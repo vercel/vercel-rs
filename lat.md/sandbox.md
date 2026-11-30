@@ -1,8 +1,8 @@
 # Sandbox
 
-Planning notes for a future `vercel-sandbox` crate: how vercel-py's Sandbox SDK is built, the wire protocol it speaks, the proposed Rust design, and the PR plan.
+Vercel Sandbox: how vercel-py's SDK is built, the wire protocol it speaks, the Rust design, and the PR plan. vercel-sandbox looks up and lists sandboxes so far.
 
-Status: research and plan only. No crate exists yet; nothing here is implemented. Wire facts were read from source and must be re-verified against the reference SDK when each PR starts.
+Status: [[architecture#Crates#vercel-sandbox]] covers the read half of PR 1 of [[sandbox#Plan]]. Everything else here is plan; wire facts were read from source and must be re-verified against the reference SDK when each PR starts.
 
 ## Reference SDKs
 

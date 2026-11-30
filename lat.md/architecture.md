@@ -8,7 +8,7 @@ The first milestone ships only Vercel Blob: [[architecture#Crates#vercel-core]],
 
 Other Vercel services offered by other-language SDKs (cache, functions, projects/deployments API, sandbox, queue, workflow, connect) are deferred. Every SDK client is configured from one shared [[architecture#Crates#vercel-core#Context]]: the environment snapshot, the connection pool, the request being handled and the OIDC token they lead to. OIDC token verification is deferred. vercel-drives manages Drives ([[drives]]), the persistent filesystems sandboxes mount. Blob uses the context's OIDC token with `BLOB_STORE_ID`, or a read-write token ([[blob#Authentication]]).
 
-Sandbox is in planning: [[sandbox]] collects the wire protocol from the TypeScript and Python SDKs and a proposed crate shape. No sandbox crate exists yet.
+vercel-sandbox looks up and lists sandboxes and their sessions ([[sandbox]]); creating and changing them, commands, files, snapshots and PTYs follow the plan there.
 
 ## Workspace Layout
 
@@ -27,6 +27,7 @@ vercel-rs/
     │   └── examples/     # one small runnable program per feature area
     ├── vercel-drives/    # Drives SDK (async + `blocking` feature)
     ├── vercel-oidc/      # OIDC token exchange
+    ├── vercel-sandbox/   # Sandbox SDK (async; lookups so far)
     └── vercel/           # facade, re-exports behind features
 ```
 
@@ -194,7 +195,19 @@ The Vercel Drives SDK, behaviour in [[drives]]. It lives in `crates/vercel-drive
 - `ops`: one request builder per operation (`get`, `get_or_create`, `fork`, `delete`, `list`), each with `send()` and `IntoFuture`; `pages` has the `ListPages` and `ListDrives` streams (built with `try_unfold`).
 - `credentials`: `DriveCredentials` and their providers, aliases and re-exports of core's [[architecture#Crates#vercel-core#Project Credentials]] ([[drives#Authentication]]). `types`: `Drive`, `GetOrCreateDrive`, `ListPage`, `SortBy`/`SortOrder`, `DriveMount`/`MountMode`; core's `Region` is re-exported. `error`: one `Error` enum.
 
-It is a crate of its own, not part of a future sandbox crate, as in vercel-py and TypeScript: Drives are managed without a sandbox, and the sandbox crate will depend on it for mounts. Example: `manage`. It has `publish = false` until the crates.io token covers its name.
+It is a crate of its own, not part of the sandbox crate, as in vercel-py and TypeScript: Drives are managed without a sandbox, and vercel-sandbox depends on it for mounts. Example: `manage`. It has `publish = false` until the crates.io token covers its name.
+
+### vercel-sandbox
+
+The Vercel Sandbox SDK, behaviour and plan in [[sandbox]]. It lives in `crates/vercel-sandbox`, is imported as `vercel_sandbox`, and so far looks up and lists sandboxes and sessions.
+
+- `client`: [[crates/vercel-sandbox/src/client.rs#SandboxClient]] and its builder (API URL, credentials, timeout, retry). Credentials are core's [[architecture#Crates#vercel-core#Project Credentials]] under their own names.
+- `request`: the one path every call takes, as in vercel-drives, with the project where each endpoint wants it (`projectId`, `project`, or nowhere) and a 4 MiB response cap.
+- `handle`: the [[crates/vercel-sandbox/src/handle.rs#Sandbox]] and [[crates/vercel-sandbox/src/handle.rs#Session]] handles, which carry identity and the latest `SandboxInfo`/`SessionInfo`.
+- `ops`: request builders (`get`, `list`, `session`, `sessions`), each with `send()` and `IntoFuture`; `pages` has the page and item streams for both listings.
+- `types`: `SandboxInfo`, `SessionInfo`, `Status`, `StopReason`, `Route`, `Mount`, `SortBy`/`SortOrder`. `error`: one `Error` enum.
+
+It depends on vercel-drives for `MountMode`, and re-exports that crate as `vercel_sandbox::vercel_drives` rather than its items. `request`'s retry classifier and bounded read duplicate vercel-drives'; they move to core when a third crate needs them. There is no blocking mirror yet, and it has `publish = false`.
 
 ### vercel-oidc
 
@@ -204,7 +217,7 @@ It lives in `crates/vercel-oidc` and is imported as `vercel_oidc`. No service cr
 
 ### vercel facade
 
-The `vercel` crate re-exports service crates behind cargo features (`blob`, default, `drives` and `oidc`), so users can depend on one crate and pick services.
+The `vercel` crate re-exports service crates behind cargo features (`blob`, default, `drives`, `oidc` and `sandbox`), so users can depend on one crate and pick services.
 
 It currently has `publish = false`: initial [[releases]] ship only vercel-core and vercel-blob. The facade remains available inside the workspace until its publication is explicitly enabled.
 

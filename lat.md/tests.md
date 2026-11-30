@@ -615,3 +615,29 @@ Guards that keep what users see on crates.io and docs.rs consistent with the rel
 ### Prerelease docs carry the experimental notice
 
 While the shared workspace version is a prerelease, every README, crate-root doc and Cargo `description` says "experimental alpha"; on a stable version none of them may, so promotion must remove it ([[releases#Experimental Notice]]).
+
+## vercel-sandbox
+
+Wire-level tests of the Sandbox client against a scripted local Sandbox API; behaviour follows [[sandbox]].
+
+### Get decodes the sandbox, its session and routes
+
+`get` sends `teamId`, `projectId` and `resume=false` with a bearer token, the SDK user agent and no body, and decodes the sandbox, its session and routes; fields the sandbox leaves out come from its session.
+
+Names are percent-encoded as one segment, and a missing sandbox is a `404` that keeps its code and message.
+
+### Listings follow the cursor
+
+`list().sandboxes()` sends nothing until polled, scopes with `project`, repeats limit and sort on every page and stops at an empty page; a prefix defaults to name order and a tag to creation order, and other combinations are refused.
+
+### Sessions are listed and fetched by id
+
+`session(id)` percent-encodes the id and sends only `teamId`; `sessions()` filters by sandbox name and order; unknown stop reasons are kept; a reply about another session is refused.
+
+### Transient sandbox failures are retried twice
+
+`500`, `503` and `429` succeed on the third attempt; a `Retry-After` above 20 s and a malformed success are not retried.
+
+### Sandbox futures are Send and 'static
+
+Client, sandbox and session futures can be `tokio::spawn`ed after their handles are dropped ([[api-design#Rust Idioms]]).
