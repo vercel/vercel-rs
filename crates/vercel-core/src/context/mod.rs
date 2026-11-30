@@ -32,7 +32,7 @@ use crate::{Error, Result, TlsConfig, Token};
 #[cfg(feature = "local-refresh")]
 mod dirs;
 mod file;
-mod jwt;
+pub(crate) mod jwt;
 #[cfg(feature = "local-refresh")]
 mod refresh;
 

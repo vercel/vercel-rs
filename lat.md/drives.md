@@ -28,12 +28,11 @@ The public Drives API lives under `<api_url>/v1/drives` (default `https://api.ve
 
 Requests send `Authorization: Bearer <token>` with the team and project the credentials name, so Drives always belong to the project the credentials resolve to.
 
-[[crates/vercel-drives/src/credentials.rs#DefaultCredentials]] resolves them once per operation from the client's context, as vercel-py's `get_credentials` does:
+They are core's [[architecture#Crates#vercel-core#Project Credentials]]: `DefaultCredentials` resolves them once per operation from the client's context, from the OIDC token with ids from the environment or its claims, else `VERCEL_TOKEN` with both ids, else `MissingCredentials`.
 
-1. The context's OIDC token ([[architecture#Crates#vercel-core#Context#OIDC Token Chain]]), for `VERCEL_PROJECT_ID` and `VERCEL_TEAM_ID` when both are set, else for its `project_id` and `owner_id` claims (read without verification). A token naming neither is `MissingCredentials`, not a fallback.
-2. With no OIDC token, `VERCEL_TOKEN` with both ids.
-
-Anything else is `MissingCredentials`, saying to run `vercel link` and `vercel env pull` or set the three variables. `DriveClientBuilder::credentials` takes fixed `DriveCredentials` or any `DriveCredentialsProvider` (`credentials::from_fn`), called with the client's context. `with_context` gives a request's copy, whose `x-vercel-oidc-token` is then used.
+- `credentials::DriveCredentials` is an alias of core's `ProjectCredentials` and `DriveCredentialsProvider` a re-export of `ProjectCredentialsProvider`; `from_fn`, `FnCredentials`, `DefaultCredentials` and the variable names are re-exported unchanged. The sandbox crate will use the same types.
+- `DriveClientBuilder::credentials` takes fixed `DriveCredentials` or any `DriveCredentialsProvider` (`credentials::from_fn`), called with the client's context. `with_context` gives a request's copy, whose `x-vercel-oidc-token` is then used.
+- Providers return `vercel_core::Result`; their errors surface as `Error::Core`, so `is_missing_credentials()` holds for the default chain and custom providers alike.
 
 ## Regions
 

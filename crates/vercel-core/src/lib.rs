@@ -27,6 +27,9 @@
 //!   services supply only the [`RetryDecision`] classifier.
 //! - [`Token`] / [`TokenProvider`]: zeroizing, redacted credentials, resolved
 //!   per request; [`mod@env`] reads secrets from the environment without copies.
+//! - [`ProjectCredentials`](credentials::ProjectCredentials) and its
+//!   providers ([`credentials`]): a token with the team and project it is
+//!   for, resolved per operation for project-scoped services.
 //! - [`enum@Error`] / [`ApiError`]: shared error types.
 //!
 //! # Features
@@ -54,6 +57,7 @@ pub mod agent;
 #[cfg_attr(docsrs, doc(cfg(feature = "blocking")))]
 pub mod blocking;
 pub mod context;
+pub mod credentials;
 pub mod env;
 pub mod error;
 pub mod http;

@@ -2089,7 +2089,6 @@ dependencies = [
  "hyper",
  "hyper-util",
  "reqwest",
- "secrecy",
  "serde",
  "serde_json",
  "thiserror",

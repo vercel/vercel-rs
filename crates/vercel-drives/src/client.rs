@@ -142,7 +142,7 @@ impl DriveClient {
 
     pub(crate) fn credentials(
         &self,
-    ) -> impl Future<Output = Result<DriveCredentials>> + Send + 'static + use<> {
+    ) -> impl Future<Output = vercel_core::Result<DriveCredentials>> + Send + 'static + use<> {
         self.inner.credentials.credentials(&self.context)
     }
 }

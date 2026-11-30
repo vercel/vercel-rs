@@ -1,4 +1,4 @@
-//! A JWT's expiry, read without verifying the token.
+//! A JWT's claims, read without verifying the token.
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -6,7 +6,7 @@ use base64::Engine as _;
 use base64::alphabet;
 use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
 use secrecy::zeroize::Zeroizing;
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use crate::Token;
 
@@ -25,6 +25,24 @@ const STANDARD: GeneralPurpose = GeneralPurpose::new(
 #[derive(Debug)]
 pub(crate) struct NotJwt;
 
+fn decode(payload: &str) -> Option<Map<String, Value>> {
+    let bytes = Zeroizing::new(
+        URL_SAFE
+            .decode(payload)
+            .or_else(|_| STANDARD.decode(payload))
+            .ok()?,
+    );
+    match serde_json::from_slice(&bytes) {
+        Ok(Value::Object(claims)) => Some(claims),
+        _ => None,
+    }
+}
+
+/// The claims in the token's second segment, if they are a JSON object.
+pub(crate) fn claims(token: &Token) -> Option<Map<String, Value>> {
+    decode(token.expose().split('.').nth(1)?)
+}
+
 /// The token's `exp`; `Ok(None)` when it has none, or an out-of-range one.
 pub(crate) fn expires_at(token: &Token) -> Result<Option<SystemTime>, NotJwt> {
     let mut parts = token.expose().split('.');
@@ -33,15 +51,7 @@ pub(crate) fn expires_at(token: &Token) -> Result<Option<SystemTime>, NotJwt> {
     else {
         return Err(NotJwt);
     };
-    let bytes = Zeroizing::new(
-        URL_SAFE
-            .decode(payload)
-            .or_else(|_| STANDARD.decode(payload))
-            .map_err(|_| NotJwt)?,
-    );
-    let Ok(Value::Object(claims)) = serde_json::from_slice(&bytes) else {
-        return Err(NotJwt);
-    };
+    let claims = decode(payload).ok_or(NotJwt)?;
     Ok(claims
         .get("exp")
         .and_then(Value::as_f64)

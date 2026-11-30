@@ -168,6 +168,18 @@ With `VERCEL` set, local refresh is skipped: no project walk and no CLI run.
 
 A minted token is written to a new `0600` file in a `0700` directory and renamed over the cache entry, so another local user never gets a window to open it and no temporary files remain.
 
+### Project Credentials
+
+The credentials project-scoped services share ([[architecture#Crates#vercel-core#Project Credentials]]).
+
+#### Default project credentials follow the OIDC token
+
+The OIDC token comes with the team and project its claims name, or both environment ids when both are set; a request context's token wins; `VERCEL_TOKEN` with both ids is used only without an OIDC token.
+
+#### Missing project credentials name the fix
+
+No token, or `VERCEL_TOKEN` without both ids, is `MissingCredentials` naming `vercel env pull`; an OIDC token naming no project is `MissingCredentials` too, never a fallback to `VERCEL_TOKEN`.
+
 ### Blocking Context
 
 The blocking context and its runtime ([[architecture#Crates#vercel-core#Blocking Context]]).
@@ -229,6 +241,8 @@ A non-JSON body, the wrong envelope, or a Drive missing required fields is `Erro
 ### Default credentials follow the OIDC token
 
 The OIDC token is sent for the team and project its claims name, or both environment ids when set; `VERCEL_TOKEN` is used only without one; a request context sends its own token; missing pieces fail before any request ([[drives#Authentication]]).
+
+The chain itself is specified in [[tests#vercel-core#Project Credentials]]; this covers what Drives sends.
 
 ### Futures are Send and 'static
 

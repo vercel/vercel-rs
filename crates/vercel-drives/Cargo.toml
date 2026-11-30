@@ -30,18 +30,17 @@ hickory-dns = ["vercel-core/hickory-dns"]
 system-proxy = ["vercel-core/system-proxy"]
 
 [dependencies]
-base64.workspace = true
 futures-core.workspace = true
 futures-util.workspace = true
 http.workspace = true
 reqwest.workspace = true
-secrecy.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 vercel-core.workspace = true
 
 [dev-dependencies]
+base64.workspace = true
 bytes.workspace = true
 http-body-util.workspace = true
 hyper.workspace = true
