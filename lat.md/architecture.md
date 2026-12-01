@@ -4,9 +4,9 @@ vercel-rs is a Cargo workspace of small, focused SDK crates for Vercel services.
 
 ## Scope
 
-The first milestone ships only Vercel Blob: [[architecture#Crates#vercel-core]], [[architecture#Crates#vercel-blob]] and the [[architecture#Crates#vercel facade]].
+The first milestone ships only Vercel Blob: [[architecture#Crates#vercel-core]], [[architecture#Crates#vercel-blob]] and the [[architecture#Crates#vercel facade]]. [[architecture#Crates#vercel-oidc]] (OIDC token exchange) is in the workspace but not yet published.
 
-Other Vercel services offered by other-language SDKs (cache, functions, projects/deployments API, sandbox, queue, workflow, connect) are deferred. Every SDK client is configured from one shared [[architecture#Crates#vercel-core#Context]]: the environment snapshot, the connection pool, the request being handled and the OIDC token they lead to. OIDC exchange and verification are deferred. Blob uses the context's OIDC token with `BLOB_STORE_ID`, or a read-write token ([[blob#Authentication]]).
+Other Vercel services offered by other-language SDKs (cache, functions, projects/deployments API, sandbox, queue, workflow, connect) are deferred. Every SDK client is configured from one shared [[architecture#Crates#vercel-core#Context]]: the environment snapshot, the connection pool, the request being handled and the OIDC token they lead to. OIDC token verification is deferred. Blob uses the context's OIDC token with `BLOB_STORE_ID`, or a read-write token ([[blob#Authentication]]).
 
 Sandbox is in planning: [[sandbox]] collects the wire protocol from the TypeScript and Python SDKs and a proposed crate shape. No sandbox crate exists yet.
 
@@ -25,6 +25,7 @@ vercel-rs/
     ├── vercel-blob/      # Blob SDK (async + `blocking` feature)
     │   ├── tests/        # wire-level tests against a scripted local server
     │   └── examples/     # one small runnable program per feature area
+    ├── vercel-oidc/      # OIDC token exchange
     └── vercel/           # facade, re-exports behind features
 ```
 
@@ -32,7 +33,7 @@ This mirrors google-cloud-rust (shared `gax` core + per-service crates) and asyn
 
 ## Crates
 
-Each crate has a single responsibility; the dependency graph is `vercel` → `vercel-blob` → `vercel-core`.
+Each crate has a single responsibility; the dependency graph is `vercel` → `vercel-blob`, `vercel-oidc` → `vercel-core`.
 
 ### vercel-core
 
@@ -40,7 +41,7 @@ Shared plumbing: HTTP client construction, TLS selection, retry/backoff, redacte
 
 It owns the [[portability#TLS]] decisions so every service crate inherits the same portable defaults. It must stay small: no service-specific logic, no serde derive, and only tokio's timer (for retry sleeps) and `fs` (for the OIDC token file).
 
-- `http`: [[crates/vercel-core/src/http.rs#builder]] and [[crates/vercel-core/src/http.rs#build_client]] create connection pools with SDK defaults (TLS, response decompression with the `compression` feature, 60 s total request timeout, 10 s connect timeout); see [[api-design#Connection Pools And Timeouts]]. `user_agent` appends the detected coding agent.
+- `http`: [[crates/vercel-core/src/http.rs#builder]] and [[crates/vercel-core/src/http.rs#build_client]] create connection pools with SDK defaults (TLS, response decompression with the `compression` feature, 60 s total request timeout, 10 s connect timeout); see [[api-design#Connection Pools And Timeouts]]. `user_agent` appends the detected coding agent. [[crates/vercel-core/src/http.rs#read_capped]] reads a body until it passes a limit, telling the caller whether it stopped early; each service decides whether that is an error.
 - `tls`: [[crates/vercel-core/src/tls.rs#TlsConfig]] (host roots, extra roots, fallback).
 - `retry`: [[crates/vercel-core/src/retry.rs#RetryPolicy#run]] drives retries with capped exponential backoff and 0–100% jitter. It is built on `backon`, which stays out of the public API. Services pass only a classifier returning a [[crates/vercel-core/src/retry.rs#RetryDecision]] (stop / retry / retry after a server delay). reqwest's built-in protocol-level retries stay enabled underneath.
 - `token`: [[crates/vercel-core/src/token.rs#Token]] (zeroized on drop, redacted `Debug`; see [[standards#Secrets Handling]]) and [[crates/vercel-core/src/token.rs#TokenProvider]], resolved before every attempt.
@@ -51,7 +52,7 @@ It owns the [[portability#TLS]] decisions so every service crate inherits the sa
 
 vercel-core holds no global state: there is no process-wide pool. Blocking clients share the pool of a [[architecture#Crates#vercel-core#Blocking Context]], built on that context's runtime, so pooled connections never outlive the runtime that drives them.
 
-vercel-blob's transfer plumbing (`idle` timeouts, `progress`, `StreamBody`, capped body reads) is service-agnostic by design but stays in vercel-blob. It uses Blob's error variants and Blob-specific limits (the storage allowance), so moving it now would grow core's public API for one consumer. It moves to core, with its own error type, when a second service crate streams bodies.
+vercel-blob's transfer plumbing (`idle` timeouts, `progress`, `StreamBody`) is service-agnostic by design but stays in vercel-blob. It uses Blob's error variants and Blob-specific limits (the storage allowance), so moving it now would grow core's public API for one consumer. It moves to core, with its own error type, when a second service crate streams bodies.
 
 #### Environment Snapshot
 
@@ -122,13 +123,19 @@ Examples, one per feature area so each stays short: `quickstart`, `upload_option
 
 Still planned: see [[blob#Implementation Status]].
 
+### vercel-oidc
+
+Vercel OIDC for applications: exchanging the context's OIDC token for one with another audience; behaviour follows [[oidc]].
+
+It lives in `crates/vercel-oidc` and is imported as `vercel_oidc`. No service crate depends on it: core finds the token SDK clients authenticate with, and exchanging it is what applications do. It has `publish = false` until the crates.io token covers the name.
+
 ### vercel facade
 
-The `vercel` crate re-exports service crates behind cargo features (`blob` today), so users can depend on one crate and pick services.
+The `vercel` crate re-exports service crates behind cargo features (`blob`, default, and `oidc`), so users can depend on one crate and pick services.
 
 It currently has `publish = false`: initial [[releases]] ship only vercel-core and vercel-blob. The facade remains available inside the workspace until its publication is explicitly enabled.
 
-It contains no logic of its own: `vercel::blob` is `vercel_blob` and `vercel::core` is `vercel_core`. `blob-blocking` enables the blocking API; TLS, compression and protocol features are forwarded to vercel-core.
+It contains no logic of its own: `vercel::blob` is `vercel_blob`, `vercel::oidc` is `vercel_oidc` and `vercel::core` is `vercel_core`. `blob-blocking` enables the blocking API; TLS, compression and protocol features are forwarded to vercel-core.
 
 ## Interface Shape
 

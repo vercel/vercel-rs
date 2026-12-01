@@ -20,6 +20,7 @@ categories = ["api-bindings", "web-programming"]
 # --- internal crates -------------------------------------------------------
 vercel-core = { path = "crates/vercel-core", version = "=0.1.0-alpha.1", default-features = false }
 vercel-blob = { path = "crates/vercel-blob", version = "=0.1.0-alpha.1", default-features = false }
+vercel-oidc = { path = "crates/vercel-oidc", version = "=0.1.0-alpha.1", default-features = false }
 
 # --- third party (pure Rust, musl-friendly) ---------------------------------
 # Decoding JWT segments (already in the graph via hyper-util).

@@ -26,6 +26,10 @@ A server that accepts the connection but never responds fails the request with a
 
 A request-level timeout replaces the pool default in both directions (longer and shorter), so SDK and consumer timeouts work on shared or injected pools.
 
+### Capped body reads stop at the limit
+
+`read_capped` appends a body that fits `limit` (exactly, or with room to spare) whole and reports it complete; a longer one is reported incomplete, keeping the whole chunk that crossed the limit. Bytes already in the buffer don't count.
+
 ### Retries with capped exponential backoff
 
 `RetryPolicy::run` retries until success, a `Stop` decision, or `max_retries`, returning the last error. Waits double from the base, are capped (a base above the cap is clamped), and carry 0–100% jitter.
@@ -113,6 +117,34 @@ A blocking context's `with_headers` copy shares its runtime and sees the request
 #### Blocking calls from any blocking runtime fail fast
 
 A blocking call made on a blocking runtime's thread fails at once with a configuration error, whether it targets that runtime or another context's, instead of deadlocking.
+
+## vercel-oidc
+
+Token exchange against a scripted OIDC issuer ([[oidc#Token Exchange]]).
+
+### Exchanges the context's token for an audience
+
+The context's token, from the environment or a request's context, is posted to `/~token` with the audience and `jti`, and the issuer's token is returned; each call exchanges again, and an issuer URL with a path keeps it.
+
+### Exchange failures keep their status
+
+A `503` is retried; a `400` is not, and keeps its status and message; failures that outlast the retries are `CredentialsUnavailable`.
+
+### A given token is exchanged without a lookup
+
+A token given with `.token(t)` is exchanged even when the context has none; without one, a context with no token reports missing credentials and sends nothing.
+
+### Malformed responses are decode errors
+
+A success response with no token, an empty token, invalid JSON or a body over 64 KiB is a `Decode` error and not retried; an oversized error body is truncated and keeps its status.
+
+### Rate limits wait for Retry-After
+
+A `429` with `Retry-After` is retried after the server's delay, not the backoff's, and the retry's token is returned.
+
+### Exchange requests redact their token
+
+An exchange request's `Debug` shows its audience but not a token given with `.token(t)`.
 
 ## vercel-blob
 

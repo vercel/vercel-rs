@@ -18,6 +18,7 @@
 //! | Feature | Default | Service |
 //! |---|---|---|
 //! | `blob` | yes | [`blob`]: Vercel Blob object storage (`vercel-blob`) |
+//! | `oidc` | | `oidc`: exchanging Vercel OIDC tokens for other audiences (`vercel-oidc`) |
 //!
 //! TLS, compression and protocol features (`rustls-aws-lc-rs`, `rustls-ring`,
 //! `native-roots`, `webpki-roots`, `compression`, `http2`, `hickory-dns`,
@@ -39,6 +40,10 @@ pub use vercel_core as core;
 /// Vercel Blob object storage.
 #[cfg(feature = "blob")]
 pub use vercel_blob as blob;
+
+/// Vercel OIDC: exchanging tokens for other audiences.
+#[cfg(feature = "oidc")]
+pub use vercel_oidc as oidc;
 
 /// The README's examples compile.
 #[cfg(all(doctest, feature = "blob"))]

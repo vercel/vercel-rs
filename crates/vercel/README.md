@@ -15,6 +15,7 @@ so builds only compile what they use.
 |---|---|---|
 | `blob` | yes | [Vercel Blob](https://docs.rs/vercel-blob) object storage |
 | `blob-blocking` | | Vercel Blob's synchronous API |
+| `oidc` | | [Vercel OIDC](https://vercel.com/docs/oidc) token exchange |
 
 ```rust,no_run
 # async fn run() -> vercel::blob::Result<()> {
