@@ -162,18 +162,12 @@ async fn exchange_once(request: reqwest::RequestBuilder) -> Result<Token, Failur
     let mut response = request.send().await.map_err(transport)?;
     let status = response.status();
     let mut body = Zeroizing::new(Vec::new());
-    let mut truncated = false;
-    while let Some(chunk) = response.chunk().await.map_err(transport)? {
-        let room = MAX_RESPONSE_BYTES - body.len();
-        body.extend_from_slice(chunk.get(..room).unwrap_or(&chunk));
-        if chunk.len() > room {
-            truncated = true;
-            break;
-        }
-    }
+    let complete = vercel_core::http::read_capped(&mut response, MAX_RESPONSE_BYTES, &mut body)
+        .await
+        .map_err(transport)?;
     if status.is_success() {
         let decode = |err| Failure::Stop(Error::Decode(err));
-        if truncated {
+        if !complete {
             return Err(decode(serde_json::Error::custom(
                 "the OIDC token exchange response is too large",
             )));

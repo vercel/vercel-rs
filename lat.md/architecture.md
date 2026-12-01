@@ -41,7 +41,7 @@ Shared plumbing: HTTP client construction, TLS selection, retry/backoff, redacte
 
 It owns the [[portability#TLS]] decisions so every service crate inherits the same portable defaults. It must stay small: no service-specific logic, no serde derive, and only tokio's timer (for retry sleeps) and `fs` (for the OIDC token file).
 
-- `http`: [[crates/vercel-core/src/http.rs#builder]] and [[crates/vercel-core/src/http.rs#build_client]] create connection pools with SDK defaults (TLS, response decompression with the `compression` feature, 60 s total request timeout, 10 s connect timeout); see [[api-design#Connection Pools And Timeouts]]. `user_agent` appends the detected coding agent.
+- `http`: [[crates/vercel-core/src/http.rs#builder]] and [[crates/vercel-core/src/http.rs#build_client]] create connection pools with SDK defaults (TLS, response decompression with the `compression` feature, 60 s total request timeout, 10 s connect timeout); see [[api-design#Connection Pools And Timeouts]]. `user_agent` appends the detected coding agent. [[crates/vercel-core/src/http.rs#read_capped]] reads a body until it passes a limit, telling the caller whether it stopped early; each service decides whether that is an error.
 - `tls`: [[crates/vercel-core/src/tls.rs#TlsConfig]] (host roots, extra roots, fallback).
 - `retry`: [[crates/vercel-core/src/retry.rs#RetryPolicy#run]] drives retries with capped exponential backoff and 0–100% jitter. It is built on `backon`, which stays out of the public API. Services pass only a classifier returning a [[crates/vercel-core/src/retry.rs#RetryDecision]] (stop / retry / retry after a server delay). reqwest's built-in protocol-level retries stay enabled underneath.
 - `token`: [[crates/vercel-core/src/token.rs#Token]] (zeroized on drop, redacted `Debug`; see [[standards#Secrets Handling]]) and [[crates/vercel-core/src/token.rs#TokenProvider]], resolved before every attempt.
@@ -52,7 +52,7 @@ It owns the [[portability#TLS]] decisions so every service crate inherits the sa
 
 vercel-core holds no global state: there is no process-wide pool. Blocking clients share the pool of a [[architecture#Crates#vercel-core#Blocking Context]], built on that context's runtime, so pooled connections never outlive the runtime that drives them.
 
-vercel-blob's transfer plumbing (`idle` timeouts, `progress`, `StreamBody`, capped body reads) is service-agnostic by design but stays in vercel-blob. It uses Blob's error variants and Blob-specific limits (the storage allowance), so moving it now would grow core's public API for one consumer. It moves to core, with its own error type, when a second service crate streams bodies.
+vercel-blob's transfer plumbing (`idle` timeouts, `progress`, `StreamBody`) is service-agnostic by design but stays in vercel-blob. It uses Blob's error variants and Blob-specific limits (the storage allowance), so moving it now would grow core's public API for one consumer. It moves to core, with its own error type, when a second service crate streams bodies.
 
 #### Environment Snapshot
 

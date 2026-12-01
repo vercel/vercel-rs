@@ -26,6 +26,10 @@ A server that accepts the connection but never responds fails the request with a
 
 A request-level timeout replaces the pool default in both directions (longer and shorter), so SDK and consumer timeouts work on shared or injected pools.
 
+### Capped body reads stop at the limit
+
+`read_capped` appends a body that fits `limit` (exactly, or with room to spare) whole and reports it complete; a longer one is reported incomplete, keeping the whole chunk that crossed the limit. Bytes already in the buffer don't count.
+
 ### Retries with capped exponential backoff
 
 `RetryPolicy::run` retries until success, a `Stop` decision, or `max_retries`, returning the last error. Waits double from the base, are capped (a base above the cap is clamped), and carry 0–100% jitter.

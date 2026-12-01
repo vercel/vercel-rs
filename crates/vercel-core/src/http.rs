@@ -110,6 +110,26 @@ pub fn build_client_with_tls(tls_config: &TlsConfig) -> Result<reqwest::Client> 
     Ok(builder_with_tls(tls_config)?.build()?)
 }
 
+/// Appends the response body to `buf` until it ends or `buf` has grown by
+/// more than `limit`; returns `false` in the second case, so callers can
+/// either fail or keep the start (as for error bodies). Whole chunks are
+/// appended, so `buf` may overshoot by up to one chunk, and nothing read is
+/// dropped: later chunks are still in `response`.
+pub async fn read_capped(
+    response: &mut reqwest::Response,
+    limit: usize,
+    buf: &mut Vec<u8>,
+) -> Result<bool, reqwest::Error> {
+    let limit = buf.len().saturating_add(limit);
+    while let Some(chunk) = response.chunk().await? {
+        buf.extend_from_slice(&chunk);
+        if buf.len() > limit {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 #[cfg(test)]
 mod tests {
     use std::net::SocketAddr;
@@ -212,5 +232,27 @@ mod tests {
         .unwrap_err();
         assert!(err.is_timeout(), "{err:?}");
         assert!(started.elapsed() < Duration::from_secs(2));
+    }
+
+    // @lat: [[tests#vercel-core#Capped body reads stop at the limit]]
+    #[tokio::test]
+    async fn capped_body_reads_stop_at_the_limit() {
+        let response = |body: &'static str| reqwest::Response::from(http::Response::new(body));
+        for (body, limit, complete, read) in [
+            ("hello", 10, true, "hello"),
+            ("hello", 5, true, "hello"),
+            ("hello", 3, false, "hello"),
+            ("", 0, true, ""),
+        ] {
+            let mut buf = b">".to_vec();
+            let got = read_capped(&mut response(body), limit, &mut buf)
+                .await
+                .unwrap();
+            assert_eq!(
+                (got, &buf[1..]),
+                (complete, read.as_bytes()),
+                "{body:?}, {limit}"
+            );
+        }
     }
 }

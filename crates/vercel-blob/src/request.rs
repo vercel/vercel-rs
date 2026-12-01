@@ -346,25 +346,16 @@ pub(crate) async fn read_body(mut response: reqwest::Response, limit: usize) -> 
         return Err(Error::ResponseTooLarge { limit });
     }
     let mut buf = Vec::new();
-    while let Some(chunk) = response.chunk().await? {
-        if buf.len() + chunk.len() > limit {
-            return Err(Error::ResponseTooLarge { limit });
-        }
-        buf.extend_from_slice(&chunk);
+    if !vercel_core::http::read_capped(&mut response, limit, &mut buf).await? {
+        return Err(Error::ResponseTooLarge { limit });
     }
     Ok(buf.into())
 }
 
-/// Reads at most [`MAX_ERROR_BYTES`] of an error body; the rest is dropped.
+/// Reads an error body until it passes [`MAX_ERROR_BYTES`]; the rest is dropped.
 pub(crate) async fn read_error_body(mut response: reqwest::Response) -> Result<Bytes> {
     let mut buf = Vec::new();
-    while let Some(chunk) = response.chunk().await? {
-        let room = MAX_ERROR_BYTES - buf.len();
-        buf.extend_from_slice(chunk.get(..room.min(chunk.len())).unwrap_or_default());
-        if buf.len() >= MAX_ERROR_BYTES {
-            break;
-        }
-    }
+    vercel_core::http::read_capped(&mut response, MAX_ERROR_BYTES, &mut buf).await?;
     Ok(buf.into())
 }
 
