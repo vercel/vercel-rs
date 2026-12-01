@@ -7,7 +7,7 @@
 #
 # Setup:
 #
-# 1. Commit lat-preview/vercel.json containing { "ignoreCommand": "exit 0" } to
+# 1. Commit lat.md/vercel.toml containing `ignoreCommand = "exit 0"` to
 #    the default branch. Vercel deploys every push to every linked project; this
 #    makes the preview project skip all normal branches. The artifact branches
 #    get the real build config, written by this workflow.
@@ -16,7 +16,7 @@
 #    Installed GitHub Apps -> Vercel -> Configure; "Authorized" apps don't count).
 #
 # 3. Create a Vercel project linked to the repo with Root Directory set to
-#    `lat-preview`. Leave the build settings alone (they come from vercel.json), but
+#    `lat.md`. Leave the build settings alone (they come from vercel.json), but
 #    enable GitHub Deployments for the project (in its Git settings; via the API
 #    it's gitProviderOptions.createDeployments = "enabled"). New projects have it
 #    off, and it's the only token-free way the workflow can learn the preview URL.
@@ -77,12 +77,12 @@ jobs:
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
-          mkdir -p "$RUNNER_TEMP/site/lat-preview"
+          mkdir -p "$RUNNER_TEMP/site/lat.md"
           npx --yes lat.md@0.13.12 ui build static \
             "$RUNNER_TEMP/public" --git-diff "$BASE_SHA"
-          tar -czf "$RUNNER_TEMP/site/lat-preview/site.tar.gz" -C "$RUNNER_TEMP/public" .
+          tar -czf "$RUNNER_TEMP/site/lat.md/site.tar.gz" -C "$RUNNER_TEMP/public" .
           echo '{"git":{"deploymentEnabled":{"lat-preview-pr/**":false}}}' > "$RUNNER_TEMP/site/vercel.json"
-          cat > "$RUNNER_TEMP/site/lat-preview/vercel.json" <<'EOF'
+          cat > "$RUNNER_TEMP/site/lat.md/vercel.json" <<'EOF'
           {
             "framework": null,
             "installCommand": "true",
