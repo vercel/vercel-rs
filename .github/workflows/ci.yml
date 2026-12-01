@@ -220,7 +220,7 @@ jobs:
           node-version: 22
           package-manager-cache: false
       - name: lat check
-        run: npx --yes lat.md@0.12.2 check
+        run: npx --yes lat.md@0.13.12 check
 
   zizmor:
     name: workflow security (zizmor)

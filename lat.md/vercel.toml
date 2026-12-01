@@ -1,0 +1,4 @@
+# Skip all builds for a lat.md PR preview deploy on this subdirectory
+# on normal branches. The lat-preview action will push new branches
+# that overwrite this file for its previews.
+ignoreCommand = "exit 0"
