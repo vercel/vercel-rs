@@ -829,8 +829,8 @@ async fn a_stopped_sandbox_is_resumed_once() {
         ("GET", 0) => reply(200, sandbox_json("sbx_1", "running")),
         ("GET", _) => reply(200, sandbox_json("sbx_2", "running")),
         _ if request.path.contains("/sbx_1/") => reply(410, error_json("sandbox_stopped")),
-        _ if request.path.contains("/sbx_2/") => session_reply("sbx_2", "running"),
-        _ => reply(422, error_json("sandbox_stopping")),
+        _ if request.path.ends_with("/stop") => session_reply("sbx_2", "stopped"),
+        _ => session_reply("sbx_2", "running"),
     })
     .await;
     let sandboxes = client(&api);
@@ -881,6 +881,28 @@ async fn a_stopped_sandbox_is_resumed_once() {
     assert_eq!(
         api.last().query[2],
         ("resume".to_owned(), "true".to_owned())
+    );
+
+    // A session known to have ended is not tried: after a stop, the next
+    // operation resumes first.
+    sandbox.stop().await.unwrap();
+    let before = api.requests().len();
+    let session = sandbox
+        .extend_execution_time_limit(Duration::from_secs(60))
+        .await
+        .unwrap();
+    assert_eq!(session.id, "sbx_2");
+    let requests = api.requests();
+    let sent: Vec<_> = requests[before..]
+        .iter()
+        .map(|r| (r.method.as_str(), r.path.as_str()))
+        .collect();
+    assert_eq!(
+        sent,
+        [
+            ("GET", "/v2/sandboxes/preview"),
+            ("POST", "/v2/sandboxes/sessions/sbx_2/extend-timeout"),
+        ]
     );
 
     // The second failure is returned: one resume, one more try.

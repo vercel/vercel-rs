@@ -205,12 +205,20 @@ impl Sandbox {
 
     // @lat: [[sandbox#Wire Protocol#Errors And Lifecycle]]
     /// Runs `op` on the current session; if that session is gone, resumes
-    /// the sandbox and runs it once more on the new one.
+    /// the sandbox and runs it once more on the new one. A session already
+    /// known to have ended is not tried: the sandbox is resumed first.
     pub(crate) async fn with_session<T, F, Fut>(&self, op: F) -> Result<T>
     where
         F: Fn(String) -> Fut,
         Fut: Future<Output = Result<T>>,
     {
+        let known_stopped = matches!(
+            lock(&self.shared.info).effective_status(),
+            Some(Status::Stopped | Status::Failed | Status::Aborted)
+        );
+        if known_stopped {
+            self.resume(Some(self.current_session_id())).await?;
+        }
         let id = self.current_session_id();
         match op(id.clone()).await {
             Err(err) if err.is_session_gone() => {

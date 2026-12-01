@@ -664,7 +664,7 @@ The call's region beats the client's; `Region::Current` sends `VERCEL_REGION` or
 
 A sandbox operation whose session is gone resumes the sandbox and runs once more on the new session, which every clone then sees; a second failure is returned; a `Session` handle never resumes ([[sandbox#Rust Design#Lifecycle]]).
 
-`session()` always asks the API with `resume=true` and returns the session in the reply.
+`session()` always asks the API with `resume=true` and returns the session in the reply. After a stop, the next operation resumes first instead of trying the ended session.
 
 ### Concurrent callers share one resume
 
