@@ -19,7 +19,8 @@ use vercel_core::credentials::ProjectCredentials;
 use vercel_core::{Context, RetryPolicy};
 use vercel_drives::{Drive, DriveMount, MountMode};
 use vercel_sandbox::{
-    Error, GitSource, Region, SandboxClient, SortBy, SortOrder, Status, StopReason,
+    Error, ExitStatus, GitSource, Region, SandboxClient, Signal, SortBy, SortOrder, Status,
+    StopReason,
 };
 
 #[derive(Clone, Debug)]
@@ -34,8 +35,11 @@ struct Recorded {
 
 struct Reply {
     status: u16,
+    /// `content-type` defaults to JSON.
     headers: Vec<(&'static str, &'static str)>,
-    body: String,
+    body: Vec<u8>,
+    /// Breaks the connection after sending `body`, without ending it.
+    cut: bool,
     /// Awaited before the reply is sent.
     wait: Option<Pin<Box<dyn Future<Output = ()> + Send>>>,
 }
@@ -53,9 +57,48 @@ fn reply(status: u16, body: Value) -> Reply {
     Reply {
         status,
         headers: Vec::new(),
-        body: body.to_string(),
+        body: body.to_string().into_bytes(),
+        cut: false,
         wait: None,
     }
+}
+
+const COMMAND_STREAM: &str = "application/vnd.vercel.sandbox.command-stream+cbor-seq";
+
+/// A `200` command stream of CBOR items.
+fn stream(items: &[Vec<u8>]) -> Reply {
+    Reply {
+        status: 200,
+        headers: vec![("content-type", COMMAND_STREAM)],
+        body: items.concat(),
+        cut: false,
+        wait: None,
+    }
+}
+
+impl Reply {
+    fn cut(mut self) -> Self {
+        self.cut = true;
+        self
+    }
+}
+
+type ReplyBody = http_body_util::combinators::BoxBody<Bytes, std::io::Error>;
+
+fn reply_body(reply: Reply) -> ReplyBody {
+    let data = Bytes::from(reply.body);
+    if !reply.cut {
+        return Full::new(data).map_err(|never| match never {}).boxed();
+    }
+    use futures_util::StreamExt;
+    // The error waits, so the head and data are sent before the cut.
+    let frames = futures_util::stream::once(async { Ok(hyper::body::Frame::data(data)) }).chain(
+        futures_util::stream::once(async {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            Err(std::io::Error::other("cut short"))
+        }),
+    );
+    BodyExt::boxed(http_body_util::StreamBody::new(frames))
 }
 
 type Handler = dyn Fn(&Recorded, usize) -> Reply + Send + Sync;
@@ -105,17 +148,22 @@ impl Api {
                             recorded.push(request.clone());
                             recorded.len() - 1
                         };
-                        let reply = handler(&request, n);
-                        if let Some(wait) = reply.wait {
+                        let mut reply = handler(&request, n);
+                        if let Some(wait) = reply.wait.take() {
                             wait.await;
                         }
-                        let mut response = Response::builder()
-                            .status(reply.status)
-                            .header("content-type", "application/json");
-                        for (name, value) in reply.headers {
+                        let mut response = Response::builder().status(reply.status);
+                        if !reply
+                            .headers
+                            .iter()
+                            .any(|(name, _)| *name == "content-type")
+                        {
+                            response = response.header("content-type", "application/json");
+                        }
+                        for (name, value) in std::mem::take(&mut reply.headers) {
                             response = response.header(name, value);
                         }
-                        let response = response.body(Full::new(Bytes::from(reply.body))).unwrap();
+                        let response = response.body(reply_body(reply)).unwrap();
                         Ok::<_, Infallible>(response)
                     }
                 });
@@ -1293,7 +1341,8 @@ async fn transient_sandbox_failures_are_retried_twice() {
     let api = Api::start(|_, _| Reply {
         status: 429,
         headers: vec![("retry-after", "21")],
-        body: error_json("rate_limited").to_string(),
+        body: error_json("rate_limited").to_string().into_bytes(),
+        cut: false,
         wait: None,
     })
     .await;
@@ -1337,4 +1386,704 @@ async fn sandbox_futures_are_send_and_static() {
     tokio::spawn(extend).await.unwrap().unwrap();
     tokio::spawn(stop).await.unwrap().unwrap();
     tokio::spawn(session_refresh).await.unwrap().unwrap();
+}
+
+// --- commands -----------------------------------------------------------------
+
+/// Just enough CBOR to write command streams.
+mod cbor {
+    pub(crate) fn head(major: u8, n: u64) -> Vec<u8> {
+        let major = major << 5;
+        match n {
+            0..=23 => vec![major | n as u8],
+            24..=0xff => vec![major | 24, n as u8],
+            0x100..=0xffff => [vec![major | 25], (n as u16).to_be_bytes().to_vec()].concat(),
+            _ => [vec![major | 27], n.to_be_bytes().to_vec()].concat(),
+        }
+    }
+
+    pub(crate) fn uint(n: u64) -> Vec<u8> {
+        head(0, n)
+    }
+
+    pub(crate) fn bytes(data: &[u8]) -> Vec<u8> {
+        [head(2, data.len() as u64), data.to_vec()].concat()
+    }
+
+    pub(crate) fn text(s: &str) -> Vec<u8> {
+        [head(3, s.len() as u64), s.as_bytes().to_vec()].concat()
+    }
+
+    pub(crate) fn array(items: &[Vec<u8>]) -> Vec<u8> {
+        [head(4, items.len() as u64), items.concat()].concat()
+    }
+
+    pub(crate) fn map(entries: &[(&str, Vec<u8>)]) -> Vec<u8> {
+        let body: Vec<u8> = entries
+            .iter()
+            .flat_map(|(key, value)| [text(key), value.clone()].concat())
+            .collect();
+        [head(5, entries.len() as u64), body].concat()
+    }
+}
+
+/// A command record item; `exit` `None` is `null`.
+fn record_in(id: &str, session: &str, exit: Option<u64>) -> Vec<u8> {
+    use cbor::*;
+    array(&[
+        uint(0x80),
+        map(&[
+            ("id", text(id)),
+            ("name", text("sh")),
+            ("args", array(&[text("-c"), text("work")])),
+            ("cwd", text("/vercel/sandbox")),
+            ("sessionId", text(session)),
+            ("exitCode", exit.map_or(vec![0xf6], uint)),
+            ("startedAt", uint(5)),
+        ]),
+    ])
+}
+
+fn record(exit: Option<u64>) -> Vec<u8> {
+    record_in("cmd_1", "sbx_1", exit)
+}
+
+fn stdout(data: &[u8]) -> Vec<u8> {
+    cbor::array(&[cbor::uint(1), cbor::bytes(data)])
+}
+
+fn stderr(data: &[u8]) -> Vec<u8> {
+    cbor::array(&[cbor::uint(2), cbor::bytes(data)])
+}
+
+fn stream_error(code: &str) -> Vec<u8> {
+    use cbor::*;
+    array(&[
+        uint(3),
+        map(&[("code", text(code)), ("message", text("lost it"))]),
+    ])
+}
+
+fn command_json(id: &str, session: &str, exit: Option<i64>) -> Value {
+    json!({
+        "command": {
+            "id": id,
+            "name": "sleep",
+            "args": ["60"],
+            "cwd": "/vercel/sandbox",
+            "sessionId": session,
+            "exitCode": exit,
+            "startedAt": 5,
+            "futureField": true,
+        }
+    })
+}
+
+fn command_reply(exit: Option<i64>) -> Reply {
+    reply(200, command_json("cmd_1", "sbx_1", exit))
+}
+
+const CMD: &str = "/v2/sandboxes/sessions/sbx_1/cmd";
+
+/// A running sandbox whose other requests `handler` answers.
+async fn sandbox_api(
+    handler: impl Fn(&Recorded, usize) -> Reply + Send + Sync + 'static,
+) -> (Api, vercel_sandbox::Sandbox) {
+    let api = Api::start(move |request, n| match n {
+        0 => reply(200, sandbox_json("sbx_1", "running")),
+        _ => handler(request, n),
+    })
+    .await;
+    let sandbox = client(&api).get("preview").await.unwrap();
+    (api, sandbox)
+}
+
+/// Method and path of each request after the first.
+fn sent(api: &Api) -> Vec<(String, String)> {
+    api.requests()[1..]
+        .iter()
+        .map(|r| (r.method.clone(), r.path.clone()))
+        .collect()
+}
+
+fn post(path: &str) -> (String, String) {
+    ("POST".to_owned(), path.to_owned())
+}
+
+// @lat: [[tests#vercel-sandbox#Output collects exact bytes over one streamed request]]
+#[tokio::test]
+async fn output_collects_exact_bytes_over_one_streamed_request() {
+    let (api, sandbox) = sandbox_api(|_, _| {
+        stream(&[
+            record(None),
+            stdout(b"out \xff\xfe\n"),
+            stderr(b"warn\n"),
+            stdout(b""),
+            stdout(b"more"),
+            record(Some(3)),
+        ])
+    })
+    .await;
+
+    let output = sandbox
+        .command("sh")
+        .args(["-c", "work"])
+        .arg("x")
+        .env("TOKEN", "secret")
+        .envs([("A", "1")])
+        .current_dir("/tmp")
+        .sudo(true)
+        .kill_after(Duration::from_secs(30))
+        .output()
+        .await
+        .unwrap();
+    assert_eq!(output.stdout, b"out \xff\xfe\nmore");
+    assert_eq!(output.stderr, b"warn\n");
+    assert_eq!(output.status, ExitStatus::from_code(3));
+    assert!(!output.status.success());
+    assert_eq!(output.status.code(), 3);
+    assert_eq!(output.status.to_string(), "exit status: 3");
+
+    let run = api.last();
+    assert_eq!((run.method.as_str(), run.path.as_str()), ("POST", CMD));
+    assert_eq!(
+        run.query,
+        query(&[("teamId", "team_123"), ("wait", "true"), ("logs", "true")])
+    );
+    assert_eq!(run.headers["accept"], COMMAND_STREAM);
+    assert_eq!(run.headers["connection"], "close");
+    assert_eq!(run.headers["content-type"], "application/json");
+    assert_eq!(
+        run.body,
+        json!({
+            "command": "sh",
+            "args": ["-c", "work", "x"],
+            "cwd": "/tmp",
+            "env": { "TOKEN": "secret", "A": "1" },
+            "sudo": true,
+            "timeout": 30_000,
+            "wait": true,
+            "logs": true,
+        })
+    );
+    let debug = format!("{:?}", sandbox.command("sh").env("TOKEN", "secret"));
+    assert!(
+        debug.contains("TOKEN") && !debug.contains("secret"),
+        "{debug}"
+    );
+
+    // `status` sends the same request and keeps only the exit status; what
+    // was not set is left out.
+    let status = sandbox.command("true").status().await.unwrap();
+    assert_eq!(status.code(), 3);
+    assert_eq!(
+        api.last().body,
+        json!({ "command": "true", "args": [], "sudo": false, "wait": true, "logs": true })
+    );
+
+    // A session runs commands the same way.
+    let session = sandbox.current_session().unwrap();
+    let output = session.command("sh").output().await.unwrap();
+    assert_eq!(output.stdout, b"out \xff\xfe\nmore");
+    assert_eq!(api.last().path, CMD);
+    assert_eq!(api.requests().len(), 4);
+
+    // Any other content type is refused, and an empty program is not sent.
+    let (api, sandbox) = sandbox_api(|_, _| reply(200, json!({}))).await;
+    let err = sandbox.command("sh").output().await.unwrap_err();
+    assert!(matches!(err, Error::UnexpectedResponse(_)), "{err}");
+    assert!(err.to_string().contains("application/json"), "{err}");
+    assert!(is_invalid(&sandbox.command("").output().await.unwrap_err()));
+    assert_eq!(api.requests().len(), 2);
+}
+
+// @lat: [[tests#vercel-sandbox#Run streams must be in order]]
+#[tokio::test]
+async fn run_streams_must_be_in_order() {
+    let unknown = cbor::array(&[cbor::uint(9), cbor::uint(0)]);
+    let cases: [(&str, Vec<Vec<u8>>); 5] = [
+        (
+            "before the command record",
+            vec![stdout(b"early"), record(None), record(Some(0))],
+        ),
+        ("unknown type", vec![record(None), unknown, record(Some(0))]),
+        (
+            "ended with a record for",
+            vec![record(None), record_in("cmd_2", "sbx_1", Some(0))],
+        ),
+        ("no command record", vec![]),
+        ("no exit code", vec![record(None), record(None)]),
+    ];
+    for (what, items) in cases {
+        let (api, sandbox) = sandbox_api(move |_, _| stream(&items)).await;
+        let err = sandbox.command("sh").output().await.unwrap_err();
+        assert!(matches!(err, Error::UnexpectedResponse(_)), "{what}: {err}");
+        assert!(err.to_string().contains(what), "{what}: {err}");
+        assert_eq!(api.requests().len(), 2, "{what}");
+    }
+}
+
+// @lat: [[tests#vercel-sandbox#A run ends at its final record]]
+#[tokio::test]
+async fn a_run_ends_at_its_final_record() {
+    let done = [record(None), stdout(b"out"), record(Some(0))];
+    let half_item = stdout(b"half");
+    let trailing = [
+        stream(&[&done[..], &[stdout(b"late")]].concat()).cut(),
+        stream(&[&done[..], &[stdout(b"late")]].concat()),
+        stream(&[&done[..], &[record(Some(0))]].concat()),
+        stream(&[&done[..], &[stream_error("sandbox_stream_closed")]].concat()),
+        stream(&[&done[..], &[half_item[..4].to_vec()]].concat()),
+        stream(&done).cut(),
+    ];
+    for (i, reply) in trailing.into_iter().enumerate() {
+        let reply = Mutex::new(Some(reply));
+        let (api, sandbox) = sandbox_api(move |_, _| reply.lock().unwrap().take().unwrap()).await;
+        let output = sandbox.command("sh").output().await.unwrap();
+        assert_eq!(
+            (output.status.code(), &output.stdout[..]),
+            (0, &b"out"[..]),
+            "{i}"
+        );
+        assert_eq!(sent(&api), [post(CMD)], "{i}");
+    }
+}
+
+// @lat: [[tests#vercel-sandbox#A started command is never posted again]]
+#[tokio::test]
+async fn a_started_command_is_never_posted_again() {
+    // Broken after the command started: interrupted, carrying its id.
+    let half_item = stdout(b"half");
+    let broken = [
+        stream(&[record(None), stdout(b"half")]).cut(),
+        stream(&[record(None), stdout(b"half")]),
+        stream(&[record(None), half_item[..4].to_vec()]),
+        stream(&[record(None), stream_error("sandbox_stream_closed")]),
+    ];
+    for (i, broken) in broken.into_iter().enumerate() {
+        let broken = Mutex::new(Some(broken));
+        let (api, sandbox) = sandbox_api(move |request, _| match request.method.as_str() {
+            "POST" => broken.lock().unwrap().take().unwrap(),
+            _ => reply(200, sandbox_json("sbx_2", "running")),
+        })
+        .await;
+        let err = sandbox.command("sh").output().await.unwrap_err();
+        let Error::Interrupted {
+            command_id,
+            session_id,
+            source,
+        } = &err
+        else {
+            panic!("{i}: {err}");
+        };
+        assert_eq!(
+            (command_id.as_str(), session_id.as_str()),
+            ("cmd_1", "sbx_1")
+        );
+        match i {
+            0 => assert!(matches!(**source, Error::Http(_)), "{source}"),
+            1 | 2 => assert!(matches!(**source, Error::Truncated(_)), "{source}"),
+            _ => assert_eq!(err.code(), Some("sandbox_stream_closed")),
+        }
+        assert!(err.to_string().contains("may still be running"), "{err}");
+        assert_eq!(sent(&api), [post(CMD)], "{i}");
+    }
+
+    // The session stopping while the command ran is reported, not replayed.
+    let (api, sandbox) = sandbox_api(|request, _| match request.method.as_str() {
+        "POST" => stream(&[record(None), stream_error("sandbox_stopped")]),
+        _ => reply(200, sandbox_json("sbx_2", "running")),
+    })
+    .await;
+    let err = sandbox.command("sh").status().await.unwrap_err();
+    assert!(matches!(err, Error::Stream { .. }), "{err}");
+    assert_eq!(err.code(), Some("sandbox_stopped"));
+    assert!(!err.is_session_gone());
+    assert_eq!(sent(&api), [post(CMD)]);
+
+    // Broken before any record: it is unknown whether the command started,
+    // so the error is returned as is, and never retried.
+    let partial_record = record(None);
+    let before = [
+        stream(&[]).cut(),
+        stream(&[partial_record[..5].to_vec()]),
+        reply(502, error_json("bad_gateway")),
+    ];
+    for (i, before) in before.into_iter().enumerate() {
+        let before = Mutex::new(Some(before));
+        let (api, sandbox) =
+            sandbox_api(move |_, _| before.lock().unwrap().take().unwrap_or(stream(&[]))).await;
+        let err = sandbox.command("sh").output().await.unwrap_err();
+        match i {
+            0 => assert!(matches!(err, Error::Http(_)), "{err}"),
+            1 => assert!(matches!(err, Error::Truncated(_)), "{err}"),
+            _ => assert_eq!(err.status().map(|s| s.as_u16()), Some(502)),
+        }
+        assert_eq!(api.requests().len(), 2, "{i}");
+    }
+}
+
+// @lat: [[tests#vercel-sandbox#Commands resume a stopped sandbox before they start]]
+#[tokio::test]
+async fn commands_resume_a_stopped_sandbox_before_they_start() {
+    let (api, sandbox) =
+        sandbox_api(
+            |request, _| match (request.method.as_str(), request.path.as_str()) {
+                ("GET", "/v2/sandboxes/preview") => reply(200, sandbox_json("sbx_2", "running")),
+                (_, path) if path.contains("/sbx_1/") => reply(410, error_json("sandbox_stopped")),
+                ("POST", _) if request.body["wait"] == true => stream(&[
+                    record_in("cmd_1", "sbx_2", None),
+                    stdout(b"hi"),
+                    record_in("cmd_1", "sbx_2", Some(0)),
+                ]),
+                ("POST", _) => reply(200, command_json("cmd_2", "sbx_2", None)),
+                _ => reply(200, json!({ "commands": [] })),
+            },
+        )
+        .await;
+    let pinned = sandbox.current_session().unwrap();
+
+    let output = sandbox.command("sh").output().await.unwrap();
+    assert_eq!(output.stdout, b"hi");
+    assert!(output.status.success());
+    assert_eq!(
+        sent(&api),
+        [
+            post(CMD),
+            ("GET".to_owned(), "/v2/sandboxes/preview".to_owned()),
+            post("/v2/sandboxes/sessions/sbx_2/cmd"),
+        ]
+    );
+
+    // Spawning and listing use the current session, now the new one.
+    let child = sandbox.command("sleep").spawn().await.unwrap();
+    assert_eq!(
+        (child.id(), child.info().session_id.as_str()),
+        ("cmd_2", "sbx_2")
+    );
+    assert!(sandbox.children().await.unwrap().is_empty());
+    assert_eq!(api.requests().len(), 6);
+
+    // A session never resumes.
+    let err = pinned.command("sh").output().await.unwrap_err();
+    assert!(err.is_session_gone(), "{err}");
+    let err = pinned.command("sh").spawn().await.unwrap_err();
+    assert!(err.is_session_gone(), "{err}");
+    assert_eq!(api.requests().len(), 8);
+}
+
+// @lat: [[tests#vercel-sandbox#Spawn starts a command at most once]]
+#[tokio::test]
+async fn spawn_starts_a_command_at_most_once() {
+    let (api, sandbox) = sandbox_api(|_, _| command_reply(None)).await;
+    let child = sandbox
+        .command("sleep")
+        .arg("60")
+        .env("A", "1")
+        .kill_after(Duration::from_millis(1500))
+        .spawn()
+        .await
+        .unwrap();
+    let start = api.last();
+    assert_eq!((start.method.as_str(), start.path.as_str()), ("POST", CMD));
+    assert_eq!(start.query, query(&TEAM));
+    assert_eq!(start.headers["accept"], "application/json");
+    assert_eq!(
+        start.body,
+        json!({ "command": "sleep", "args": ["60"], "env": { "A": "1" }, "sudo": false, "timeout": 1500 })
+    );
+    let info = child.info();
+    assert_eq!(child.id(), "cmd_1");
+    assert_eq!(
+        (info.name.as_str(), info.args.as_slice(), info.cwd.as_str()),
+        ("sleep", ["60".to_owned()].as_slice(), "/vercel/sandbox")
+    );
+    assert_eq!(info.started_at, UNIX_EPOCH + Duration::from_millis(5));
+    assert_eq!((info.exit_code, info.status()), (None, None));
+
+    // `kill_after` rounds up, so a short one still kills.
+    for (after, millis) in [
+        (Duration::ZERO, 1),
+        (Duration::from_micros(500), 1),
+        (Duration::from_micros(1_500_001), 1501),
+    ] {
+        sandbox
+            .command("sleep")
+            .kill_after(after)
+            .spawn()
+            .await
+            .unwrap();
+        assert_eq!(api.last().body["timeout"], millis, "{after:?}");
+    }
+
+    // A server error or a broken response may follow a start: not retried.
+    for failure in [
+        reply(500, error_json("internal")),
+        command_reply(None).cut(),
+    ] {
+        let failure = Mutex::new(Some(failure));
+        let (api, sandbox) = sandbox_api(move |_, _| {
+            failure
+                .lock()
+                .unwrap()
+                .take()
+                .unwrap_or_else(|| command_reply(None))
+        })
+        .await;
+        sandbox.command("sleep").spawn().await.unwrap_err();
+        assert_eq!(api.requests().len(), 2);
+    }
+
+    // A rate limit means it did not start: retried.
+    let (api, sandbox) = sandbox_api(|_, n| match n {
+        1 | 2 => reply(429, error_json("rate_limited")),
+        _ => command_reply(None),
+    })
+    .await;
+    sandbox.command("sleep").spawn().await.unwrap();
+    assert_eq!(api.requests().len(), 4);
+}
+
+// @lat: [[tests#vercel-sandbox#A child waits, signals and keeps its exit code]]
+#[tokio::test]
+async fn a_child_waits_signals_and_keeps_its_exit_code() {
+    let (api, sandbox) = sandbox_api(|request, _| {
+        let waiting = request
+            .query
+            .iter()
+            .any(|(k, v)| k == "wait" && v == "true");
+        match (request.method.as_str(), request.path.as_str()) {
+            ("POST", CMD) => command_reply(None),
+            ("POST", _) if request.body["signal"] == 9 => command_reply(Some(137)),
+            ("POST", _) => command_reply(None),
+            _ if waiting => command_reply(Some(137)),
+            _ => command_reply(None),
+        }
+    })
+    .await;
+    let mut child = sandbox.command("sleep").spawn().await.unwrap();
+
+    assert_eq!(child.try_wait().await.unwrap(), None);
+    let get = api.last();
+    assert_eq!(
+        (get.method.as_str(), get.path.as_str()),
+        ("GET", "/v2/sandboxes/sessions/sbx_1/cmd/cmd_1")
+    );
+    assert_eq!(
+        get.query,
+        query(&[("teamId", "team_123"), ("wait", "false")])
+    );
+
+    child.signal(Signal::Term).await.unwrap();
+    let kill = api.last();
+    assert_eq!(kill.path, "/v2/sandboxes/sessions/sbx_1/cmd/cmd_1/kill");
+    assert_eq!(kill.body, json!({ "signal": 15 }));
+
+    child.kill().await.unwrap();
+    assert_eq!(api.last().body, json!({ "signal": 9 }));
+    assert_eq!(child.info().exit_code, Some(137));
+    let requests = api.requests().len();
+
+    // A known exit is answered without a request.
+    assert_eq!(child.wait().await.unwrap().code(), 137);
+    assert_eq!(
+        child.try_wait().await.unwrap().map(ExitStatus::code),
+        Some(137)
+    );
+    child.signal(Signal::Hup).await.unwrap();
+    child.kill().await.unwrap();
+    assert_eq!(api.requests().len(), requests);
+
+    // `wait` long-polls.
+    let mut child = sandbox.command("sleep").spawn().await.unwrap();
+    assert_eq!(child.wait().await.unwrap().code(), 137);
+    assert_eq!(
+        api.last().query,
+        query(&[("teamId", "team_123"), ("wait", "true")])
+    );
+
+    // A reply about another command is refused.
+    let (_api, sandbox) = sandbox_api(|request, _| match request.method.as_str() {
+        "POST" => command_reply(None),
+        _ => reply(200, command_json("cmd_9", "sbx_1", Some(0))),
+    })
+    .await;
+    let mut child = sandbox.command("sleep").spawn().await.unwrap();
+    let err = child.wait().await.unwrap_err();
+    assert!(matches!(err, Error::UnexpectedResponse(_)), "{err}");
+
+    // Killing a command that has exited is not an error; the API answers
+    // `404`, and a lookup confirms the exit.
+    for (exit, ok) in [(Some(0), true), (None, false)] {
+        let (api, sandbox) =
+            sandbox_api(
+                move |request, _| match (request.method.as_str(), request.path.as_str()) {
+                    ("POST", CMD) => command_reply(None),
+                    ("POST", _) => reply(404, error_json("command_not_found_or_exited")),
+                    _ => command_reply(exit),
+                },
+            )
+            .await;
+        let mut child = sandbox.command("sleep").spawn().await.unwrap();
+        let result = child.start_kill().await;
+        assert_eq!(result.is_ok(), ok, "{result:?}");
+        assert_eq!(api.requests().len(), 4);
+    }
+}
+
+// @lat: [[tests#vercel-sandbox#A stale response never clears an exit code]]
+#[tokio::test]
+async fn a_stale_response_never_clears_an_exit_code() {
+    let (api, sandbox) = sandbox_api(|request, _| {
+        match (request.method.as_str(), request.path.as_str()) {
+            ("POST", CMD) => command_reply(None),
+            // Answered after the wait, with what was true when it was sent.
+            ("POST", _) => {
+                command_reply(None).after(tokio::time::sleep(Duration::from_millis(200)))
+            }
+            _ => command_reply(Some(143)),
+        }
+    })
+    .await;
+    let mut child = sandbox.command("sleep").spawn().await.unwrap();
+    let signal = child.signal(Signal::Term);
+    let wait = child.wait();
+    let (signalled, waited) = tokio::join!(signal, wait);
+    signalled.unwrap();
+    assert_eq!(waited.unwrap().code(), 143);
+    assert_eq!(api.requests().len(), 4);
+    assert_eq!(child.info().exit_code, Some(143));
+}
+
+// @lat: [[tests#vercel-sandbox#Waiting retries broken reads]]
+#[tokio::test]
+async fn waiting_retries_broken_reads() {
+    let timeout = || reply(504, error_json("timeout"));
+    let cases: [(Vec<Reply>, Option<u16>, usize); 4] = [
+        (
+            vec![
+                reply(502, error_json("bad_gateway")),
+                command_reply(None).cut(),
+            ],
+            None,
+            3,
+        ),
+        (
+            vec![
+                reply(410, error_json("sandbox_stream_closed")),
+                reply(429, error_json("slow")),
+            ],
+            None,
+            3,
+        ),
+        (vec![timeout(), timeout(), timeout()], Some(504), 3),
+        (vec![reply(404, error_json("not_found"))], Some(404), 1),
+    ];
+    for (failures, error, waits) in cases {
+        let failures = Mutex::new(failures.into_iter());
+        let (api, sandbox) = sandbox_api(move |request, _| match request.method.as_str() {
+            "POST" => command_reply(None),
+            _ => failures
+                .lock()
+                .unwrap()
+                .next()
+                .unwrap_or_else(|| command_reply(Some(5))),
+        })
+        .await;
+        let mut child = sandbox.command("sleep").spawn().await.unwrap();
+        match (child.wait().await, error) {
+            (Ok(status), None) => assert_eq!(status.code(), 5),
+            (Err(err), Some(status)) => {
+                assert_eq!(err.status().map(|s| s.as_u16()), Some(status));
+            }
+            (result, _) => panic!("{result:?}"),
+        }
+        assert_eq!(api.requests().len() - 2, waits, "{error:?}");
+    }
+}
+
+// @lat: [[tests#vercel-sandbox#Commands are listed and reattached]]
+#[tokio::test]
+async fn commands_are_listed_and_reattached() {
+    let (api, sandbox) = sandbox_api(|request, _| match request.path.as_str() {
+        CMD => reply(
+            200,
+            json!({ "commands": [
+                command_json("cmd_1", "sbx_1", None)["command"],
+                command_json("cmd_2", "sbx_1", Some(0))["command"],
+            ] }),
+        ),
+        "/v2/sandboxes/sessions/sbx_1/cmd/a%2Fb" => {
+            reply(200, command_json("a/b", "sbx_1", Some(1)))
+        }
+        _ => reply(404, error_json("not_found")),
+    })
+    .await;
+
+    let children = sandbox.children().await.unwrap();
+    let list = api.last();
+    assert_eq!((list.method.as_str(), list.path.as_str()), ("GET", CMD));
+    assert_eq!((list.query, list.body), (query(&TEAM), Value::Null));
+    let ids: Vec<_> = children
+        .iter()
+        .map(|child| (child.id(), child.info().exit_code))
+        .collect();
+    assert_eq!(ids, [("cmd_1", None), ("cmd_2", Some(0))]);
+
+    let mut child = sandbox.child("a/b").await.unwrap();
+    assert_eq!(
+        api.last().query,
+        query(&[("teamId", "team_123"), ("wait", "false")])
+    );
+    assert_eq!(child.wait().await.unwrap().code(), 1);
+    let requests = api.requests().len();
+
+    let session = sandbox.current_session().unwrap();
+    assert_eq!(session.children().await.unwrap().len(), 2);
+    let err = session.child("cmd_3").await.unwrap_err();
+    assert!(err.is_not_found());
+    assert!(is_invalid(&session.child("..").await.unwrap_err()));
+    assert_eq!(api.requests().len(), requests + 2);
+}
+
+// @lat: [[tests#vercel-sandbox#Command futures are Send and 'static]]
+#[tokio::test]
+async fn command_futures_are_send_and_static() {
+    let (_api, sandbox) =
+        sandbox_api(
+            |request, _| match (request.method.as_str(), request.path.as_str()) {
+                ("POST", CMD) if request.body["wait"] == true => {
+                    stream(&[record(None), record(Some(0))])
+                }
+                ("POST", CMD) => command_reply(None),
+                ("POST", _) => command_reply(Some(137)),
+                ("GET", CMD) => reply(200, json!({ "commands": [] })),
+                _ => command_reply(Some(0)),
+            },
+        )
+        .await;
+    let session = sandbox.current_session().unwrap();
+    let mut child = sandbox.command("sleep").spawn().await.unwrap();
+
+    let command = sandbox.command("sh");
+    let output = command.output();
+    let status = command.status();
+    let spawn = session.command("sh").spawn();
+    let find = sandbox.child("cmd_1");
+    let list = session.children();
+    let try_wait = child.try_wait();
+    let signal = child.signal(Signal::Int);
+    let kill = child.kill();
+    let wait = child.wait();
+    drop((command, sandbox, session, child));
+
+    tokio::spawn(output).await.unwrap().unwrap();
+    tokio::spawn(status).await.unwrap().unwrap();
+    tokio::spawn(spawn).await.unwrap().unwrap();
+    tokio::spawn(find).await.unwrap().unwrap();
+    tokio::spawn(list).await.unwrap().unwrap();
+    tokio::spawn(try_wait).await.unwrap().unwrap();
+    tokio::spawn(signal).await.unwrap().unwrap();
+    tokio::spawn(kill).await.unwrap().unwrap();
+    tokio::spawn(wait).await.unwrap().unwrap();
 }

@@ -10,8 +10,9 @@ Rust SDK for Vercel Sandbox: isolated microVMs for running untrusted code.
 > [release notes](https://github.com/vercel/vercel-rs/releases) before
 > upgrading. Report problems in [GitHub issues](https://github.com/vercel/vercel-rs/issues).
 
-This version manages sandboxes and their sessions. Running commands and
-reading and writing files are not implemented yet.
+This version manages sandboxes and their sessions and runs commands in them.
+Reading command output while it runs, writing to stdin, and reading and
+writing files are not implemented yet.
 
 ## Manage sandboxes
 
@@ -54,6 +55,39 @@ async fn run() -> vercel_sandbox::Result<()> {
 ```
 
 Nothing stops or deletes a sandbox when its handle is dropped.
+
+## Run commands
+
+`sandbox.command(..)` mirrors `tokio::process::Command`. Output is collected
+byte for byte; a `Child` is a handle to a remote process, which keeps running
+when the handle is dropped.
+
+```rust,no_run
+use std::time::Duration;
+
+use vercel_sandbox::{Sandbox, Signal};
+
+async fn run(sandbox: Sandbox) -> vercel_sandbox::Result<()> {
+    let output = sandbox
+        .command("sh")
+        .args(["-c", "echo $GREETING; exit 3"])
+        .env("GREETING", "hello")
+        .output()
+        .await?;
+    assert_eq!(output.stdout, b"hello\n");
+    assert_eq!(output.status.code(), 3);
+
+    let mut child = sandbox
+        .command("sleep")
+        .arg("600")
+        .kill_after(Duration::from_secs(60))
+        .spawn()
+        .await?;
+    child.signal(Signal::Term).await?;
+    println!("{}", child.wait().await?);
+    Ok(())
+}
+```
 
 ## Credentials
 

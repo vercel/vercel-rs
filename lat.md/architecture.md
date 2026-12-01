@@ -8,7 +8,7 @@ The first milestone ships only Vercel Blob: [[architecture#Crates#vercel-core]],
 
 Other Vercel services offered by other-language SDKs (cache, functions, projects/deployments API, sandbox, queue, workflow, connect) are deferred. Every SDK client is configured from one shared [[architecture#Crates#vercel-core#Context]]: the environment snapshot, the connection pool, the request being handled and the OIDC token they lead to. OIDC token verification is deferred. vercel-drives manages Drives ([[drives]]), the persistent filesystems sandboxes mount. Blob uses the context's OIDC token with `BLOB_STORE_ID`, or a read-write token ([[blob#Authentication]]).
 
-vercel-sandbox manages sandboxes and their sessions ([[sandbox]]); commands, files, snapshots and PTYs follow the plan there.
+vercel-sandbox manages sandboxes and their sessions and runs commands in them ([[sandbox]]); output streams, stdin, files, snapshots and PTYs follow the plan there.
 
 ## Workspace Layout
 
@@ -27,7 +27,7 @@ vercel-rs/
     │   └── examples/     # one small runnable program per feature area
     ├── vercel-drives/    # Drives SDK (async + `blocking` feature)
     ├── vercel-oidc/      # OIDC token exchange
-    ├── vercel-sandbox/   # Sandbox SDK (async; lifecycle so far)
+    ├── vercel-sandbox/   # Sandbox SDK (async; lifecycle and commands so far)
     └── vercel/           # facade, re-exports behind features
 ```
 
@@ -200,12 +200,13 @@ It is a crate of its own, not part of the sandbox crate, as in vercel-py and Typ
 
 ### vercel-sandbox
 
-The Vercel Sandbox SDK, behaviour and plan in [[sandbox]]. It lives in `crates/vercel-sandbox`, is imported as `vercel_sandbox`, and so far covers sandbox and session lifecycle.
+The Vercel Sandbox SDK, behaviour and plan in [[sandbox]]. It lives in `crates/vercel-sandbox`, is imported as `vercel_sandbox`, and so far covers sandbox and session lifecycle and commands.
 
 - `client`: [[crates/vercel-sandbox/src/client.rs#SandboxClient]] and its builder (API URL, credentials, timeout, retry, default region). Credentials are core's [[architecture#Crates#vercel-core#Project Credentials]] under their own names.
-- `request`: the one path every call takes, as in vercel-drives, with the project where each endpoint wants it (`projectId`, `project`, the body, or nowhere) and a 4 MiB response cap.
+- `request`: the one path every call takes, as in vercel-drives, with the project where each endpoint wants it (`projectId`, `project`, the body, or nowhere) and a 4 MiB response cap. Each call picks a retry mode (transient, read, or unsent-only for starting a command) and may drop the attempt timeout; `open_stream` sends a command stream request once.
 - `handle`: the [[crates/vercel-sandbox/src/handle.rs#Sandbox]] and [[crates/vercel-sandbox/src/handle.rs#Session]] handles, the resume lock and the boot poll ([[sandbox#Rust Design#Lifecycle]]).
 - `ops`: request builders (`create`, `fork`, `get`, `resume`, `get_or_create`, `list`, `session`, `sessions`, `update`, `delete`), each with `send()` and `IntoFuture`; `pages` names the page and item streams for both listings, aliases of core's.
+- `process/`: [[crates/vercel-sandbox/src/process/command.rs#Command]] and [[crates/vercel-sandbox/src/process/child.rs#Child]], shaped like `tokio::process`, over one internal target for both handles; `frames` decodes the CBOR command stream; `CommandInfo`, `ExitStatus`, `Output`, `Signal` ([[sandbox#Rust Design#Process API]]).
 - `mounts`: validates and serializes Drive mounts. `types`: `SandboxInfo`, `SessionInfo`, `Status`, `StopReason`, `Route`, `Mount`, `Source`/`GitSource`, `SortBy`/`SortOrder`. `error`: one `Error` enum.
 
 It takes vercel-core's [[crates/vercel-core/src/region.rs#Region]], re-exported as `vercel_sandbox::Region`. It depends on vercel-drives for [[crates/vercel-drives/src/types.rs#DriveMount]], and re-exports that crate as `vercel_sandbox::vercel_drives` rather than its items. `request`'s retry classifier and bounded read duplicate vercel-drives'; they move to core when a third crate needs them. There is no blocking mirror yet, and it has `publish = false`.

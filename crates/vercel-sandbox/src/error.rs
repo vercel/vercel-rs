@@ -55,6 +55,43 @@ pub enum Error {
     #[error("unexpected Sandbox API response: {0}")]
     UnexpectedResponse(Cow<'static, str>),
 
+    /// A command's output stream reported a failure in band, such as
+    /// `sandbox_stopped` when the session stopped while the command ran.
+    /// [`code`](Self::code) returns its code. The command may have run, so
+    /// this is never retried and a [`Sandbox`](crate::Sandbox) does not
+    /// resume for it: [`is_session_gone`](Self::is_session_gone) is `false`.
+    #[error("command stream failed: {message} ({code})")]
+    Stream {
+        /// The machine-readable code, such as `"sandbox_stopped"`.
+        code: String,
+        /// The message.
+        message: String,
+    },
+
+    /// A streamed response ended in the middle of an item, or before its
+    /// final item.
+    #[error("truncated response: {0}")]
+    Truncated(Cow<'static, str>),
+
+    /// The output stream of a command broke after the command had started:
+    /// it may still be running. It was not started again; follow it with
+    /// [`Sandbox::child`](crate::Sandbox::child) or
+    /// [`Session::child`](crate::Session::child) in its session.
+    #[error(
+        "lost the output stream of command {command_id:?} in session {session_id:?}; \
+         it may still be running: {source}"
+    )]
+    Interrupted {
+        /// The command's id.
+        command_id: String,
+        /// The session it runs in.
+        session_id: String,
+        /// Why the stream broke: a transport failure, a truncated stream or
+        /// a `sandbox_stream_closed` [`Error::Stream`].
+        #[source]
+        source: Box<Error>,
+    },
+
     /// A response body exceeded the size the client is willing to buffer.
     #[error("response body exceeds {limit} bytes")]
     ResponseTooLarge {
@@ -94,13 +131,19 @@ impl Error {
         match self {
             Self::Http(err) => err.status(),
             Self::Core(err) => err.status(),
+            Self::Interrupted { source, .. } => source.status(),
             _ => self.api_error().map(|api| api.status),
         }
     }
 
-    /// The API's machine-readable error code, such as `"sandbox_stopped"`.
+    /// The API's machine-readable error code, such as `"sandbox_stopped"`,
+    /// from an error response or an [`Error::Stream`] record.
     pub fn code(&self) -> Option<&str> {
-        self.api_error()?.code.as_deref()
+        match self {
+            Self::Stream { code, .. } => Some(code),
+            Self::Interrupted { source, .. } => source.code(),
+            _ => self.api_error()?.code.as_deref(),
+        }
     }
 
     /// `true` if the sandbox, session or fork source does not exist.
@@ -132,6 +175,7 @@ impl Error {
         match self {
             Self::Http(err) => err.is_timeout(),
             Self::Core(err) => err.is_timeout(),
+            Self::Interrupted { source, .. } => source.is_timeout(),
             _ => false,
         }
     }
@@ -145,5 +189,32 @@ impl Error {
 impl From<ApiError> for Error {
     fn from(api: ApiError) -> Self {
         Self::Api(Box::new(api))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use http::HeaderMap;
+
+    use super::*;
+
+    // @lat: [[tests#vercel-sandbox#An interrupted run reports its cause]]
+    #[test]
+    fn an_interrupted_run_reports_its_cause() {
+        let interrupted = |source| Error::Interrupted {
+            command_id: "cmd_1".into(),
+            session_id: "sbx_1".into(),
+            source: Box::new(source),
+        };
+        let body = br#"{"error":{"code":"sandbox_stream_closed","message":"closed"}}"#;
+        let api = ApiError::from_parts(StatusCode::BAD_GATEWAY, &HeaderMap::new(), body);
+        let err = interrupted(api.into());
+        assert_eq!(err.status(), Some(StatusCode::BAD_GATEWAY));
+        assert_eq!(err.code(), Some("sandbox_stream_closed"));
+        assert!(err.api_error().is_none() && !err.is_session_gone());
+
+        let gone = ApiError::from_parts(StatusCode::GONE, &HeaderMap::new(), b"");
+        assert!(!interrupted(gone.into()).is_session_gone());
+        assert!(!interrupted(Error::Truncated("cut".into())).is_timeout());
     }
 }

@@ -1,8 +1,8 @@
 # Sandbox
 
-Vercel Sandbox: how vercel-py's SDK is built, the wire protocol it speaks, the Rust design, and the PR plan. vercel-sandbox implements the lifecycle part so far.
+Vercel Sandbox: how vercel-py's SDK is built, the wire protocol it speaks, the Rust design, and the PR plan. vercel-sandbox implements lifecycle and commands so far.
 
-Status: [[architecture#Crates#vercel-sandbox]] covers PR 1 of [[sandbox#Plan]]. Everything else here is plan; wire facts were read from source and must be re-verified against the reference SDK when each PR starts.
+Status: [[architecture#Crates#vercel-sandbox]] covers PRs 1 and 3 of [[sandbox#Plan]]. Everything else here is plan; wire facts were read from source and must be re-verified against the reference SDK when each PR starts. The command facts were also checked against the live API.
 
 ## Reference SDKs
 
@@ -19,7 +19,7 @@ A sandbox is a named, persistent microVM configuration; each boot of it is a ses
 - **Sandbox**: named config (image, resources, ports, env, tags, network policy, mounts, region and failover regions, snapshot expiration and retention, `persistent`, expiry notification lead time), plus `currentSessionId`, `currentSnapshotId` and status. Persists across stops.
 - **Session**: one running VM. Has `cwd` (default `/vercel/sandbox`), a timeout, status (`pending`, `running`, `stopping`, `stopped`, `failed`, `aborted`, `snapshotting`), `stopReason` (open enum: `requested`, `snapshot`, `timeout`, `exited`, `error`) and routes.
 - **Route**: `{port, subdomain, url, system}`.
-- **Command**: a process in a session: `id` (a string, not a pid), `name`, `args`, `cwd`, `sessionId`, `exitCode` (null while running), `startedAt`. There is no signal or termination-reason field.
+- **Command**: a process in a session: `id` (a string, not a pid), `name`, `args`, `cwd`, `sessionId`, `exitCode` (null while running), `startedAt`; a finished run stream's last record adds `durationMs`. There is no signal or termination-reason field: a command ended by a signal exits with 128 plus its number (137 after `SIGKILL`, 143 after an untrapped `SIGTERM`, observed live).
 - **Snapshot**: a filesystem image taken from a session (which stops it); seeds new sandboxes; has an expiry, regions and a parent id.
 - **Drive**: managed by [[drives]]; a sandbox only names Drives in its mount map.
 
@@ -109,7 +109,7 @@ Every endpoint the Python client calls. `{s}` is a session id, `{c}` a command i
 | Get command | `GET …/{s}/cmd/{c}?wait=true\|false` | long-poll when waiting |
 | List commands | `GET …/{s}/cmd` | `{commands}`, unpaginated |
 | Logs | `GET …/{s}/cmd/{c}/logs` | streamed; always replays from the first byte |
-| Kill | `POST …/{s}/cmd/{c}/kill` | `{signal: <Linux number>}` |
+| Kill | `POST …/{s}/cmd/{c}/kill` | `{signal: <Linux number>}`; returns `{command}`; `404 command_not_found_or_exited` once it has exited |
 | Stdin | `POST …/{s}/cmd/{c}/stdin` | see [[sandbox#Wire Protocol#Stdin]] |
 | Open PTY | `POST …/{s}/interactive` | body `{}`; returns `{url, token}` |
 | mkdir | `POST …/{s}/fs/mkdir` | `{path, cwd?, recursive}` |
@@ -138,10 +138,12 @@ Network policy is `{mode: "allow-all" | "deny-all"}`, or for custom policies `{a
 
 A command starts with one `POST …/cmd`. Detached, the response is JSON; with `wait` and `logs` it is a CBOR Sequence of the command record, output, and the finished record.
 
-- Body: `command`, `args`, `cwd?`, `env?`, `sudo`, `timeout?` (ms; the sandbox SIGKILLs on expiry), `attachStdin?` (only `true`), and for the streamed form `wait: true, logs: true` in both body and query. There is no shell form.
+- Body: `command`, `args`, `cwd?`, `env?`, `sudo`, `timeout?` (ms; the sandbox SIGKILLs on expiry; vercel-py rounds `kill_after` down, vercel-sandbox up to at least 1), `attachStdin?` (only `true`), and for the streamed form `wait: true, logs: true` in both body and query. There is no shell form. vercel-py always sends `sudo`, always sends `args` when detached, and sends it on a run only when given; vercel-sandbox always sends both.
+- A program that does not exist is `400 executable_not_found` before any stream, on both forms.
 - Streamed requests and the logs endpoint send `accept: application/vnd.vercel.sandbox.command-stream+cbor-seq` and `connection: close`; any other response content type is an error.
-- The body is an RFC 8742 CBOR Sequence of two-element arrays `[type, payload]`: `1` stdout and `2` stderr with byte-string payloads (output is binary-exact), `3` an in-band error `{code, message}`, `0x80` a command record.
-- A run stream is: command record with null `exitCode`, output items, command record with the exit code. Anything out of that order is a malformed response. On the logs stream, items other than 1 to 3 are skipped.
+- The body is an RFC 8742 CBOR Sequence of two-element arrays `[type, payload]`: `1` stdout and `2` stderr with byte-string payloads (output is binary-exact), `3` an in-band error `{code, message}` (both text), `0x80` a command record (a map with text keys; `exitCode` is CBOR null while running, `startedAt` an unsigned integer). Live, the API sends definite lengths only.
+- A run stream is: command record with null `exitCode`, output items, command record with the exit code and the same `id` and `sessionId`. Anything out of that order, a type other than these four, or a stream with no record is a malformed response. On the logs stream, items other than 1 to 3 are skipped.
+- An in-band error, `sandbox_stopped` included, is never a lifecycle failure to resume and replay for: vercel-py's recovery looks only at error responses, since the command may have run.
 - Reconnection is by per-stream byte offsets: reopen the logs endpoint, which replays everything, and drop the bytes already delivered on each stream. Two retries per interruption, reset whenever new bytes arrive; 200 ms × 2ⁿ once a body had opened.
 - Transient stream failures are transport errors, a truncated item, `429`, `5xx`, and code `sandbox_stream_closed` (in band, or a `410` with that code).
 - A run stream that breaks after the first command record continues from the logs endpoint and `GET …?wait=true`; the command is never posted again. A failure before the first record is returned as is, since it is unknown whether the command started.
@@ -206,7 +208,8 @@ Errors use Vercel's `{"error": {"code", "message"}}` body, which [[crates/vercel
 Ordinary requests are retried twice on transport errors, `429` and `5xx`, mutations included, with the same policy as [[drives#Retries]]. Streams have their own rules.
 
 - Backoff is `uniform(0.4, 0.8) × 2ⁿ` seconds; a numeric `Retry-After` on `429` is added, and one over 20 s fails at once. A malformed success is not retried.
-- Not retried at the request level: the streamed run, `fs/write`, stdin (own scheme) and the logs stream (own reconnect). `GET …/cmd/{c}` is retried by its caller, which also counts truncated streams and `sandbox_stream_closed` as transient. `fs/read` retries only until the body opens.
+- Not retried at the request level: the streamed run, `fs/write`, stdin (own scheme) and the logs stream (own reconnect). `GET …/cmd/{c}` is retried by its caller, which also counts truncated streams and `sandbox_stream_closed` as transient; with `wait=false` too. `fs/read` retries only until the body opens.
+- The detached start is retried like any request in vercel-py; vercel-sandbox retries it only on connect failures and `429` ([[sandbox#Rust Design#Process API]]).
 - Timeouts bound one attempt. Ordinary requests have no read timeout unless `request_timeout` is set; file transfers default to 5 minutes; the streamed run, logs and waiting GET have none.
 
 ### Credentials
@@ -221,7 +224,7 @@ A `vercel-sandbox` crate on vercel-core and vercel-drives, following [[api-desig
 
 ### Shape
 
-Indicative API: the lifecycle calls exist, commands and files are still plan. Names follow Vercel's terms and tokio's; behaviour follows the wire protocol above.
+Indicative API: the lifecycle and command calls exist; output readers, stdin and files are still plan. Names follow Vercel's terms and tokio's; behaviour follows the wire protocol above.
 
 ```rust
 let client = SandboxClient::new(&ctx)?;
@@ -229,7 +232,7 @@ let sbx = client.create().port(3000).await?;
 
 let out = sbx.command("npm").arg("test").output().await?;      // Output { status, stdout, stderr }
 let mut child = sbx.command("npm").args(["run", "dev"]).spawn().await?;
-let mut stdout = child.stdout.take();                           // impl AsyncRead
+let mut stdout = child.stdout.take();                           // impl AsyncRead (PR 4)
 child.kill().await?;
 
 let fs = sbx.fs();
@@ -240,18 +243,18 @@ sbx.stop().await?;
 
 - **`SandboxClient`**: `Clone + Send + Sync`, built from a `Context`; `create`, `fork`, `get`, `get_or_create`, `resume`, `list`, `session(id)`, `sessions`; later `snapshots`, `snapshot(id)`. Builders end in `.send()` and implement `IntoFuture`.
 - **`Sandbox`**: a cheap-clone handle (client, name, project, and the latest `SandboxInfo`, shared by its clones). `info()`, `refresh()`, `update()`, `stop()`, `delete()`, `session()`, `current_session()`, `sessions()`, `extend_execution_time_limit()`.
-- **`Session`**: pinned to one session id; never resumes. `info()`, `refresh()`, `stop()`, `extend_execution_time_limit()`; later the same `command`, `fs`, `user` surface as `Sandbox`.
-- **One execution core** (planned): `Sandbox`, `Session` and `User` each wrap an internal target (resuming, pinned, or user-wrapping) that `Command` and `Fs` are generic over at runtime, so the surface is written once.
+- **`Session`**: pinned to one session id; never resumes. `info()`, `refresh()`, `stop()`, `extend_execution_time_limit()`, and the same `command`, `child`, `children` surface as `Sandbox`; later `fs` and `user`.
+- **One execution core**: `Sandbox` and `Session` each wrap an internal `Target` (resuming or pinned) that `Command` holds, so the surface is written once; `User` will add a user-wrapping target and `Fs` will hold one too.
 - **No scope cleanup**: Rust has no async drop and [[runtime#Runtime Compatibility Rules]] forbids hidden spawns, so nothing stops or deletes a sandbox on drop; callers call `stop()` and `delete()`.
 - **Mounts** take [[crates/vercel-drives/src/types.rs#DriveMount]]; regions are vercel-core's `Region`, re-exported as `vercel_sandbox::Region` and shared with vercel-drives. The Drives crate is re-exported as `vercel_sandbox::vercel_drives`, its items and Drive operations are not.
-- **Errors**: one `#[non_exhaustive]` `Error` with `is_not_found()`, `is_session_gone()`, `code()`, `status()`; later `is_broken_pipe()` and an in-band stream error variant. `AsyncRead`/`AsyncWrite` impls will wrap it in `io::Error`, recoverable by downcast.
+- **Errors**: one `#[non_exhaustive]` `Error` with `is_not_found()`, `is_session_gone()`, `code()`, `status()`. Streams add `Stream { code, message }` (an in-band record; `code()` sees it, `is_session_gone()` does not), `Truncated` (ended mid-item or before the last record) and `Interrupted { command_id, session_id, source }` (`code()`, `status()` and `is_timeout()` see through it); later `is_broken_pipe()`. `AsyncRead`/`AsyncWrite` impls will wrap it in `io::Error`, recoverable by downcast.
 
 ### Lifecycle
 
 What vercel-sandbox does today beyond one request per call: waiting for a new sandbox, sharing a resume, and keeping a handle's state current.
 
 - **Boot**: `create`, `fork` and a creating `get_or_create` poll `GET` every 0.5 s until the session (else the sandbox) is `running`. `stopped`, `failed` and `aborted` are `Error::NotRunning`; an unknown or missing status is `Error::UnexpectedResponse`. There is no opt-out and no deadline of its own: wrap the future in `tokio::time::timeout`.
-- **Resume and replay**: [[crates/vercel-sandbox/src/handle.rs#Sandbox#with_session]] runs an operation on the current session id and, on [[crates/vercel-sandbox/src/error.rs#Error#is_session_gone]], resumes and runs it once more. Only `extend_execution_time_limit` uses it so far; commands and files will. A session the handle already knows has stopped, failed or been aborted is not tried: the sandbox is resumed first, saving a request that could only fail. Neither vercel-py nor the TypeScript SDK skips a resume when the session has already changed, or the doomed request.
+- **Resume and replay**: [[crates/vercel-sandbox/src/handle.rs#Sandbox#with_session]] runs an operation on the current session id and, on [[crates/vercel-sandbox/src/error.rs#Error#is_session_gone]], resumes and runs it once more. `extend_execution_time_limit` and every command call on a `Sandbox` (run, spawn, lookup, listing) use it; files will. A session the handle already knows has stopped, failed or been aborted is not tried: the sandbox is resumed first, saving a request that could only fail. Neither vercel-py nor the TypeScript SDK skips a resume when the session has already changed, or the doomed request.
 - **One resume at a time**: [[crates/vercel-sandbox/src/handle.rs#Sandbox#resume]] takes a `tokio::sync::Mutex` for the length of the resume request. A caller replaying an operation names the session it found gone; once it has the lock, a different current session means another caller already resumed, and it sends nothing. `session()` names none and always asks. A caller cancelled mid-resume drops its request and the lock, and the next starts afresh, which is what vercel-py's abandoned attempt does.
 - **Failures are not shared**: callers waiting behind a failed resume each make their own attempt in turn, where vercel-py hands them the first caller's error.
 - **`session()`** always resumes (a `GET …?resume=true`), and once more if that fails with `sandbox_stopping` or `sandbox_snapshotting`, as vercel-py does.
@@ -263,31 +266,40 @@ What vercel-sandbox does today beyond one request per call: waiting for a new sa
 
 ### Process API
 
-`Command` and `Child` mirror `tokio::process` wherever the wire allows; the differences come from the process being an HTTP resource.
+`Command` and `Child` mirror `tokio::process` wherever the wire allows; the differences come from the process being an HTTP resource. Rows for stdio are PRs 4 and 5.
 
 | `tokio::process` | Sandbox | Notes |
 |---|---|---|
-| `Command::new(program)` | `sbx.command(program)` | needs a target; also on `Session` and `User` |
-| `arg`, `args`, `env`, `envs`, `current_dir` | same | paths and values are `impl Into<String>`: the wire is JSON |
+| `Command::new(program)` | `sbx.command(program)` | needs a target; also on `Session` and later `User` |
+| `arg`, `args`, `env`, `envs`, `current_dir` | same, `&mut self -> &mut Self` as in tokio | paths and values are `impl Into<String>`: the wire is JSON |
 | `env_remove`, `env_clear` | none | `env` only adds to the session environment |
 | `stdin`/`stdout`/`stderr(Stdio)` | same, own `Stdio` with `piped()` and `null()` | no `inherit()`: there is no parent process to inherit from |
 | default stdio | stdin null, stdout and stderr piped | piped costs nothing until read; the logs stream opens lazily |
 | `kill_on_drop` | none | would need a hidden task; dropping a `Child` detaches, tokio's default |
 | `uid`, `gid` | `sudo(true)`; `sbx.user(name).command(..)` | |
 | none | `kill_after(Duration)` | server-side SIGKILL (`timeout` on the wire); not named `timeout`, which means HTTP attempts here |
-| `spawn() -> io::Result<Child>` | `spawn().await -> Result<Child>` | one detached POST |
-| `output().await` | same, own `Output { status, stdout, stderr }` | one streamed POST, with logs fallback |
+| `spawn() -> io::Result<Child>` | `spawn().await -> Result<Child>` | one detached POST, retried only when it cannot have arrived |
+| `output().await` | same, own `Output { status, stdout, stderr }` | one streamed POST; the logs fallback is PR 4 |
 | `status().await` | same | streamed POST, output discarded |
-| `child.id() -> Option<u32>` | `child.id() -> &str` | command id |
+| `child.id() -> Option<u32>` | `child.id() -> &str` | command id, valid after exit |
 | `child.stdin`, `stdout`, `stderr` (`Option`, `take()`) | same | `ChildStdin: AsyncWrite`, `ChildStdout`/`ChildStderr: AsyncRead` |
-| `wait().await` | same | closes stdin first, as tokio does; waiting GET with transient retries |
+| `wait().await` | same | closes stdin first, as tokio does; waiting GET with transient retries; no request once the exit is known |
 | `try_wait()` | `try_wait().await` | a GET, so async |
 | `wait_with_output().await` | same | reads both streams, then waits |
 | `kill().await` | same | SIGKILL then wait |
-| `start_kill()` | `start_kill().await`, `signal(Signal).await` | a POST, so async; `Signal` is an enum of Linux numbers |
-| `ExitStatus::success`, `code` | own `ExitStatus` | `code()` is always known; no `signal()`, a killed process reports 137 |
-| none | `sbx.child(id)`, `sbx.children()`, `child.info()` | reattach to and list commands started elsewhere |
+| `start_kill()` | `start_kill().await`, `signal(Signal).await` | a POST, so async; `Signal` is an enum of Linux numbers; an exited command is `Ok`, as for std's `kill` |
+| `ExitStatus::success`, `code` | own `ExitStatus`, `code() -> i32` | always known; no `signal()`, a killed process reports 128 + n |
+| none | `sbx.child(id)`, `sbx.children()`, `child.info()` | reattach to and list commands started elsewhere; `info()` is a `CommandInfo` snapshot |
 | none | `child.output_stream()` | merged `Stream` of `(OutputStream, Bytes)` in arrival order, the wire's native form |
+
+What PR 3 built, in `process/`:
+
+- **Methods** take `&self` (or `&mut self` where tokio does) and return `Send + 'static` futures that clone what they need. `Command` is reusable and `Clone`; `Child` is not `Clone`, so PR 4 can add owned readers to it.
+- **Run**: `output()` and `status()` send `POST …/cmd?wait=true&logs=true` through the target, so a `Sandbox` resumes and replays only on an error response, before any stream. The stream is decoded strictly: a broken stream after the first record (transport failure, truncation, in-band `sandbox_stream_closed`) is `Error::Interrupted` with the command and session ids; any other failure after it is returned as is. Neither is replayed. `output()` keeps all output in memory with no limit, as neither vercel-py (`PIPE`) nor the TypeScript SDK caps it; a limit can be added if one is asked for. The stream is not read past the final record, so nothing after it can fail a finished run, as in the TypeScript SDK; vercel-py reads on and fails.
+- **Start**: `spawn()` posts the detached form with `Retries::Unsent`: a connect failure (`reqwest::Error::is_connect`, which precedes sending) or a `429` is retried, while `5xx`, timeouts and a body cut off after a `200` are not, since the command may have started.
+- **Child state**: an `Arc` holding the id, session and a `Mutex<CommandInfo>`, locked only to read or replace it. A response for another command is `UnexpectedResponse`; one without an exit code never replaces one with it.
+- **Reads**: `wait()` long-polls (no attempt timeout) and `try_wait()` does not; both retry transport errors, `429`, `5xx` and `410 sandbox_stream_closed` with the client's policy. `children()` uses ordinary retries, as vercel-py does.
+- **Signals**: `signal()` sends nothing once the exit is known; on `404 command_not_found_or_exited` it looks the command up and succeeds if it has exited.
 
 - Readers also offer `chunk()` and `into_stream()` like Blob downloads. Implementing tokio's I/O traits is the point of the mirror and is the one place tokio appears in the public API beyond what [[runtime#Runtime Compatibility Rules]] allows today.
 - Demultiplexing is poll-based: stdout and stderr share one logs stream behind a `std::sync::Mutex` taken only inside `poll`; the polled reader routes a frame to the other's buffer and wakes it. No task, no lock across `.await`, and cancelling one reader cannot break the other.
@@ -325,11 +337,11 @@ What vercel-sandbox does today beyond one request per call: waiting for a new sa
 
 ### Internal Structure
 
-Modules mirror vercel-drives where the concerns match, with one directory per subsystem so PRs touch disjoint files. The first two groups exist; the rest is planned.
+Modules mirror vercel-drives where the concerns match, with one directory per subsystem so PRs touch disjoint files. The first three groups exist; the rest is planned.
 
-- `client`, `request` (credentials, scope, retries, decoding, as in vercel-drives), `error`, `pages`, `types`, `mounts`.
+- `client`, `request` (credentials, scope, retries, decoding, as in vercel-drives; per-call retry modes, no-timeout long calls and the streamed open), `error`, `pages`, `types`, `mounts`.
 - `ops`: request builders for lifecycle calls; `handle`: both handles, the resume lock and the replay-once wrapper.
-- Planned `process/`: `command`, `child`, `stdio` (demultiplexer and readers), `stdin`, `frames` (CBOR Sequence decoding), `logs` (reconnect by offsets).
+- `process/`: `mod` (the `Target` and the `command`/`child`/`children` entry points), `command` (builder and run stream), `child`, `frames` (CBOR Sequence decoding), `types` (`CommandInfo`, `ExitStatus`, `Output`, `Signal`). Planned: `stdio` (demultiplexer and readers), `stdin`, `logs` (reconnect by offsets).
 - Planned `fs/`: `mod` (the `Fs` surface), `archive` (tar.gz encoder), `scripts`, `file`, `read_dir`, `metadata`.
 - Planned `network_policy`, `snapshot`, `user/`, and `pty/` behind a `pty` feature.
 
@@ -337,7 +349,8 @@ Modules mirror vercel-drives where the concerns match, with one directory per su
 
 New dependencies, each subject to [[build-speed]] and [[portability]].
 
-- CBOR: `minicbor` (no dependencies) or a hand-written decoder for the small subset used; it must report "incomplete item" so frames can be cut from a byte stream.
+- CBOR (PR 3): `ciborium`, decoding each item of the sequence to a `ciborium::Value` from the front of the buffer; an end-of-input error means the item is incomplete, anything else malformed. Items are bounded to 16 MiB and nesting to 16. Output items, the only large ones, are sized from their first headers with `ciborium-ll` and not parsed again until that many bytes arrive; other incomplete items are re-parsed per chunk.
+- `bytes` (already built by reqwest) for the stream buffer and output chunks.
 - Archive: `flate2` with the pure-Rust backend, and the `tar` crate for header bytes only (or a hand-written ustar and PAX writer).
 - `base64` for stdin (already in the workspace); `tokio` `io-util` for the I/O traits.
 - PTY: a WebSocket client such as `tokio-tungstenite` on rustls, using vercel-core's TLS configuration, behind the `pty` feature.
@@ -352,7 +365,7 @@ A stack of PRs, each usable and tested against a scripted local server like verc
 | 0b | vercel-core: move Blob's streaming body and idle-timeout plumbing to core, as [[architecture#Crates#vercel-core]] anticipates for a second streaming crate | |
 | 1 | Crate, client, request path, errors; `Sandbox`/`Session` types and handles; create, get, get-or-create, resume, list, update, delete, fork; stop, extend timeout; sessions list; wait-for-running; shared resume; mounts via vercel-drives (done) | 0a |
 | 2 | Network policy types, validation, readback; live update ordering | 1 |
-| 3 | Commands: frame decoder, `Command`, `output`, `status`, `spawn`, `wait`, `try_wait`, `kill`, `signal`, list and reattach | 1 |
+| 3 | Commands: frame decoder, `Command`, `output`, `status`, `spawn`, `wait`, `try_wait`, `kill`, `signal`, list and reattach (done) | 1 |
 | 4 | Output streams: logs endpoint, demultiplexer, `ChildStdout`/`ChildStderr`, reconnect by offsets, `wait_with_output`, interrupted-run fallback | 3 |
 | 5 | Stdin: `ChildStdin`, offset protocol and retries, `output()` with input | 3 |
 | 6 | Native files: `read`, `write`, `write_files`, `create_dir(_all)`, `open`, `create`, `upload`, `download`; archive encoder | 1, 0b |
@@ -369,9 +382,10 @@ PRs 2, 3, 6, 8 and 9 are independent of each other once 1 lands. Out of scope un
 Decisions to settle before or during the PRs they affect; each changes the public API or observable behaviour.
 
 - Create (1, built): it waits for `running` as Python does. Add an opt-out matching TypeScript?
-- Detached start (3): Python retries the POST on transport errors and `5xx`, which can start a command twice. Proposed: retry only failures known to precede the request, plus `429`.
+- Detached start (3, built): retries only connect failures and `429`, where Python also retries other transport errors and `5xx`. Settled unless the API gains an idempotency key.
+- Interrupted runs (4): PR 3 returns `Error::Interrupted`; PR 4 continues from the logs endpoint and a waiting GET instead. Keep the variant for when that fallback fails too?
 - Paths (6): `AsRef<str>` as proposed, or `AsRef<Path>` for a closer tokio match?
-- Stdio (3): is omitting `inherit()` acceptable, or should `status()` copy output to the local process as Python's `run_command` does by default?
+- Stdio (4, 5): is omitting `inherit()` acceptable, or should `status()` copy output to the local process as Python's `run_command` does by default? PR 3's `status()` discards it.
 - Unread output (4): unbounded buffering as proposed, or a bound with pipe-like backpressure?
 - Users (10): port the `setpriv` monitor scripts verbatim, or wait for a wire-level user field?
 - API base: the sandbox API is `https://vercel.com/api` while Drives uses `https://api.vercel.com`; confirm both stay.

@@ -371,6 +371,10 @@ impl Session {
         }
     }
 
+    pub(crate) fn client(&self) -> &SandboxClient {
+        &self.client
+    }
+
     /// The session id.
     pub fn id(&self) -> &str {
         &self.id

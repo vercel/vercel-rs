@@ -12,8 +12,9 @@
 //!
 //! </div>
 //!
-//! This version manages sandboxes and their sessions. Running commands and
-//! reading and writing files are not implemented yet.
+//! This version manages sandboxes and their sessions and runs commands in
+//! them. Reading command output while it runs, writing to stdin, and reading
+//! and writing files are not implemented yet.
 //!
 //! ```no_run
 //! # async fn run() -> vercel_sandbox::Result<()> {
@@ -72,6 +73,45 @@
 //! Nothing stops or deletes a sandbox when a handle is dropped. A session
 //! ends at its execution time limit, or with [`Sandbox::stop`].
 //!
+//! # Commands
+//!
+//! [`Sandbox::command`] and [`Session::command`] return a [`Command`],
+//! shaped like `tokio::process::Command`:
+//!
+//! ```no_run
+//! # async fn run(sandbox: vercel_sandbox::Sandbox) -> vercel_sandbox::Result<()> {
+//! use std::time::Duration;
+//!
+//! use vercel_sandbox::Signal;
+//!
+//! // Run to completion, collecting output byte for byte.
+//! let output = sandbox.command("sh").args(["-c", "uname -a; exit 3"]).output().await?;
+//! println!("{} {:?}", output.status, String::from_utf8_lossy(&output.stdout));
+//!
+//! // Start in the background; the sandbox kills it after a minute anyway.
+//! let mut child = sandbox
+//!     .command("sleep")
+//!     .arg("600")
+//!     .kill_after(Duration::from_secs(60))
+//!     .spawn()
+//!     .await?;
+//! assert!(child.try_wait().await?.is_none());
+//! child.signal(Signal::Term).await?;
+//! assert_eq!(child.wait().await?.code(), 143);
+//!
+//! // Reattach to commands started elsewhere.
+//! for child in sandbox.children().await? {
+//!     println!("{} {:?}", child.id(), child.info().exit_code);
+//! }
+//! # Ok(()) }
+//! ```
+//!
+//! Commands are remote processes: a [`Child`] is a handle to one, and
+//! dropping it leaves the command running. A run whose output stream
+//! breaks after the command started is never started again; it fails with
+//! [`Error::Interrupted`], naming the command so it can be followed with
+//! [`Sandbox::child`].
+//!
 //! # Credentials
 //!
 //! Requests use the context's Vercel OIDC token, for the project and team it
@@ -101,6 +141,7 @@ mod handle;
 mod mounts;
 pub mod ops;
 mod pages;
+mod process;
 mod request;
 mod types;
 
@@ -108,6 +149,7 @@ pub use client::{SandboxClient, SandboxClientBuilder};
 pub use error::{Error, Result};
 pub use handle::{GetOrCreateSandbox, Sandbox, Session};
 pub use pages::{ListPage, ListPages, ListSandboxes, ListSessions, SessionPage, SessionPages};
+pub use process::{Child, Command, CommandInfo, ExitStatus, Output, Signal};
 pub use types::{
     GitSource, Mount, Route, SandboxInfo, SessionInfo, SortBy, SortOrder, Source, Status,
     StopReason,
