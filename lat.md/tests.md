@@ -670,6 +670,10 @@ Callers that need a resume at the same time send one `resume=true` request betwe
 
 The scripted reply is held until the other callers have been refused, so the callers overlap however the test is scheduled.
 
+### An abandoned resume is not handed on
+
+When the only caller waiting on a resume is cancelled, the resume is dropped: the next call sends a new `resume=true` request instead of taking the old one's result, which may describe a session that has since stopped.
+
 ### Stop keeps what the response leaves out
 
 `stop` posts `{}` to the current session and records the stopped session, whose status becomes the sandbox's even when the reply has only the session.

@@ -24,6 +24,53 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 /// One resume, polled by every caller that needs it.
 type Resume = Shared<BoxFuture<'static, Result<SandboxInfo, Arc<Error>>>>;
 
+/// The resume under way, if any.
+#[derive(Default)]
+struct ResumeSlot {
+    last_id: u64,
+    pending: Option<Pending>,
+}
+
+struct Pending {
+    id: u64,
+    resume: Resume,
+    /// Callers still waiting on it. With none left nothing polls it, so it
+    /// is dropped rather than handed, stale, to a later caller.
+    waiters: usize,
+}
+
+/// One caller's wait on the resume `id`.
+struct Waiter {
+    shared: Arc<SharedState>,
+    id: u64,
+}
+
+impl Waiter {
+    /// Takes the finished resume out of the slot and records what it
+    /// fetched, unless another waiter already has.
+    fn finish(&self, result: &Result<SandboxInfo, Arc<Error>>) {
+        let mut slot = lock(&self.shared.resume);
+        if slot.pending.as_ref().is_some_and(|p| p.id == self.id) {
+            slot.pending = None;
+            if let Ok(info) = result {
+                lock(&self.shared.info).clone_from(info);
+            }
+        }
+    }
+}
+
+impl Drop for Waiter {
+    fn drop(&mut self) {
+        let mut slot = lock(&self.shared.resume);
+        if let Some(pending) = slot.pending.as_mut().filter(|p| p.id == self.id) {
+            pending.waiters -= 1;
+            if pending.waiters == 0 {
+                slot.pending = None;
+            }
+        }
+    }
+}
+
 /// A handle to a named sandbox.
 ///
 /// Cheap to clone; clones share what is known about the sandbox
@@ -46,7 +93,7 @@ struct SharedState {
     name: String,
     project_id: String,
     info: Mutex<SandboxInfo>,
-    resume: Mutex<Option<Resume>>,
+    resume: Mutex<ResumeSlot>,
 }
 
 impl fmt::Debug for Sandbox {
@@ -66,7 +113,7 @@ impl Sandbox {
                 name: info.name.clone(),
                 project_id: info.project_id.clone(),
                 info: Mutex::new(info),
-                resume: Mutex::new(None),
+                resume: Mutex::default(),
             }),
         }
     }
@@ -229,34 +276,35 @@ impl Sandbox {
     /// Resumes the sandbox, joining a resume already under way.
     ///
     /// The resume is one shared future that every waiting caller polls, so
-    /// it survives any of them being cancelled and no lock is held while it
-    /// runs. It knows nothing of the handle: whichever caller sees it finish
-    /// first takes it out of the slot and records the sandbox it fetched.
+    /// no lock is held while it runs and it carries on while any of them is
+    /// still waiting. It knows nothing of the handle: whichever caller sees
+    /// it finish first takes it out of the slot and records the sandbox it
+    /// fetched. If every caller is cancelled first, it is dropped.
     fn resume(&self) -> impl Future<Output = Result<()>> + Send + 'static + use<> {
         let shared = Arc::clone(&self.shared);
-        let resume = lock(&shared.resume)
-            .get_or_insert_with(|| {
-                resume_once(
+        let (id, resume) = {
+            let mut slot = lock(&shared.resume);
+            let next_id = slot.last_id + 1;
+            let pending = slot.pending.get_or_insert_with(|| Pending {
+                id: next_id,
+                resume: resume_once(
                     self.client.clone(),
                     shared.name.clone(),
                     shared.project_id.clone(),
                 )
                 .boxed()
-                .shared()
-            })
-            .clone();
+                .shared(),
+                waiters: 0,
+            });
+            pending.waiters += 1;
+            let joined = (pending.id, pending.resume.clone());
+            slot.last_id = slot.last_id.max(joined.0);
+            joined
+        };
+        let waiter = Waiter { shared, id };
         async move {
-            let result = resume.clone().await;
-            {
-                let mut slot = lock(&shared.resume);
-                if slot.as_ref().is_some_and(|current| current.ptr_eq(&resume)) {
-                    *slot = None;
-                    if let Ok(info) = &result {
-                        lock(&shared.info).clone_from(info);
-                    }
-                }
-            }
-            drop(resume);
+            let result = resume.await;
+            waiter.finish(&result);
             match result {
                 Ok(_) => Ok(()),
                 Err(err) => Err(Arc::try_unwrap(err).unwrap_or_else(Error::Shared)),

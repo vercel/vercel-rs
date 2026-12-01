@@ -954,6 +954,36 @@ async fn concurrent_callers_share_one_resume() {
     assert_eq!(api.requests().len(), 3);
 }
 
+// @lat: [[tests#vercel-sandbox#An abandoned resume is not handed on]]
+#[tokio::test(flavor = "multi_thread")]
+async fn an_abandoned_resume_is_not_handed_on() {
+    let resumes = Arc::new(AtomicUsize::new(0));
+    let count = resumes.clone();
+    let api = Api::start(move |request, n| match (request.method.as_str(), n) {
+        ("GET", 0) => reply(200, sandbox_json("sbx_1", "stopped")),
+        ("GET", _) => match count.fetch_add(1, Ordering::SeqCst) {
+            0 => reply(200, sandbox_json("sbx_2", "running")).after(tokio::time::sleep(3 * DELAY)),
+            _ => reply(200, sandbox_json("sbx_3", "running")),
+        },
+        _ if request.path.contains("/sbx_3/") => session_reply("sbx_3", "running"),
+        _ => reply(410, error_json("sandbox_stopped")),
+    })
+    .await;
+    let sandbox = client(&api).get("preview").await.unwrap();
+    let extend = || sandbox.extend_execution_time_limit(Duration::from_secs(1));
+
+    // The only caller gives up while the resume is under way; by the time
+    // of the next call the session it would have returned has stopped too.
+    tokio::time::timeout(DELAY, extend()).await.unwrap_err();
+    tokio::time::sleep(4 * DELAY).await;
+    assert_eq!(sandbox.info().current_session_id, "sbx_1");
+
+    let session = extend().await.unwrap();
+    assert_eq!(session.id, "sbx_3");
+    assert_eq!(resumes.load(Ordering::SeqCst), 2);
+    assert_eq!(sandbox.info().current_session_id, "sbx_3");
+}
+
 // @lat: [[tests#vercel-sandbox#Stop keeps what the response leaves out]]
 #[tokio::test]
 async fn stop_keeps_what_the_response_leaves_out() {
