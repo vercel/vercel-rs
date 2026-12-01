@@ -13,6 +13,7 @@ use std::future::IntoFuture;
 use std::time::Duration;
 
 use http::{Method, StatusCode};
+use serde::{Serialize, Serializer};
 use serde_json::{Map, Value};
 use vercel_core::credentials::ProjectCredentials;
 use vercel_core::token::BoxFuture;
@@ -42,20 +43,50 @@ macro_rules! into_future {
 }
 
 /// The configuration a sandbox can be created, forked or updated with.
-#[derive(Clone, Default)]
+///
+/// Serializes to the body fields it maps to directly; `mounts` and `region`
+/// need the project and client, so [`Config::body`] adds them.
+#[derive(Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
 struct Config {
+    #[serde(skip_serializing_if = "Option::is_none")]
     ports: Option<Vec<u16>>,
+    #[serde(
+        rename = "timeout",
+        serialize_with = "millis",
+        skip_serializing_if = "Option::is_none"
+    )]
     execution_time_limit: Option<Duration>,
-    vcpus: Option<u32>,
-    memory: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    resources: Option<Resources>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     persistent: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     network_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     env: Option<BTreeMap<String, String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     tags: Option<BTreeMap<String, String>>,
+    #[serde(skip)]
     mounts: Option<Vec<(String, DriveMount)>>,
+    #[serde(skip)]
     region: Option<Region>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     failover_regions: Option<Vec<String>>,
+    #[serde(serialize_with = "millis", skip_serializing_if = "Option::is_none")]
     expiry_notification_lead_time: Option<Duration>,
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+struct Resources {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    vcpus: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    memory: Option<u64>,
+}
+
+fn millis<S: Serializer>(duration: &Option<Duration>, serializer: S) -> Result<S::Ok, S::Error> {
+    duration.map(to_millis).serialize(serializer)
 }
 
 /// Environment values are often secrets: only their names are printed.
@@ -65,8 +96,7 @@ impl fmt::Debug for Config {
         f.debug_struct("Config")
             .field("ports", &self.ports)
             .field("execution_time_limit", &self.execution_time_limit)
-            .field("vcpus", &self.vcpus)
-            .field("memory", &self.memory)
+            .field("resources", &self.resources)
             .field("persistent", &self.persistent)
             .field("network_id", &self.network_id)
             .field("env", &env)
@@ -103,38 +133,18 @@ impl Config {
         region: Option<&str>,
         policy: Mounts,
     ) -> Result<Map<String, Value>> {
-        let mut body = Map::new();
-        if let Some(ports) = &self.ports {
-            body.insert("ports".into(), ports.clone().into());
-        }
-        if let Some(limit) = self.execution_time_limit {
-            body.insert("timeout".into(), to_millis(limit).into());
-        }
-        if self.vcpus.is_some() || self.memory.is_some() {
-            let mut resources = Map::new();
-            if let Some(vcpus) = self.vcpus {
-                resources.insert("vcpus".into(), vcpus.into());
-            }
-            if let Some(memory) = self.memory {
-                resources.insert("memory".into(), memory.into());
-            }
-            body.insert("resources".into(), resources.into());
-        }
-        if let Some(persistent) = self.persistent {
-            body.insert("persistent".into(), persistent.into());
-        }
-        if let Some(network_id) = &self.network_id {
-            body.insert("networkId".into(), network_id.as_str().into());
-        }
-        for (name, map) in [("env", &self.env), ("tags", &self.tags)] {
-            if let Some(map) = map {
-                let map: Map<String, Value> = map
-                    .iter()
-                    .map(|(key, value)| (key.clone(), Value::from(value.as_str())))
-                    .collect();
-                body.insert(name.into(), map.into());
+        if let Some(regions) = &self.failover_regions {
+            for (index, region) in regions.iter().enumerate() {
+                if region.is_empty() || regions[..index].contains(region) {
+                    return Err(Error::invalid_input(
+                        "failover regions must be distinct region ids",
+                    ));
+                }
             }
         }
+        let Ok(Value::Object(mut body)) = serde_json::to_value(self) else {
+            unreachable!("a Config serializes to a JSON object");
+        };
         let mounts = match (&self.mounts, policy) {
             (Some(mounts), _) => Some(mounts::serialize(mounts, project_id, region)?),
             (None, Mounts::Always) => Some(Map::new()),
@@ -147,22 +157,6 @@ impl Config {
         }
         if let Some(region) = region {
             body.insert("region".into(), region.into());
-        }
-        if let Some(regions) = &self.failover_regions {
-            for (index, region) in regions.iter().enumerate() {
-                if region.is_empty() || regions[..index].contains(region) {
-                    return Err(Error::invalid_input(
-                        "failover regions must be distinct region ids",
-                    ));
-                }
-            }
-            body.insert("failoverRegions".into(), regions.clone().into());
-        }
-        if let Some(lead_time) = self.expiry_notification_lead_time {
-            body.insert(
-                "expiryNotificationLeadTime".into(),
-                to_millis(lead_time).into(),
-            );
         }
         Ok(body)
     }
@@ -205,13 +199,13 @@ macro_rules! config_setters {
 
         /// The number of virtual CPUs.
         pub fn vcpus(mut self, vcpus: u32) -> Self {
-            self.config.vcpus = Some(vcpus);
+            self.config.resources.get_or_insert_default().vcpus = Some(vcpus);
             self
         }
 
         /// Memory in MB.
         pub fn memory(mut self, memory: u64) -> Self {
-            self.config.memory = Some(memory);
+            self.config.resources.get_or_insert_default().memory = Some(memory);
             self
         }
 
