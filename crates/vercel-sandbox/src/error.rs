@@ -1,7 +1,6 @@
 //! The Sandbox [`enum@Error`] type.
 
 use std::borrow::Cow;
-use std::sync::Arc;
 
 use http::StatusCode;
 use vercel_core::ApiError;
@@ -70,12 +69,6 @@ pub enum Error {
     /// Configuration, credential or TLS errors from the shared plumbing.
     #[error(transparent)]
     Core(#[from] vercel_core::Error),
-
-    /// The failure of a resume that several callers were waiting on: each
-    /// gets the same error. The predicates and accessors below see through
-    /// it.
-    #[error(transparent)]
-    Shared(Arc<Error>),
 }
 
 impl Error {
@@ -87,17 +80,9 @@ impl Error {
         Self::UnexpectedResponse(message.into())
     }
 
-    fn root(&self) -> &Self {
-        let mut error = self;
-        while let Self::Shared(inner) = error {
-            error = inner;
-        }
-        error
-    }
-
     /// The API response behind this error, if it came from one.
     pub fn api_error(&self) -> Option<&ApiError> {
-        match self.root() {
+        match self {
             Self::Api(api) => Some(api),
             Self::Core(err) => err.as_api_error(),
             _ => None,
@@ -106,7 +91,7 @@ impl Error {
 
     /// The HTTP status code, if this error came from a response.
     pub fn status(&self) -> Option<StatusCode> {
-        match self.root() {
+        match self {
             Self::Http(err) => err.status(),
             Self::Core(err) => err.status(),
             _ => self.api_error().map(|api| api.status),
@@ -144,7 +129,7 @@ impl Error {
 
     /// `true` if the request timed out.
     pub fn is_timeout(&self) -> bool {
-        match self.root() {
+        match self {
             Self::Http(err) => err.is_timeout(),
             Self::Core(err) => err.is_timeout(),
             _ => false,
@@ -153,7 +138,7 @@ impl Error {
 
     /// `true` if no credentials were configured or found in the environment.
     pub fn is_missing_credentials(&self) -> bool {
-        matches!(self.root(), Self::Core(err) if err.is_missing_credentials())
+        matches!(self, Self::Core(err) if err.is_missing_credentials())
     }
 }
 

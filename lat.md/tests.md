@@ -664,15 +664,17 @@ The call's region beats the client's; `Region::Current` sends `VERCEL_REGION` or
 
 A sandbox operation whose session is gone resumes the sandbox and runs once more on the new session, which every clone then sees; a second failure is returned; a `Session` handle never resumes ([[sandbox#Rust Design#Lifecycle]]).
 
+`session()` always asks the API with `resume=true` and returns the session in the reply.
+
 ### Concurrent callers share one resume
 
-Callers that need a resume at the same time send one `resume=true` request between them; when it fails each of them gets the error, and the next call starts a new resume.
+Callers that need a resume at the same time send one `resume=true` request between them; when a resume fails, each waiting caller makes its own attempt in turn.
 
 The scripted reply is held until the other callers have been refused, so the callers overlap however the test is scheduled.
 
 ### An abandoned resume is not handed on
 
-When the only caller waiting on a resume is cancelled, the resume is dropped: the next call sends a new `resume=true` request instead of taking the old one's result, which may describe a session that has since stopped.
+When the caller making a resume is cancelled, its request is dropped: the next call sends a new `resume=true` request instead of taking the old one's result, which may describe a session that has since stopped.
 
 ### Stop keeps what the response leaves out
 

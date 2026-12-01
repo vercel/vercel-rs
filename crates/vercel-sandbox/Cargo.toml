@@ -29,15 +29,15 @@ system-proxy = ["vercel-core/system-proxy", "vercel-drives/system-proxy"]
 
 [dependencies]
 futures-core.workspace = true
-# `std` for `Shared`, the future concurrent callers of one resume poll.
-futures-util = { workspace = true, features = ["std"] }
+futures-util.workspace = true
 http.workspace = true
 reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
-# The timer between polls while a new sandbox boots (already built by reqwest).
-tokio = { workspace = true, features = ["time"] }
+# The timer between polls while a new sandbox boots (already built by
+# reqwest), and the lock that keeps resumes one at a time.
+tokio = { workspace = true, features = ["sync", "time"] }
 vercel-core.workspace = true
 vercel-drives.workspace = true
 

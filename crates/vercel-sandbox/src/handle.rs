@@ -4,8 +4,6 @@ use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use futures_util::FutureExt;
-use futures_util::future::{BoxFuture, Shared};
 use http::Method;
 use serde_json::{Map, Value};
 
@@ -21,56 +19,6 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// One resume, polled by every caller that needs it.
-type Resume = Shared<BoxFuture<'static, Result<SandboxInfo, Arc<Error>>>>;
-
-/// The resume under way, if any.
-#[derive(Default)]
-struct ResumeSlot {
-    last_id: u64,
-    pending: Option<Pending>,
-}
-
-struct Pending {
-    id: u64,
-    resume: Resume,
-    /// Callers still waiting on it. With none left nothing polls it, so it
-    /// is dropped rather than handed, stale, to a later caller.
-    waiters: usize,
-}
-
-/// One caller's wait on the resume `id`.
-struct Waiter {
-    shared: Arc<SharedState>,
-    id: u64,
-}
-
-impl Waiter {
-    /// Takes the finished resume out of the slot and records what it
-    /// fetched, unless another waiter already has.
-    fn finish(&self, result: &Result<SandboxInfo, Arc<Error>>) {
-        let mut slot = lock(&self.shared.resume);
-        if slot.pending.as_ref().is_some_and(|p| p.id == self.id) {
-            slot.pending = None;
-            if let Ok(info) = result {
-                lock(&self.shared.info).clone_from(info);
-            }
-        }
-    }
-}
-
-impl Drop for Waiter {
-    fn drop(&mut self) {
-        let mut slot = lock(&self.shared.resume);
-        if let Some(pending) = slot.pending.as_mut().filter(|p| p.id == self.id) {
-            pending.waiters -= 1;
-            if pending.waiters == 0 {
-                slot.pending = None;
-            }
-        }
-    }
-}
-
 /// A handle to a named sandbox.
 ///
 /// Cheap to clone; clones share what is known about the sandbox
@@ -78,7 +26,7 @@ impl Drop for Waiter {
 ///
 /// A sandbox persists across sessions. Operations that need a running
 /// session use the current one; if it has stopped, they resume the sandbox
-/// and try once more, and concurrent callers share that resume. Use
+/// and try once more, and concurrent callers resume it only once. Use
 /// [`session`](Self::session) for a handle that stays with one session.
 ///
 /// Nothing stops or deletes a sandbox when its handles are dropped: call
@@ -93,7 +41,8 @@ struct SharedState {
     name: String,
     project_id: String,
     info: Mutex<SandboxInfo>,
-    resume: Mutex<ResumeSlot>,
+    /// Held for the length of a resume, so there is one at a time.
+    resuming: tokio::sync::Mutex<()>,
 }
 
 impl fmt::Debug for Sandbox {
@@ -113,7 +62,7 @@ impl Sandbox {
                 name: info.name.clone(),
                 project_id: info.project_id.clone(),
                 info: Mutex::new(info),
-                resume: Mutex::default(),
+                resuming: tokio::sync::Mutex::new(()),
             }),
         }
     }
@@ -172,14 +121,14 @@ impl Sandbox {
     pub fn session(&self) -> impl Future<Output = Result<Session>> + Send + 'static + use<> {
         let this = self.clone();
         async move {
-            match this.resume().await {
+            match this.resume(None).await {
                 Err(err)
                     if matches!(
                         err.code(),
                         Some("sandbox_stopping" | "sandbox_snapshotting")
                     ) =>
                 {
-                    this.resume().await?;
+                    this.resume(None).await?;
                 }
                 result => result?,
             }
@@ -262,72 +211,48 @@ impl Sandbox {
         F: Fn(String) -> Fut,
         Fut: Future<Output = Result<T>>,
     {
-        let id = lock(&self.shared.info).current_session_id.clone();
-        match op(id).await {
+        let id = self.current_session_id();
+        match op(id.clone()).await {
             Err(err) if err.is_session_gone() => {
-                self.resume().await?;
-                let id = lock(&self.shared.info).current_session_id.clone();
-                op(id).await
+                self.resume(Some(id)).await?;
+                op(self.current_session_id()).await
             }
             result => result,
         }
     }
 
-    /// Resumes the sandbox, joining a resume already under way.
+    fn current_session_id(&self) -> String {
+        lock(&self.shared.info).current_session_id.clone()
+    }
+
+    /// Resumes the sandbox. A caller whose operation found the session
+    /// `gone` passes it, and sends nothing if the current session is by now
+    /// another: a caller ahead of it has resumed.
     ///
-    /// The resume is one shared future that every waiting caller polls, so
-    /// no lock is held while it runs and it carries on while any of them is
-    /// still waiting. It knows nothing of the handle: whichever caller sees
-    /// it finish first takes it out of the slot and records the sandbox it
-    /// fetched. If every caller is cancelled first, it is dropped.
-    fn resume(&self) -> impl Future<Output = Result<()>> + Send + 'static + use<> {
-        let shared = Arc::clone(&self.shared);
-        let (id, resume) = {
-            let mut slot = lock(&shared.resume);
-            let next_id = slot.last_id + 1;
-            let pending = slot.pending.get_or_insert_with(|| Pending {
-                id: next_id,
-                resume: resume_once(
-                    self.client.clone(),
-                    shared.name.clone(),
-                    shared.project_id.clone(),
-                )
-                .boxed()
-                .shared(),
-                waiters: 0,
-            });
-            pending.waiters += 1;
-            let joined = (pending.id, pending.resume.clone());
-            slot.last_id = slot.last_id.max(joined.0);
-            joined
-        };
-        let waiter = Waiter { shared, id };
+    /// One caller resumes at a time; the others wait their turn. A caller
+    /// cancelled mid-resume gives up its turn and its request, and the next
+    /// one starts afresh.
+    fn resume(
+        &self,
+        gone: Option<String>,
+    ) -> impl Future<Output = Result<()>> + Send + 'static + use<> {
+        let this = self.clone();
         async move {
-            let result = resume.await;
-            waiter.finish(&result);
-            match result {
-                Ok(_) => Ok(()),
-                Err(err) => Err(Arc::try_unwrap(err).unwrap_or_else(Error::Shared)),
+            let _turn = this.shared.resuming.lock().await;
+            if gone.is_some_and(|gone| gone != this.current_session_id()) {
+                return Ok(());
             }
+            let info = this
+                .client
+                .fetch_sandbox(this.name(), Some(this.project_id()), true)
+                .await?;
+            if info.session.is_none() {
+                return Err(Error::unexpected("the resumed sandbox has no `session`"));
+            }
+            this.set_info(info);
+            Ok(())
         }
     }
-}
-
-async fn resume_once(
-    client: SandboxClient,
-    name: String,
-    project_id: String,
-) -> Result<SandboxInfo, Arc<Error>> {
-    let info = client
-        .fetch_sandbox(&name, Some(&project_id), true)
-        .await
-        .map_err(Arc::new)?;
-    if info.session.is_none() {
-        return Err(Arc::new(Error::unexpected(
-            "the resumed sandbox has no `session`",
-        )));
-    }
-    Ok(info)
 }
 
 impl SandboxClient {

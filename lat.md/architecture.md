@@ -203,7 +203,7 @@ The Vercel Sandbox SDK, behaviour and plan in [[sandbox]]. It lives in `crates/v
 
 - `client`: [[crates/vercel-sandbox/src/client.rs#SandboxClient]] and its builder (API URL, credentials, timeout, retry, default region). Credentials are core's [[architecture#Crates#vercel-core#Project Credentials]] under their own names.
 - `request`: the one path every call takes, as in vercel-drives, with the project where each endpoint wants it (`projectId`, `project`, the body, or nowhere) and a 4 MiB response cap.
-- `handle`: the [[crates/vercel-sandbox/src/handle.rs#Sandbox]] and [[crates/vercel-sandbox/src/handle.rs#Session]] handles, the shared resume and the boot poll ([[sandbox#Rust Design#Lifecycle]]).
+- `handle`: the [[crates/vercel-sandbox/src/handle.rs#Sandbox]] and [[crates/vercel-sandbox/src/handle.rs#Session]] handles, the resume lock and the boot poll ([[sandbox#Rust Design#Lifecycle]]).
 - `ops`: request builders (`create`, `fork`, `get`, `resume`, `get_or_create`, `list`, `session`, `sessions`, `update`, `delete`), each with `send()` and `IntoFuture`; `pages` has the page and item streams for both listings.
 - `mounts`: validates and serializes Drive mounts. `types`: `SandboxInfo`, `SessionInfo`, `Status`, `StopReason`, `Route`, `Mount`, `Source`/`GitSource`, `SortBy`/`SortOrder`. `error`: one `Error` enum.
 

@@ -873,6 +873,16 @@ async fn a_stopped_sandbox_is_resumed_once() {
     assert!(err.is_session_gone());
     assert_eq!(api.requests().len(), 5);
 
+    // `session()` asks the API even when the handle has a session, and
+    // returns the one in the reply.
+    let before = api.requests().len();
+    assert_eq!(sandbox.session().await.unwrap().id(), "sbx_2");
+    assert_eq!(api.requests().len(), before + 1);
+    assert_eq!(
+        api.last().query[2],
+        ("resume".to_owned(), "true".to_owned())
+    );
+
     // The second failure is returned: one resume, one more try.
     let api = Api::start(|request, _| match request.method.as_str() {
         "GET" => reply(200, sandbox_json("sbx_1", "running")),
@@ -896,11 +906,11 @@ async fn concurrent_callers_share_one_resume() {
     let api = Api::start(move |request, n| match (request.method.as_str(), n) {
         ("GET", 0) => reply(200, sandbox_json("sbx_1", "running")),
         ("GET", _) => {
-            // Held until both other callers have been refused, and a moment
-            // more for them to join this resume.
+            // Held until every caller has been refused, and a moment more
+            // for the others to be waiting behind this resume.
             let seen = seen.clone();
             reply(200, sandbox_json("sbx_2", "running")).after(async move {
-                while seen.load(Ordering::SeqCst) < 2 {
+                while seen.load(Ordering::SeqCst) < 3 {
                     tokio::time::sleep(Duration::from_millis(5)).await;
                 }
                 tokio::time::sleep(Duration::from_millis(100)).await;
@@ -923,11 +933,11 @@ async fn concurrent_callers_share_one_resume() {
     let (a, b, c) = tokio::join!(
         tokio::spawn(extend()),
         tokio::spawn(extend()),
-        sandbox.session()
+        tokio::spawn(extend())
     );
-    assert_eq!(a.unwrap().unwrap().id, "sbx_2");
-    assert_eq!(b.unwrap().unwrap().id, "sbx_2");
-    assert_eq!(c.unwrap().id(), "sbx_2");
+    for session in [a, b, c] {
+        assert_eq!(session.unwrap().unwrap().id, "sbx_2");
+    }
     let resumes = api
         .requests()
         .iter()
@@ -935,8 +945,8 @@ async fn concurrent_callers_share_one_resume() {
         .count();
     assert_eq!(resumes, 1);
 
-    // A failed resume fails every caller waiting on it, and the next call
-    // starts a new one.
+    // A failed resume is not shared: each caller makes its own attempt, one
+    // at a time.
     let api = Api::start(|request, n| match (request.method.as_str(), n) {
         ("GET", 0) => reply(200, sandbox_json("sbx_1", "stopped")),
         // Slow enough that the second caller starts while it is under way.
@@ -946,11 +956,10 @@ async fn concurrent_callers_share_one_resume() {
     let sandbox = client(&api).get("preview").await.unwrap();
     let (a, b) = tokio::join!(sandbox.session(), sandbox.session());
     for err in [a.unwrap_err(), b.unwrap_err()] {
-        assert_eq!(err.code(), Some("forbidden"), "{err}");
+        assert!(matches!(err, Error::Api(_)), "{err}");
+        assert_eq!(err.code(), Some("forbidden"));
         assert_eq!(err.status().map(|s| s.as_u16()), Some(403));
     }
-    assert_eq!(api.requests().len(), 2);
-    sandbox.session().await.unwrap_err();
     assert_eq!(api.requests().len(), 3);
 }
 
