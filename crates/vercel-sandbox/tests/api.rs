@@ -2,6 +2,8 @@
 #![allow(clippy::unwrap_used)] // test helpers: panicking is the point
 
 use std::convert::Infallible;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, UNIX_EPOCH};
 
@@ -32,6 +34,17 @@ struct Reply {
     status: u16,
     headers: Vec<(&'static str, &'static str)>,
     body: String,
+    /// Awaited before the reply is sent.
+    wait: Option<Pin<Box<dyn Future<Output = ()> + Send>>>,
+}
+
+impl Reply {
+    /// Holds the reply back until `wait` completes, without blocking the
+    /// runtime as a sleeping handler would.
+    fn after(mut self, wait: impl Future<Output = ()> + Send + 'static) -> Self {
+        self.wait = Some(Box::pin(wait));
+        self
+    }
 }
 
 fn reply(status: u16, body: Value) -> Reply {
@@ -39,6 +52,7 @@ fn reply(status: u16, body: Value) -> Reply {
         status,
         headers: Vec::new(),
         body: body.to_string(),
+        wait: None,
     }
 }
 
@@ -90,6 +104,9 @@ impl Api {
                             recorded.len() - 1
                         };
                         let reply = handler(&request, n);
+                        if let Some(wait) = reply.wait {
+                            wait.await;
+                        }
                         let mut response = Response::builder()
                             .status(reply.status)
                             .header("content-type", "application/json");
@@ -191,6 +208,9 @@ fn client(api: &Api) -> SandboxClient {
     builder(api, &context(&[])).build().unwrap()
 }
 
+/// How long a reply is held back when a test needs requests to overlap.
+const DELAY: Duration = Duration::from_millis(100);
+
 fn is_invalid(err: &Error) -> bool {
     matches!(err, Error::InvalidInput(_))
 }
@@ -200,6 +220,12 @@ fn is_invalid(err: &Error) -> bool {
 async fn get_decodes_the_sandbox_its_session_and_routes() {
     let api = Api::start(|request, _| match request.path.as_str() {
         "/v2/sandboxes/preview" => reply(200, sandbox_json("sbx_1", "running")),
+        "/v2/sandboxes/moved" => {
+            let mut moved = sandbox_json("sbx_1", "stopped");
+            moved["sandbox"]["currentSessionId"] = json!("sbx_2");
+            moved["sandbox"]["status"] = json!("pending");
+            reply(200, moved)
+        }
         _ => reply(404, error_json("not_found")),
     })
     .await;
@@ -252,6 +278,11 @@ async fn get_decodes_the_sandbox_its_session_and_routes() {
         session.info().started_at,
         Some(UNIX_EPOCH + Duration::from_millis(2))
     );
+
+    // A session other than the current one says nothing about the sandbox.
+    let moved = sandboxes.get("moved").await.unwrap().info();
+    assert_eq!(moved.status, Some(Status::Pending));
+    assert!(moved.session.is_none());
 
     // Names are one percent-encoded segment; a missing sandbox is a 404.
     let err = sandboxes.get("a/b?c").await.unwrap_err();
@@ -860,14 +891,25 @@ async fn a_stopped_sandbox_is_resumed_once() {
 // @lat: [[tests#vercel-sandbox#Concurrent callers share one resume]]
 #[tokio::test(flavor = "multi_thread")]
 async fn concurrent_callers_share_one_resume() {
-    let api = Api::start(|request, n| match (request.method.as_str(), n) {
+    let refused = Arc::new(AtomicUsize::new(0));
+    let seen = refused.clone();
+    let api = Api::start(move |request, n| match (request.method.as_str(), n) {
         ("GET", 0) => reply(200, sandbox_json("sbx_1", "running")),
         ("GET", _) => {
-            // Long enough for every caller to be waiting on this resume.
-            std::thread::sleep(Duration::from_millis(200));
-            reply(200, sandbox_json("sbx_2", "running"))
+            // Held until both other callers have been refused, and a moment
+            // more for them to join this resume.
+            let seen = seen.clone();
+            reply(200, sandbox_json("sbx_2", "running")).after(async move {
+                while seen.load(Ordering::SeqCst) < 2 {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            })
         }
-        _ if request.path.contains("/sbx_1/") => reply(410, error_json("sandbox_stopped")),
+        _ if request.path.contains("/sbx_1/") => {
+            seen.fetch_add(1, Ordering::SeqCst);
+            reply(410, error_json("sandbox_stopped"))
+        }
         _ => session_reply("sbx_2", "running"),
     })
     .await;
@@ -897,10 +939,8 @@ async fn concurrent_callers_share_one_resume() {
     // starts a new one.
     let api = Api::start(|request, n| match (request.method.as_str(), n) {
         ("GET", 0) => reply(200, sandbox_json("sbx_1", "stopped")),
-        _ => {
-            std::thread::sleep(Duration::from_millis(100));
-            reply(403, error_json("forbidden"))
-        }
+        // Slow enough that the second caller starts while it is under way.
+        _ => reply(403, error_json("forbidden")).after(tokio::time::sleep(DELAY)),
     })
     .await;
     let sandbox = client(&api).get("preview").await.unwrap();
@@ -1058,6 +1098,37 @@ async fn update_extends_a_running_session_first() {
         assert_eq!(api.last().method == "PATCH", saved, "{code}");
     }
 
+    // The reply's status is newer than the session the handle remembers,
+    // which still supplies what the reply leaves out. The last of
+    // `network_id` and `clear_network_id` wins.
+    let api = Api::start(|request, _| match request.method.as_str() {
+        "GET" => reply(200, sandbox_json("sbx_1", "running")),
+        _ => reply(
+            200,
+            json!({ "sandbox": {
+                "name": "preview", "currentSessionId": "sbx_1", "status": "stopped",
+            } }),
+        ),
+    })
+    .await;
+    let sandbox = client(&api).get("preview").await.unwrap();
+    let info = sandbox
+        .update()
+        .clear_network_id()
+        .network_id("net_1")
+        .await
+        .unwrap();
+    assert_eq!(api.last().body, json!({ "networkId": "net_1" }));
+    assert_eq!(info.status, Some(Status::Stopped));
+    assert_eq!(info.cwd.as_deref(), Some("/vercel/sandbox"));
+    sandbox
+        .update()
+        .network_id("net_1")
+        .clear_network_id()
+        .await
+        .unwrap();
+    assert_eq!(api.last().body, json!({ "networkId": null }));
+
     // A stopped sandbox is not resumed.
     let api = Api::start(|request, _| match request.method.as_str() {
         "GET" => reply(200, sandbox_json("sbx_1", "stopped")),
@@ -1080,7 +1151,7 @@ async fn update_extends_a_running_session_first() {
 #[tokio::test]
 async fn delete_keeps_orphan_snapshots_unless_asked() {
     let api = Api::start(|request, _| match request.method.as_str() {
-        "GET" => reply(200, sandbox_json("sbx_1", "stopped")),
+        "GET" => reply(200, sandbox_json("sbx_1", "running")),
         _ => reply(
             200,
             json!({ "sandbox": { "name": "preview", "currentSessionId": "sbx_1", "status": "stopped" } }),
@@ -1089,7 +1160,11 @@ async fn delete_keeps_orphan_snapshots_unless_asked() {
     .await;
     let sandbox = client(&api).get("preview").await.unwrap();
 
-    sandbox.delete().await.unwrap();
+    let info = sandbox.delete().await.unwrap();
+    // The reply replaces what the handle knew: no session, no routes.
+    assert_eq!(info.status, Some(Status::Stopped));
+    assert!(info.session.is_none() && info.routes.is_empty());
+    assert_eq!(info, sandbox.info());
     let delete = api.last();
     assert_eq!(
         (delete.method.as_str(), delete.path.as_str()),
@@ -1156,6 +1231,7 @@ async fn transient_sandbox_failures_are_retried_twice() {
         status: 429,
         headers: vec![("retry-after", "21")],
         body: error_json("rate_limited").to_string(),
+        wait: None,
     })
     .await;
     client(&api).get("preview").await.unwrap_err();

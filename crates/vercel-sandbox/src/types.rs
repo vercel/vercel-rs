@@ -193,10 +193,12 @@ impl SessionInfo {
 
 /// A sandbox's configuration and state, as of when it was fetched.
 ///
-/// Fields the API did not report are `None` or empty. While a session is
-/// attached, `status` is the session's, and `cwd`, `region`, `memory`,
-/// `vcpus`, `execution_time_limit` and `network_id` fall back to the
-/// session's.
+/// Fields the API did not report are `None` or empty. `status` is the
+/// session's when a response carries both, and `cwd`, `region`, `memory`,
+/// `vcpus`, `execution_time_limit` and `network_id` are the session's
+/// where the sandbox does not report its own. Such a field is not updated
+/// when the session later changes: read [`session`](Self::session) for the
+/// session's current values.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct SandboxInfo {
@@ -290,11 +292,20 @@ impl SandboxInfo {
             .map(|route| route.url.as_str())
     }
 
-    /// Records `session` as the current session. The sandbox's status is
-    /// then the session's, and what the sandbox does not say for itself
-    /// (cwd, region, resources, time limit, network) is taken from it.
+    /// Records `session`, fresh from a response, as the current session.
+    /// The sandbox's status is then the session's, and what the sandbox
+    /// does not say for itself (cwd, region, resources, time limit,
+    /// network) is taken from it.
     pub(crate) fn attach(&mut self, session: SessionInfo) {
         self.status = session.status.or(self.status);
+        self.keep(session);
+    }
+
+    /// Keeps `session`, known from an earlier response, as the current
+    /// session: it only supplies what the sandbox does not say, its status
+    /// included, since the sandbox's is the newer.
+    pub(crate) fn keep(&mut self, session: SessionInfo) {
+        self.status = self.status.or(session.status);
         self.execution_time_limit = self.execution_time_limit.or(session.execution_time_limit);
         self.memory = self.memory.or(session.memory);
         self.vcpus = self.vcpus.or(session.vcpus);
@@ -641,7 +652,11 @@ impl SandboxResponse {
         if let Some(routes) = self.routes {
             info.routes = routes.into_iter().map(Route::from).collect();
         }
-        if let Some(session) = self.session {
+        // A session other than the sandbox's current one says nothing
+        // about the sandbox.
+        if let Some(session) = self.session
+            && session.id == info.current_session_id
+        {
             info.attach(session.into());
         }
         Ok(info)
@@ -661,7 +676,7 @@ impl WireSandbox {
             .clone()
             .filter(|session| session.id == info.current_session_id);
         if let Some(session) = current {
-            info.attach(session);
+            info.keep(session);
         }
         if !has_mounts {
             info.mounts.clone_from(&previous.mounts);

@@ -906,7 +906,8 @@ impl UpdateRequest {
 
     config_setters!();
 
-    /// Detaches the sandbox from its Secure Compute network.
+    /// Detaches the sandbox from its Secure Compute network. A later
+    /// [`network_id`](Self::network_id) attaches it to that one instead.
     pub fn clear_network_id(mut self) -> Self {
         self.config.network_id = None;
         self.clear_network_id = true;
@@ -931,7 +932,7 @@ impl UpdateRequest {
         let mut body = self
             .config
             .body(sandbox.project_id(), region.as_deref(), Mounts::IfSet)?;
-        if self.clear_network_id {
+        if self.clear_network_id && self.config.network_id.is_none() {
             body.insert("networkId".into(), Value::Null);
         }
 
@@ -1019,7 +1020,7 @@ impl DeleteRequest {
             call = call.query("deleteOrphanSnapshots", "true");
         }
         let response: SandboxResponse = sandbox.client().call(call).await?;
-        let info = response.into_update_of(&sandbox.info())?;
+        let info = response.into_info(sandbox.project_id())?;
         sandbox.set_info(info.clone());
         Ok(info)
     }

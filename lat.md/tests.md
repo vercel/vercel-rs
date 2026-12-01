@@ -624,7 +624,7 @@ Wire-level tests of the Sandbox client against a scripted local Sandbox API; beh
 
 `get` sends `teamId`, `projectId` and `resume=false` with a bearer token, the SDK user agent and no body, and decodes the sandbox, its session and routes; fields the sandbox leaves out come from its session.
 
-Names are percent-encoded as one segment, and a missing sandbox is a `404` that keeps its code and message.
+Names are percent-encoded as one segment, and a missing sandbox is a `404` that keeps its code and message. A session in the reply that is not the sandbox's current one is not attached.
 
 ### Create sends the sandbox wire format
 
@@ -668,6 +668,8 @@ A sandbox operation whose session is gone resumes the sandbox and runs once more
 
 Callers that need a resume at the same time send one `resume=true` request between them; when it fails each of them gets the error, and the next call starts a new resume.
 
+The scripted reply is held until the other callers have been refused, so the callers overlap however the test is scheduled.
+
 ### Stop keeps what the response leaves out
 
 `stop` posts `{}` to the current session and records the stopped session, whose status becomes the sandbox's even when the reply has only the session.
@@ -678,11 +680,11 @@ A reply with the sandbox keeps the known routes and mounts; a reply about anothe
 
 A longer time limit extends the running session by the difference before the `PATCH`; `clear_network_id` sends `null` and `clear_mounts` `{}`; the sandbox-only reply keeps what is known from the session.
 
-A session that is ending does not block the save, other failures do; a stopped sandbox is not resumed.
+A status in the reply beats the remembered session's. The last of `network_id` and `clear_network_id` wins. A session that is ending does not block the save, other failures do; a stopped sandbox is not resumed.
 
 ### Delete keeps orphan snapshots unless asked
 
-`delete` sends no body and `deleteOrphanSnapshots=true` only when asked.
+`delete` sends no body and `deleteOrphanSnapshots=true` only when asked; the reply replaces what the handle knew, so the session and routes are gone.
 
 ### Session-gone errors are told from other failures
 

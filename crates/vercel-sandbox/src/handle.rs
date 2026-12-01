@@ -97,6 +97,10 @@ impl Sandbox {
 
     /// The current session as last seen, running or not, without resuming
     /// the sandbox. `None` if no response has carried it yet.
+    ///
+    /// The returned handle is on its own: operations on it, such as
+    /// [`Session::stop`], do not update this sandbox handle, which finds out
+    /// on its next operation or [`refresh`](Self::refresh).
     pub fn current_session(&self) -> Option<Session> {
         let session = lock(&self.shared.info).session.clone()?;
         Some(Session::new(self.client.clone(), session))
