@@ -44,7 +44,7 @@ async fn run() -> vercel_sandbox::Result<()> {
     assert!(!found.created);
 
     let mut all = sandboxes.list().tag("env", "preview").sandboxes();
-    while let Some(sandbox) = all.next_sandbox().await {
+    while let Some(sandbox) = all.next_item().await {
         println!("{}", sandbox?.name());
     }
 

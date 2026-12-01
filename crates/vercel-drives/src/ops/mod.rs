@@ -295,7 +295,7 @@ impl ListRequest {
     /// ```no_run
     /// # async fn run(drives: vercel_drives::DriveClient) -> vercel_drives::Result<()> {
     /// let mut all = drives.list().name_prefix("cache-").drives();
-    /// while let Some(drive) = all.next_drive().await {
+    /// while let Some(drive) = all.next_item().await {
     ///     println!("{}", drive?.name);
     /// }
     /// # Ok(()) }

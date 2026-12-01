@@ -432,7 +432,7 @@ async fn drive_streams_flatten_pages() {
     assert!(api.requests().is_empty(), "nothing is sent until polled");
     let mut names = Vec::new();
     let mut errors = Vec::new();
-    while let Some(drive) = all.next_drive().await {
+    while let Some(drive) = all.next_item().await {
         match drive {
             Ok(drive) => names.push(drive.name),
             Err(err) => errors.push(err.status().map(|s| s.as_u16())),

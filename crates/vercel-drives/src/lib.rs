@@ -38,7 +38,7 @@
 //!
 //! // List every Drive, fetching pages as needed (or `.pages()` for pages).
 //! let mut all = drives.list().sort(SortBy::Name, SortOrder::Asc).drives();
-//! while let Some(drive) = all.next_drive().await {
+//! while let Some(drive) = all.next_item().await {
 //!     let drive = drive?;
 //!     println!("{} in {}", drive.name, drive.region);
 //! }

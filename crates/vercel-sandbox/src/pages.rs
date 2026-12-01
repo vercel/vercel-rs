@@ -1,16 +1,11 @@
 //! Pages of sandboxes and sessions, and the streams that follow their
 //! cursors.
 
-use std::fmt;
-use std::pin::Pin;
-use std::task::{Context, Poll};
-
-use futures_core::Stream;
-use futures_util::stream::{self, BoxStream};
-use futures_util::{StreamExt, TryStreamExt};
+use vercel_core::pages::{ItemPageRequest, Items, PageRequest, Pages};
+use vercel_core::token::BoxFuture;
 
 use crate::ops::{ListRequest, ListSessionsRequest};
-use crate::{Result, Sandbox, Session};
+use crate::{Error, Result, Sandbox, Session};
 
 /// One page of [`SandboxClient::list`](crate::SandboxClient::list).
 ///
@@ -52,123 +47,72 @@ impl SessionPage {
     }
 }
 
-/// A page stream and the item stream flattened from it.
-macro_rules! streams {
-    (
-        $request:ident, $page:ident . $items:ident : $item:ident,
-        $(#[$pages_doc:meta])* $pages:ident . $next_page:ident,
-        $(#[$all_doc:meta])* $all:ident . $next_item:ident
-    ) => {
-        $(#[$pages_doc])*
-        #[must_use = "streams do nothing unless polled"]
-        pub struct $pages(BoxStream<'static, Result<$page>>);
+/// A [`Stream`](futures_core::Stream) of [`ListPage`]s. Created by
+/// [`ListRequest::pages`].
+pub type ListPages = Pages<ListRequest>;
 
-        impl $pages {
-            pub(crate) fn new(request: $request) -> Self {
-                Self(
-                    stream::try_unfold(Some(request), |next| async move {
-                        let Some(request) = next else {
-                            return Ok(None);
-                        };
-                        let page = request.clone().send().await?;
-                        // An empty page ends the listing even with a cursor,
-                        // so a cursor that never advances cannot loop forever.
-                        let next = match (&page.cursor, page.$items.is_empty()) {
-                            (Some(cursor), false) => Some(request.cursor(cursor.clone())),
-                            _ => None,
-                        };
-                        Ok(Some((page, next)))
-                    })
-                    .boxed(),
-                )
-            }
+/// A [`Stream`](futures_core::Stream) of every [`Sandbox`] across pages.
+/// Created by [`ListRequest::sandboxes`].
+pub type ListSandboxes = Items<ListRequest>;
 
-            /// The next page, or `None` once every page has been returned.
-            pub async fn $next_page(&mut self) -> Option<Result<$page>> {
-                self.next().await
-            }
-        }
+/// A [`Stream`](futures_core::Stream) of [`SessionPage`]s. Created by
+/// [`ListSessionsRequest::pages`].
+pub type SessionPages = Pages<ListSessionsRequest>;
 
-        impl Stream for $pages {
-            type Item = Result<$page>;
+/// A [`Stream`](futures_core::Stream) of every [`Session`] across pages.
+/// Created by [`ListSessionsRequest::sessions`].
+pub type ListSessions = Items<ListSessionsRequest>;
 
-            fn poll_next(
-                mut self: Pin<&mut Self>,
-                cx: &mut Context<'_>,
-            ) -> Poll<Option<Self::Item>> {
-                self.0.as_mut().poll_next(cx)
-            }
-        }
+impl PageRequest for ListRequest {
+    type Page = ListPage;
+    type Error = Error;
 
-        impl fmt::Debug for $pages {
-            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.debug_struct(stringify!($pages)).finish_non_exhaustive()
-            }
-        }
+    fn fetch(self) -> BoxFuture<'static, Result<ListPage>> {
+        Box::pin(self.send())
+    }
 
-        $(#[$all_doc])*
-        #[must_use = "streams do nothing unless polled"]
-        pub struct $all(BoxStream<'static, Result<$item>>);
+    /// An empty page ends the listing even with a cursor, so a cursor that
+    /// never advances cannot loop forever.
+    fn next_cursor(page: &ListPage) -> Option<String> {
+        page.cursor.clone().filter(|_| !page.sandboxes.is_empty())
+    }
 
-        impl $all {
-            pub(crate) fn new(pages: $pages) -> Self {
-                Self(
-                    pages
-                        .map_ok(|page| stream::iter(page.$items.into_iter().map(Ok)))
-                        .try_flatten()
-                        .boxed(),
-                )
-            }
-
-            /// The next item, or `None` once every one has been returned.
-            pub async fn $next_item(&mut self) -> Option<Result<$item>> {
-                self.next().await
-            }
-        }
-
-        impl Stream for $all {
-            type Item = Result<$item>;
-
-            fn poll_next(
-                mut self: Pin<&mut Self>,
-                cx: &mut Context<'_>,
-            ) -> Poll<Option<Self::Item>> {
-                self.0.as_mut().poll_next(cx)
-            }
-        }
-
-        impl fmt::Debug for $all {
-            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.debug_struct(stringify!($all)).finish_non_exhaustive()
-            }
-        }
-    };
+    fn with_cursor(self, cursor: String) -> Self {
+        self.cursor(cursor)
+    }
 }
 
-streams!(
-    ListRequest, ListPage.sandboxes: Sandbox,
-    /// A [`Stream`] of [`ListPage`]s. Created by [`ListRequest::pages`].
-    ///
-    /// Use it with any stream combinators, or without extra crates via
-    /// [`next_page`](Self::next_page).
-    ListPages.next_page,
-    /// A [`Stream`] of every [`Sandbox`] across pages. Created by
-    /// [`ListRequest::sandboxes`].
-    ///
-    /// Pages are fetched lazily, one request at a time; a failed page is
-    /// returned as an `Err` item and ends the stream.
-    ListSandboxes.next_sandbox
-);
+impl ItemPageRequest for ListRequest {
+    type Item = Sandbox;
 
-streams!(
-    ListSessionsRequest, SessionPage.sessions: Session,
-    /// A [`Stream`] of [`SessionPage`]s. Created by
-    /// [`ListSessionsRequest::pages`].
-    SessionPages.next_page,
-    /// A [`Stream`] of every [`Session`] across pages. Created by
-    /// [`ListSessionsRequest::sessions`].
-    ///
-    /// Pages are fetched lazily, one request at a time; a failed page is
-    /// returned as an `Err` item and ends the stream.
-    ListSessions.next_session
-);
+    fn into_items(page: ListPage) -> Vec<Sandbox> {
+        page.sandboxes
+    }
+}
+
+impl PageRequest for ListSessionsRequest {
+    type Page = SessionPage;
+    type Error = Error;
+
+    fn fetch(self) -> BoxFuture<'static, Result<SessionPage>> {
+        Box::pin(self.send())
+    }
+
+    /// An empty page ends the listing even with a cursor, so a cursor that
+    /// never advances cannot loop forever.
+    fn next_cursor(page: &SessionPage) -> Option<String> {
+        page.cursor.clone().filter(|_| !page.sessions.is_empty())
+    }
+
+    fn with_cursor(self, cursor: String) -> Self {
+        self.cursor(cursor)
+    }
+}
+
+impl ItemPageRequest for ListSessionsRequest {
+    type Item = Session;
+
+    fn into_items(page: SessionPage) -> Vec<Session> {
+        page.sessions
+    }
+}
