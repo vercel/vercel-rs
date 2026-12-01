@@ -22,6 +22,12 @@ pub enum Error {
     #[error("missing credentials: {0}")]
     MissingCredentials(Cow<'static, str>),
 
+    /// A credential source is configured but failed for now (for example a
+    /// token refresh hit a network error or a 5xx); retrying may succeed.
+    /// The source's own error is kept as [`source`](std::error::Error::source).
+    #[error("credentials unavailable: {0}")]
+    CredentialsUnavailable(#[source] Box<dyn std::error::Error + Send + Sync>),
+
     /// The client was configured with invalid options.
     #[error("invalid configuration: {0}")]
     Config(Cow<'static, str>),
@@ -57,6 +63,19 @@ impl Error {
     /// Creates an [`Error::MissingCredentials`].
     pub fn missing_credentials(message: impl Into<Cow<'static, str>>) -> Self {
         Self::MissingCredentials(message.into())
+    }
+
+    /// Creates an [`Error::CredentialsUnavailable`] around the source's error.
+    pub fn credentials_unavailable(
+        source: impl Into<Box<dyn std::error::Error + Send + Sync>>,
+    ) -> Self {
+        Self::CredentialsUnavailable(source.into())
+    }
+
+    /// `true` if no credentials are available at all, as opposed to a
+    /// transient failure; retrying will not help.
+    pub fn is_missing_credentials(&self) -> bool {
+        matches!(self, Self::MissingCredentials(_))
     }
 
     /// The HTTP status code, if this error came from an API response.
