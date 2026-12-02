@@ -407,44 +407,6 @@ async fn multipart_upload_round_trip() {
     cleanup(&client, &prefix).await;
 }
 
-// @lat: [[tests#vercel-blob#Blocking round trip]]
-#[cfg(feature = "blocking")]
-#[test]
-#[ignore = "requires network and VERCEL_BLOB_LIVE_PRIVATE_TOKEN"]
-fn blocking_round_trip() {
-    use std::io::Read;
-
-    let client = vercel_blob::blocking::BlobClient::builder(
-        &vercel_blob::vercel_core::blocking::Context::from_env().unwrap(),
-    )
-    .token(token(PRIVATE_TOKEN_ENV))
-    .build()
-    .unwrap();
-    let prefix = prefix("blocking");
-    let put = client
-        .put(format!("{prefix}sync.txt"), "written synchronously")
-        .access(Access::Private)
-        .send()
-        .unwrap();
-    let mut text = String::new();
-    client
-        .get(&put)
-        .send()
-        .unwrap()
-        .read_to_string(&mut text)
-        .unwrap();
-    assert_eq!(text, "written synchronously");
-    let listed: Vec<_> = client
-        .list()
-        .prefix(&prefix)
-        .pages()
-        .flat_map(|page| page.unwrap().blobs)
-        .collect();
-    assert_eq!(listed.len(), 1);
-    client.delete(listed.iter()).send().unwrap();
-    assert!(client.head(&put).send().unwrap_err().is_not_found());
-}
-
 // @lat: [[tests#vercel-blob#Literal pathnames round trip]]
 #[tokio::test]
 #[ignore = "requires network and VERCEL_BLOB_LIVE_PUBLIC_TOKEN"]

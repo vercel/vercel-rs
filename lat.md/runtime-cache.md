@@ -105,6 +105,6 @@ With no tags, nothing is sent. Tags with commas are refused, as for `set`; nothi
 Choices left for review before this crate ships.
 
 - Redirects: vercel-go disables them so the platform headers reach only the endpoint, but reqwest's redirect policy is per pool, and the client shares the context's. It follows redirects, as `fetch` in `@vercel/functions` does; reqwest drops only `Authorization` and cookie headers across hosts. A dedicated pool would fix it at the cost of the shared-pool rule.
-- A blocking mirror, and a raw-JSON `get` that skips decoding.
+- A raw-JSON `get` that skips decoding.
 - vercel-py's `contains` (a `get` that skips the body): not added, since `get::<serde::de::IgnoredAny>` does the same.
 - vercel-py's `invalidate_by_tag`/`dangerously_delete_by_tag` purge the CDN cache through the request's purge API, not Runtime Cache; they belong to a functions crate.

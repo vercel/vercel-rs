@@ -17,7 +17,7 @@ Follow the Rust API Guidelines and the conventions of popular Rust SDKs: google-
 - **Construction**: `BlobClient::builder(&ctx)...build()?` and `BlobClient::new(&ctx)?`, from a required [[architecture#Crates#vercel-core#Context]]; `Context::from_env()` is the one place the process environment is read. Client types carry a `Client` suffix (`BlobClient`), so a bare noun like `Blob` never means a client. No constructors with long positional or optional argument lists.
 - **Sharing**: clients are `Clone + Send + Sync` (an `Arc` inside), so they fit in `axum::extract::State`.
 - **Operations**: request builders with chained setters, finished by `.send().await`. Required inputs are method arguments; optional inputs are setters.
-  - `.send()` is the convention of reqwest, the AWS SDK, octocrab and google-cloud-storage (checked on docs.rs) and is what the [[runtime#Blocking API]] mirrors. Builders also implement `IntoFuture` (as twilight-http does), so `.send()` may be omitted in async code.
+  - `.send()` is the convention of reqwest, the AWS SDK, octocrab and google-cloud-storage (checked on docs.rs). Builders also implement `IntoFuture` (as twilight-http does), so `.send()` may be omitted in async code.
   - The `IntoFuture` future is boxed (`BoxFuture<'static, _>`) so it is nameable and `Send + 'static`; one allocation per call.
 - **Types over strings**: enums for closed sets (e.g. `Access::Public`), newtypes for secrets ([[crates/vercel-core/src/token.rs#Token]]), typed structs for responses, [[crates/vercel-blob/src/blob_ref.rs#BlobRef]] for "URL or pathname" (results convert into it). Derive what the input already says (access from a blob URL's host) instead of making callers repeat it. No untyped maps in public results. A raw-JSON escape hatch is allowed only alongside the typed API.
 - **Errors**: one `#[non_exhaustive]` enum per crate (`thiserror`, `Send + Sync + 'static`, with a `Result<T>` alias), with predicates like `is_not_found()`. No exception-style hierarchies or stringly error codes.
@@ -25,16 +25,15 @@ Follow the Rust API Guidelines and the conventions of popular Rust SDKs: google-
 - **Async**: returned futures are `Send + 'static` (given `'static` inputs) and never borrow `self` (e.g. [[crates/vercel-core/src/retry.rs#RetryPolicy#run]], `TokenProvider::token`), so they can be spawned and held freely.
   - A `&self` method snapshots what it needs (cheap clones, `Arc`) and returns `impl Future<Output = ..> + use<..>` listing only the generic parameters; edition 2024 otherwise captures `&self`'s lifetime.
   - Add a test that `tokio::spawn`s the future after the receiver is dropped.
-- **Sync**: one async implementation. Blocking variants live in a `blocking` module with the same names. Never `_async`/`_sync` suffixes or parallel `aio` modules; see [[runtime#Blocking API]].
+- **Sync**: one async implementation and no blocking variants; synchronous callers run it on their own tokio runtime. Never `_async`/`_sync` suffixes or parallel `aio` modules; see [[runtime#Synchronous Callers]].
 - **Public types**: `bytes::Bytes`, `http` 1.x, `futures_core::Stream`; keep tokio types out of public signatures. Secrets use redacting types ([[standards#Secrets Handling]]).
 - **Pagination and streaming**: async streams or explicit page iterators, not callbacks.
-- **Avoid locks where practical, but never reimplement one**: prefer designs that need no shared mutable state, and when one is needed, use a real lock rather than atomics, `Notify` or copy-on-write swaps arranged into one. A `std::sync::Mutex` guards small plain state for a few instructions (the OIDC token file's cache, local refresh's minted tokens and failures); a `tokio::sync::Mutex` serializes an operation across `.await` (local refresh runs one CLI mint at a time; vercel-sandbox one resume at a time, [[sandbox#Rust Design#Lifecycle]]). Otherwise share immutable state with `Arc`, move owned values between tasks (the blocking reader adapter moves its reader into each read and back), satisfy `Sync` bounds through exclusive access, e.g. `sync_wrapper::SyncWrapper` for streaming request bodies (reqwest requires `Sync`; `poll_frame` already has `&mut`), and hand values between tasks with lock-free channels (a `tokio::sync::oneshot` carries upload-source errors past reqwest).
+- **Avoid locks where practical, but never reimplement one**: prefer designs that need no shared mutable state, and when one is needed, use a real lock rather than atomics, `Notify` or copy-on-write swaps arranged into one. A `std::sync::Mutex` guards small plain state for a few instructions (the OIDC token file's cache, local refresh's minted tokens and failures); a `tokio::sync::Mutex` serializes an operation across `.await` (local refresh runs one CLI mint at a time; vercel-sandbox one resume at a time, [[sandbox#Rust Design#Lifecycle]]). Otherwise share immutable state with `Arc`, move owned values between tasks, satisfy `Sync` bounds through exclusive access, e.g. `sync_wrapper::SyncWrapper` for streaming request bodies (reqwest requires `Sync`; `poll_frame` already has `&mut`), and hand values between tasks with lock-free channels (a `tokio::sync::oneshot` carries upload-source errors past reqwest).
 - **Context**: pass values explicitly (e.g. `&http::HeaderMap`). Use `tokio::task_local!` only when explicit passing is impossible.
 - **Evolution**: public structs that may grow are `#[non_exhaustive]` with constructors or setters. All public types implement `Debug`, plus `Clone`/`PartialEq` where meaningful.
-  - Entity results use explicit construction rather than invented required metadata; meaningful collection/configuration defaults remain allowed. See [[api-design#Response Construction]] for the distinction. Live response wrappers use `http::Response` constructors (`GetBlob::from_response` and its blocking counterpart).
+  - Entity results use explicit construction rather than invented required metadata; meaningful collection/configuration defaults remain allowed. See [[api-design#Response Construction]] for the distinction. Live response wrappers use `http::Response` constructors (`GetBlob::from_response`).
   - Every result that names a blob, downloads included, converts into `BlobRef`, so it can be passed to the next operation.
-  - No escape hatches that cannot be used safely: the blocking client does not expose its inner async client, whose pool is bound to a runtime callers cannot reach.
-- **Exports**: the crate root holds every type users name (clients, builders of clients, inputs, results, streams, errors); `ops` holds only request builders; `blocking` mirrors the root with the same names. Constants are associated consts on the client (`BlobClient::DEFAULT_TIMEOUT`), not loose crate-level items.
+- **Exports**: the crate root holds every type users name (clients, builders of clients, inputs, results, streams, errors); `ops` holds only request builders. Constants are associated consts on the client (`BlobClient::DEFAULT_TIMEOUT`), not loose crate-level items.
 - **Naming**: Rust conventions (`snake_case`, `into_`/`as_`/`to_` prefixes, no `get_` prefixes on getters). Use Vercel's domain terms (blob, pathname, store) rather than another SDK's spelling.
 
 ## Response Construction
@@ -54,13 +53,13 @@ Entity results require explicit identity and metadata, while neutral collections
 
 The SDK owns no global state. Consumers decide pool sharing and can override timeouts per client and per pool, including on a shared pool.
 
-- **Pools**: the `reqwest::Client` (a connection pool) belongs to the [[architecture#Crates#vercel-core#Context]] the clients are built from, so every client built from one context shares it. The context builds it with the SDK defaults (and its `tls`) when first needed, unless one is injected with `Context::builder().http_client(..)`. Blocking clients share the pool of a [[architecture#Crates#vercel-core#Blocking Context]], built on its runtime, because a pool is bound to the runtime that drives it. [[crates/vercel-core/src/http.rs#builder]] makes building a pool with SDK defaults one line.
+- **Pools**: the `reqwest::Client` (a connection pool) belongs to the [[architecture#Crates#vercel-core#Context]] the clients are built from, so every client built from one context shares it. The context builds it with the SDK defaults (and its `tls`) when first needed, unless one is injected with `Context::builder().http_client(..)`. A pool is bound to the runtime that drives it. [[crates/vercel-core/src/http.rs#builder]] makes building a pool with SDK defaults one line.
 - **Timeouts**, most specific wins:
   1. per operation, e.g. `client.put(..).timeout(d)`, only where operations of one client take very different times (Blob's uploads and downloads against its metadata calls);
   2. per SDK client, `BlobClient::builder(&ctx).timeout(d)`;
   3. the pool's own default ([[crates/vercel-core/src/http.rs#DEFAULT_TIMEOUT]], or whatever the consumer configured).
 
-  These bound one HTTP attempt, so a stuck attempt can be retried. A deadline on a whole operation (credential lookup, retries and backoff included) is the caller's: wrap its future in `tokio::time::timeout`, which also cancels the request when it fires; blocking callers set the pool's timeout through `blocking::Context::builder().http_client_builder(..)`. A timed-out mutation may still have been applied.
+  These bound one HTTP attempt, so a stuck attempt can be retried. A deadline on a whole operation (credential lookup, retries and backoff included) is the caller's: wrap its future in `tokio::time::timeout`, which also cancels the request when it fires. A timed-out mutation may still have been applied.
 
   vercel-oidc's exchange is the exception to level 2: a fixed 10 s, which a caller needing less wraps in `tokio::time::timeout`.
 
@@ -82,7 +81,7 @@ Intentional interface differences from other-language Vercel SDKs, so future wor
 
 | Other SDKs | vercel-rs | Why |
 |---|---|---|
-| Separate sync and async APIs (`*_async`, `aio` modules) | One async API plus a `blocking` module | One implementation; Rust convention (reqwest) |
+| Separate sync and async APIs (`*_async`, `aio` modules) | One async API, run on a tokio runtime by synchronous callers | One implementation ([[runtime#Synchronous Callers]]) |
 | Keyword or option-object arguments | Builders ending in `.send().await` | Discoverable and type-checked; AWS/GCP style |
 | Exception or error-class hierarchies | One `#[non_exhaustive]` error enum per crate | Exhaustive `match`, cheap `?` |
 | Untyped dict/JSON results | Typed structs | Compile-time guarantees |

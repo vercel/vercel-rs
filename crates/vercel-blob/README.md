@@ -10,7 +10,7 @@ Rust SDK for [Vercel Blob](https://vercel.com/docs/vercel-blob): object storage 
 > [release notes](https://github.com/vercel/vercel-rs/releases) before
 > upgrading. Report problems in [GitHub issues](https://github.com/vercel/vercel-rs/issues).
 
-- Async on tokio, with an optional synchronous API (feature `blocking`).
+- Async on tokio. Synchronous code runs it on a runtime: see the [guide](https://github.com/vercel/vercel-rs/blob/main/skills/vercel-rs-blocking/SKILL.md).
 - Same behaviour as Vercel's other Blob SDKs (endpoints, headers, retries, error codes); idiomatic Rust interface.
 - Streams uploads and downloads without buffering them whole: files, any byte stream, multipart, atomic saves to disk.
 - Portable: rustls TLS that trusts the host certificate store, no system libraries, static musl builds.
@@ -87,7 +87,6 @@ one per feature area.
 |---|---|---|
 | `rustls-aws-lc-rs`, `native-roots`, `webpki-roots` | yes | TLS: host certificate store, bundled roots as fallback |
 | `compression` | yes | decode gzip, deflate and brotli responses |
-| `blocking` | | the synchronous `vercel_blob::blocking` API |
 | `rustls-ring`, `http2`, `hickory-dns`, `system-proxy` | | forwarded to `vercel-core` |
 
 Minimum supported Rust version: 1.88. Licensed under the [Apache License, Version 2.0](LICENSE).

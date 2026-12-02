@@ -3,7 +3,7 @@ This directory defines the high-level concepts, business logic, and architecture
 - [[dev-process]] — principles, workflow, commands, coding and testing conventions, license
 - [[api-design]] — Rusty interfaces: behaviour parity, not interface parity; deviation log
 - [[architecture]] — workspace layout, crates and scope
-- [[runtime]] — tokio-only async, blocking facade, axum compatibility rules
+- [[runtime]] — tokio-only async, synchronous callers, axum compatibility rules
 - [[portability]] — static musl builds, Rust-native deps, TLS/DNS/allocator policy
 - [[build-speed]] — dependency policy, crate splitting, profiles, CI and release
 - [[releases]] — release-plz automation, Cargo alpha/stable versions, release review and tool-native cancellation/retry

@@ -66,7 +66,7 @@ Every public item is documented and non-trivial APIs carry compiling examples, s
 
 `missing_docs` plus `RUSTDOCFLAGS="-D warnings"` in CI keep docs complete and intra-doc links valid. Examples that need the network are `no_run`, so they still compile.
 
-Each published crate has a README for crates.io; those with code are compiled as doctests (`#[doc = include_str!("../README.md")]` under `cfg(doctest)`), so they cannot go stale. docs.rs builds with `--cfg docsrs` and `doc_cfg`, labelling feature-gated items such as `blocking`. Crate docs link examples on GitHub, since repository paths mean nothing on docs.rs.
+Each published crate has a README for crates.io; those with code are compiled as doctests (`#[doc = include_str!("../README.md")]` under `cfg(doctest)`), so they cannot go stale. docs.rs builds with `--cfg docsrs` and `doc_cfg`, labelling feature-gated items. Crate docs link examples on GitHub, since repository paths mean nothing on docs.rs.
 
 While releases are alphas, READMEs and crate docs open with the [[releases#Experimental Notice]].
 

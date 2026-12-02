@@ -18,8 +18,6 @@ default = ["blob", "rustls-aws-lc-rs", "native-roots", "webpki-roots", "compress
 
 # --- services ---------------------------------------------------------------
 blob = ["dep:vercel-blob"]
-# Synchronous Blob API (`vercel::blob::blocking`).
-blob-blocking = ["blob", "vercel-blob/blocking"]
 drives = ["dep:vercel-drives"]
 oidc = ["dep:vercel-oidc"]
 runtime-cache = ["dep:vercel-runtime-cache"]

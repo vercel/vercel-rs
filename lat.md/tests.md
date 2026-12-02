@@ -162,7 +162,7 @@ With `VERCEL` set, local refresh is skipped: no project walk and no CLI run.
 
 #### Opting out never runs the CLI
 
-`without_local_refresh()` on the context builder, on a lookup or on the blocking context builder skips local refresh even with a linked project and a working CLI, so the lookup reports missing credentials.
+`without_local_refresh()` on the context builder or on a lookup skips local refresh even with a linked project and a working CLI, so the lookup reports missing credentials.
 
 #### Cached tokens are private from creation
 
@@ -179,22 +179,6 @@ The OIDC token comes with the team and project its claims name, or both environm
 #### Missing project credentials name the fix
 
 No token, or `VERCEL_TOKEN` without both ids, is `MissingCredentials` naming `vercel env pull`; an OIDC token naming no project is `MissingCredentials` too, never a fallback to `VERCEL_TOKEN`.
-
-### Blocking Context
-
-The blocking context and its runtime ([[architecture#Crates#vercel-core#Blocking Context]]).
-
-#### Blocking contexts share one runtime and pool
-
-Clones share one runtime; calls run on its thread, its pool works there, and calls from `spawn_blocking` inside another runtime complete.
-
-#### Blocking request contexts carry their headers
-
-A blocking context's `with_headers` copy shares its runtime and sees the request's `x-vercel-oidc-token`, while the app's context keeps using the token file set with `oidc_token_file`.
-
-#### Blocking calls from any blocking runtime fail fast
-
-A blocking call made on a blocking runtime's thread fails at once with a configuration error, whether it targets that runtime or another context's, instead of deadlocking.
 
 ### Bodies go out in small frames
 
@@ -424,14 +408,6 @@ Head and list JSON must supply URL, download URL, pathname, size and upload time
 
 The driver bounds parts in flight, numbers from 1, polls source and parts together, and stops at either error even while the source is pending. Zero concurrency means one; part 10,001 is refused before starting.
 
-### Blocking client mirrors the async API
-
-The blocking client runs put, head, get (as `io::Read`), paginated list, multipart and delete with the same builders and a synchronous `send()`.
-
-### Empty reads return without waiting
-
-`read(&mut [])` on a blocking download returns `Ok(0)` without network I/O, even while the body is stalled, and leaves the body intact for later reads.
-
 ### Files upload in one replayable request by default
 
 `put_file` sends one `PUT` with the file's exact `Content-Length`, and a retry resends the whole file; with `.multipart(true)` it reads the file into parts. A missing file is `Error::Body`.
@@ -444,10 +420,6 @@ The blocking client runs put, head, get (as `io::Read`), paginated list, multipa
 
 `save_to` writes the whole download to the target; a download that fails midway leaves an existing file intact and no temporary file behind.
 
-### Buffered blocking saves share atomic persistence
-
-A blocking test double replaces a complete target with its existing permissions; failed persistence preserves directories and neighboring files with no temporary file leaked. No runtime is needed.
-
 ### Saved downloads preserve destination permissions
 
 On Unix, new downloads are owner-only and replacement keeps an existing regular file's permission bits, including restrictive or shared modes. Replacing a symlink leaves its referent intact and uses owner-only permissions.
@@ -455,10 +427,6 @@ On Unix, new downloads are owner-only and replacement keeps an existing regular 
 ### Partial downloads stay owner-only
 
 On Unix, bytes written during a stalled download remain owner-only even when replacing a shared destination. Cancelling removes the partial file and preserves the original contents and permissions.
-
-### Blocking saves preserve destination permissions
-
-On Unix, both streamed blocking downloads and buffered test doubles create owner-only new files and preserve existing restrictive or shared destination permissions.
 
 ### RFC3339 parsing preserves accepted forms
 
@@ -520,10 +488,6 @@ A multipart stream source that stalls before its first part, or after one, fails
 
 A sparse file needing 10,001 parts is refused with the part-limit error before any request (Unix only, where sparse files cost no disk).
 
-### Blocking reads stay failed after a failed call
-
-A blocking download whose runtime call panics fails later reads too, rather than returning `Ok(0)` as if the blob had ended.
-
 ### Upload progress follows the body
 
 In-memory, file and stream uploads report `{0, total}`, one event per 64 KiB frame, nothing at 100% before the response, then `{total, total}`; a retry counts again from the start, and a stream's total is `None` until it ends.
@@ -536,25 +500,9 @@ Parallel parts, one retried after sending its whole body, report from `{0, total
 
 `download_url` adds `download=1` keeping other parameters, is idempotent, matches a result's `download_url`, and refuses pathnames, foreign hosts and invalid URLs; a download URL works as a `get` and `head` target.
 
-### Blocking uploads report progress
-
-A blocking `put_reader` reports from `{0, None}` to `{len, Some(len)}`.
-
-### Blocking callbacks cannot reenter the runtime
-
-A blocking progress callback that calls a clone of the same client receives an immediate configuration error. The nested request sends nothing, and the outer upload still completes instead of deadlocking.
-
 ### URL schemes are case-insensitive
 
 `HTTPS://…` is a URL, not a pathname: `get` fetches the blob it names.
-
-### Blocking reads stay failed after an error
-
-After a blocking download's read fails mid-body, a later `read` and `chunk` fail too, rather than returning `Ok(0)` as if the blob had ended.
-
-### Blocking not modified saves keep the target
-
-The blocking `save_to` on a `304` returns `0` and leaves the existing file untouched.
 
 ### Credentials never travel over plain HTTP
 
@@ -571,14 +519,6 @@ A stream that fails mid-request yields `Error::Body` with the source's message, 
 ### Large chunks become parts without copying
 
 A chunk larger than a part is cut into zero-copy parts (they point into the chunk's memory); only a part topped up from a smaller chunk is assembled by copying.
-
-### Blocking file and reader uploads
-
-The blocking client uploads files and any `io::Read` in one request or in parts (reads on the blocking pool), and saves downloads to disk.
-
-### Blocking calls work from any thread without panicking
-
-Blocking calls complete from a plain thread, from inside a `current_thread` runtime and from `spawn_blocking`, and dropping the client inside a runtime does not panic.
 
 ### Operation futures are Send and 'static
 
@@ -627,10 +567,6 @@ Against the live service: a token with the right store id but a wrong secret fai
 ### Multipart upload round trip
 
 Against the live service: an automatic two-part upload of incompressible data reads back byte for byte, and manual parts completed out of order assemble correctly.
-
-### Blocking round trip
-
-Against the live service: the blocking client uploads, reads (via `io::Read`), lists and deletes a private blob.
 
 ### Literal pathnames round trip
 

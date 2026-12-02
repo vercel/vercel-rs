@@ -24,10 +24,10 @@ vercel-rs/
 ├── lat.md/               # this knowledge graph (start at lat.md/lat.md)
 └── crates/
     ├── vercel-core/      # shared plumbing
-    ├── vercel-blob/      # Blob SDK (async + `blocking` feature)
+    ├── vercel-blob/      # Blob SDK
     │   ├── tests/        # wire-level tests against a scripted local server
     │   └── examples/     # one small runnable program per feature area
-    ├── vercel-drives/    # Drives SDK (async + `blocking` feature)
+    ├── vercel-drives/    # Drives SDK
     ├── vercel-oidc/      # OIDC token exchange
     ├── vercel-runtime-cache/ # Runtime Cache SDK (async)
     ├── vercel-sandbox/   # Sandbox SDK (async; lifecycle, commands and output so far)
@@ -59,7 +59,7 @@ It owns the [[portability#TLS]] decisions so every service crate inherits the sa
 - `agent`: [[crates/vercel-core/src/agent.rs#detect_agent_name]] mirrors `@vercel/detect-agent`, reading values only of non-secret variables.
 - `transfer` (`#[doc(hidden)]`, not a stable API: plumbing for the service crates that may change in any release): streamed bodies bounded by inactivity rather than a total timeout: [[crates/vercel-core/src/transfer.rs#Activity]] and [[crates/vercel-core/src/transfer.rs#watch]] for requests, [[crates/vercel-core/src/transfer.rs#RequestBody]] (the lock-free streaming request body) and [[crates/vercel-core/src/transfer.rs#ResponseStream]] for responses. Its errors, [[crates/vercel-core/src/transfer.rs#Stalled]] and [[crates/vercel-core/src/transfer.rs#SizeChanged]], convert into each service crate's own error; a service that processes bodies before answering sets a processing rate (Blob's storage allowance).
 
-vercel-core holds no global state: there is no process-wide pool. Blocking clients share the pool of a [[architecture#Crates#vercel-core#Blocking Context]], built on that context's runtime, so pooled connections never outlive the runtime that drives them.
+vercel-core holds no global state: there is no process-wide pool.
 
 
 #### Environment Snapshot
@@ -139,15 +139,6 @@ The token cache follows one rule, so every Vercel tool sharing it resolves the s
 Each is left out on purpose, until a consumer needs it.
 
 - Minting without the CLI (from its `auth.json` over HTTP): faster by a process start, but it means tracking how the CLI stores and refreshes its login.
-- A blocking API: every consumer resolves tokens on its own runtime.
-
-#### Blocking Context
-
-[[crates/vercel-core/src/blocking.rs#Context]] (feature `blocking`) is the [[architecture#Crates#vercel-core#Context]] blocking clients are built from: a context plus the [[crates/vercel-core/src/blocking.rs#Runtime]] that drives its pool.
-
-- `blocking::Context::from_env()` / `builder()` take an `Env`, `tls` or a `reqwest::ClientBuilder`, and an OIDC token file; `build()` starts the runtime thread and builds the pool on it. `with_headers` is a request's context, sharing the runtime and pool, as for the async context. An existing `reqwest::Client` cannot be given: its connections belong to another runtime.
-- `ctx.context()` is the async context the clients run, and `ctx.runtime()` the runtime they spawn calls onto ([[runtime#Blocking API]]). Clients, their clones and their results keep the runtime alive; its thread exits when the last of them is dropped.
-- It lives in vercel-core so every service crate's blocking API shares one runtime thread, one pool and one deadlock guard, instead of each client starting its own.
 
 #### Project Credentials
 
@@ -166,7 +157,7 @@ Anything else is `MissingCredentials`, saying to run `vercel link` and `vercel e
 
 ### vercel-blob
 
-The Vercel Blob SDK. Async-first on tokio with an opt-in `blocking` wrapper; behaviour follows [[blob]].
+The Vercel Blob SDK. Async on tokio; behaviour follows [[blob]].
 
 It lives in `crates/vercel-blob`, publishes as `vercel-blob` ([[releases#Repository Setup#Crate Names]]) and is imported as `vercel_blob`.
 
@@ -174,15 +165,14 @@ Modules:
 
 - `client`: [[crates/vercel-blob/src/client.rs#BlobClient]] and [[crates/vercel-blob/src/client.rs#BlobClientBuilder]]; non-secret env settings are read once at build ([[blob#Client Configuration]]).
 - `request`: the one path every API call takes: headers, request id, retries through [[crates/vercel-core/src/retry.rs#RetryPolicy#run]], bounded body reads, JSON decoding.
-- `ops/`: only request builders, one per operation (put, head, list, delete, copy, create_folder, get, multipart create/upload/complete), each with `send()` and `IntoFuture`. One setter schema generates async upload setters and blocking forwards, including resumed uploads.
+- `ops/`: only request builders, one per operation (put, head, list, delete, copy, create_folder, get, multipart create/upload/complete), each with `send()` and `IntoFuture`. One setter schema generates the upload option setters, including for resumed uploads.
 - `blob_ref` ([[crates/vercel-blob/src/blob_ref.rs#BlobRef]]), `download` (`GetBlob`, `BodyStream`, `save_to`), `pages` (`ListPages`, an alias of core's `Pages`), `multipart` (`MultipartUpload`).
 - `upload`: the shared multipart engine (source-driven bounded driver, part regrouping, file and stream sources) fed to core's `RequestBody`.
-- `blocking/` (feature `blocking`): the synchronous mirror on a per-client runtime thread ([[runtime#Blocking API]]).
 - `error`: [[crates/vercel-blob/src/error.rs#Error]], one variant per Blob error code ([[blob#Errors]]).
 - `types`, `body`, `pathname` (validation, blob URLs; `http(s)://` recognised case-insensitively), `timefmt` (`time` and `httpdate` parsing behind `SystemTime`), `idle` (Blob's use of core's `transfer`: the storage allowance), `progress` (`UploadProgress` and the lock-free counters behind `on_progress`).
 - Wire-level tests use hyper for HTTP request framing and ordinary responses over plain HTTP or the existing throwaway-CA TLS listener; only deliberate dropped, stalled and partial responses use raw sockets.
 
-Examples, one per feature area so each stays short: `quickstart`, `upload_options`, `list`, `private`, `files`, `multipart`, `configure`, `oidc` (a Vercel OIDC token and `BLOB_STORE_ID`, per request), `blocking` (needs the `blocking` feature) and `sync`, a complete concurrent program. The crate docs index them.
+Examples, one per feature area so each stays short: `quickstart`, `upload_options`, `list`, `private`, `files`, `multipart`, `configure`, `oidc` (a Vercel OIDC token and `BLOB_STORE_ID`, per request) and `sync`, a complete concurrent program. The crate docs index them.
 
 - Each runs against a real store with `BLOB_READ_WRITE_TOKEN` under `examples/<name>/` and deletes what it creates, remote and local. Examples that read back use a fresh pathname per run (`add_random_suffix`): the CDN can serve stale misses for a deleted and re-created pathname. Local temporary files are created exclusively (`create_new`) under per-run names.
 - They follow library lint rules (no `unwrap`), propagating errors with `?` from `main`, and use only existing dev-dependencies.
@@ -212,7 +202,7 @@ The Vercel Sandbox SDK, behaviour and plan in [[sandbox]]. It lives in `crates/v
 - `process/`: [[crates/vercel-sandbox/src/process/command.rs#Command]] and [[crates/vercel-sandbox/src/process/child.rs#Child]], shaped like `tokio::process`, over one internal target for both handles; `frames` decodes the CBOR command stream; `CommandInfo`, `ExitStatus`, `Output`, `Signal` ([[sandbox#Rust Design#Process API]]); `stdio` and `logs` hold [[crates/vercel-sandbox/src/process/stdio.rs#ChildStdout]], `ChildStderr` and the reconnecting logs stream they share ([[sandbox#Rust Design#Process API#Output readers]]); `stdin` holds [[crates/vercel-sandbox/src/process/stdin.rs#ChildStdin]] ([[sandbox#Rust Design#Process API#Stdin]]).
 - `mounts`: validates and serializes Drive mounts. `types`: `SandboxInfo`, `SessionInfo`, `Status`, `StopReason`, `Route`, `Mount`, `Source`/`GitSource`, `SortBy`/`SortOrder`. `error`: one `Error` enum.
 
-It takes vercel-core's [[crates/vercel-core/src/region.rs#Region]], re-exported as `vercel_sandbox::Region`. It depends on vercel-drives for [[crates/vercel-drives/src/types.rs#DriveMount]], and re-exports that crate as `vercel_sandbox::vercel_drives` rather than its items. `request`'s retry classifier and bounded read duplicate vercel-drives'; they move to core when a third crate needs them. There is no blocking mirror yet, and it has `publish = false`.
+It takes vercel-core's [[crates/vercel-core/src/region.rs#Region]], re-exported as `vercel_sandbox::Region`. It depends on vercel-drives for [[crates/vercel-drives/src/types.rs#DriveMount]], and re-exports that crate as `vercel_sandbox::vercel_drives` rather than its items. `request`'s retry classifier and bounded read duplicate vercel-drives'; they move to core when a third crate needs them. There is no blocking mirror ([[runtime#Synchronous Callers]]), and it has `publish = false`.
 
 ### vercel-oidc
 
@@ -236,7 +226,7 @@ The `vercel` crate re-exports service crates behind cargo features (`blob`, defa
 
 It currently has `publish = false`: initial [[releases]] ship only vercel-core and vercel-blob. The facade remains available inside the workspace until its publication is explicitly enabled.
 
-It contains no logic of its own: `vercel::blob` is `vercel_blob`, `vercel::drives` is `vercel_drives`, `vercel::oidc` is `vercel_oidc`, `vercel::runtime_cache` is `vercel_runtime_cache` and `vercel::core` is `vercel_core`. `blob-blocking` enables Blob's blocking API; TLS, compression and protocol features are forwarded to vercel-core.
+It contains no logic of its own: `vercel::blob` is `vercel_blob`, `vercel::drives` is `vercel_drives`, `vercel::oidc` is `vercel_oidc`, `vercel::runtime_cache` is `vercel_runtime_cache` and `vercel::core` is `vercel_core`. TLS, compression and protocol features are forwarded to vercel-core.
 
 ## Interface Shape
 

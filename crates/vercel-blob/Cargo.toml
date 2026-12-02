@@ -23,9 +23,6 @@ webpki-roots = ["vercel-core/webpki-roots"]
 # Decode gzip/deflate/brotli responses (the CDN brotli-encodes compressible blobs).
 compression = ["vercel-core/compression"]
 http2 = ["vercel-core/http2"]
-# Synchronous API in `vercel_blob::blocking` (adds tokio's `rt` and `sync` for
-# the per-client runtime thread).
-blocking = ["tokio/rt", "vercel-core/blocking"]
 hickory-dns = ["vercel-core/hickory-dns"]
 system-proxy = ["vercel-core/system-proxy"]
 
@@ -44,7 +41,7 @@ tempfile.workspace = true
 thiserror.workspace = true
 time = { workspace = true, features = ["parsing"] }
 # `fs`/`io-util` for files, `sync` for the oneshot that carries upload-source
-# errors past reqwest; the blocking API adds `rt`.
+# errors past reqwest.
 # `time` (inactivity timeouts) is already built for reqwest's own timeouts.
 tokio = { workspace = true, features = ["fs", "io-util", "sync", "time"] }
 tokio-util.workspace = true
@@ -62,14 +59,9 @@ rustls = { workspace = true, features = ["aws-lc-rs"] }
 tokio-rustls.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "net", "io-util", "time", "fs", "sync"] }
 
-# Examples are built by `cargo test`, so they only use existing dev-dependencies.
-[[example]]
-name = "blocking"
-required-features = ["blocking"]
-
 [lints]
 workspace = true
 
 [package.metadata.docs.rs]
-features = ["rustls-aws-lc-rs", "native-roots", "webpki-roots", "compression", "http2", "blocking"]
+features = ["rustls-aws-lc-rs", "native-roots", "webpki-roots", "compression", "http2"]
 rustdoc-args = ["--cfg", "docsrs"]

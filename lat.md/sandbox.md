@@ -222,7 +222,7 @@ Python's sandbox and Drives packages share one resolver in `vercel-oidc`. Region
 
 ## Rust Design
 
-A `vercel-sandbox` crate on vercel-core and vercel-drives, following [[api-design]] and [[runtime]]: async first, with process and file APIs shaped like `tokio::process` and `tokio::fs`.
+A `vercel-sandbox` crate on vercel-core and vercel-drives, following [[api-design]] and [[runtime]]: async only, with no blocking mirror ([[runtime#Synchronous Callers]]); process and file APIs shaped like `tokio::process` and `tokio::fs`.
 
 ### Shape
 
@@ -398,7 +398,7 @@ A stack of PRs, each usable and tested against a scripted local server like verc
 | 8 | Snapshots: `snapshot()`, list, get, delete, snapshot source, expiration and retention, `currentSnapshotId` on update | 1 |
 | 9 | PTY behind `pty` | 1 |
 | 10 | Users: `user(name)`, `create_user`, wrapped commands, user file operations | 5, 7 |
-| 11 | `blocking` mirror (shaped like `std::process` and `std::fs`), facade feature, examples | all |
+| 11 | Examples | all |
 
 PRs 2, 3, 6, 8 and 9 are independent of each other once 1 lands. Out of scope unless asked: OAuth device login, Workflow serialization, the proxy JWT verifier, a mock crate, the TypeScript snapshot tree.
 

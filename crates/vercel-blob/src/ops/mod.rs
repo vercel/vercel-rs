@@ -93,50 +93,41 @@ vercel_core::into_future!(
     CompleteMultipartUploadRequest => crate::PutBlob,
 );
 
-/// One schema for async upload setters and their blocking forwards.
+/// The option setters every upload builder shares.
 macro_rules! put_option_setters {
-    () => { crate::ops::put_option_setters!(@schema direct); };
-    (forward) => { crate::ops::put_option_setters!(@schema forward); };
-    (@schema $mode:ident) => {
-        crate::ops::put_option_setters!(@setter $mode;
+    () => {
+        crate::ops::put_option_setters!(@setter
             /// Who can read the blob (default [`Access::Public`](crate::Access::Public)).
             fn access(access: crate::Access) => options.access = access);
-        crate::ops::put_option_setters!(@setter $mode;
+        crate::ops::put_option_setters!(@setter
             /// The stored content type. By default the service infers it from the
             /// pathname's extension.
             fn content_type(content_type: impl Into<String>) => options.content_type = Some(content_type.into()));
-        crate::ops::put_option_setters!(@setter $mode;
+        crate::ops::put_option_setters!(@setter
             /// Appends a random suffix to the pathname so uploads never collide
             /// (default `false`).
             fn add_random_suffix(add_random_suffix: bool) => options.add_random_suffix = add_random_suffix);
-        crate::ops::put_option_setters!(@setter $mode;
+        crate::ops::put_option_setters!(@setter
             /// Replaces an existing blob at the pathname instead of failing
             /// (default `false`).
             fn allow_overwrite(allow_overwrite: bool) => options.allow_overwrite = allow_overwrite);
-        crate::ops::put_option_setters!(@setter $mode;
+        crate::ops::put_option_setters!(@setter
             /// How long browsers and the CDN may cache the blob, in whole seconds
             /// (the service default is one month).
             fn cache_control_max_age(max_age: std::time::Duration) => options.cache_control_max_age = Some(max_age));
-        crate::ops::put_option_setters!(@setter $mode;
+        crate::ops::put_option_setters!(@setter
             /// Overrides the client's per-request timeout for this operation. For
             /// a resumed upload, it is the default for later part and completion
             /// requests. See [timeout scopes](crate::BlobClientBuilder::timeout)
             /// for retries, inactivity, multipart and lookup behavior.
             fn timeout(timeout: std::time::Duration) => timeout = Some(timeout));
     };
-    (@setter direct; $(#[$doc:meta])* fn $setter:ident($arg:ident: $ty:ty)
+    (@setter $(#[$doc:meta])* fn $setter:ident($arg:ident: $ty:ty)
         => $($field:ident).+ = $value:expr) => {
         $(#[$doc])*
         pub fn $setter(mut self, $arg: $ty) -> Self {
             self.$($field).+ = $value;
             self
-        }
-    };
-    (@setter forward; $(#[$doc:meta])* fn $setter:ident($arg:ident: $ty:ty)
-        => $($field:ident).+ = $value:expr) => {
-        $(#[$doc])*
-        pub fn $setter(self, $arg: $ty) -> Self {
-            Self { inner: self.inner.$setter($arg), rt: self.rt }
         }
     };
 }

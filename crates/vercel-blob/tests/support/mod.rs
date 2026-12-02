@@ -322,32 +322,6 @@ impl MockServer {
         pool
     }
 
-    /// A blocking context with an empty environment and a pool for this
-    /// server.
-    #[cfg(feature = "blocking")]
-    pub fn blocking_context(&self) -> vercel_blob::vercel_core::blocking::Context {
-        vercel_blob::vercel_core::blocking::Context::builder()
-            .env(vercel_blob::vercel_core::env::Env::default())
-            .http_client_builder(self.pool_builder())
-            .build()
-            .unwrap()
-    }
-
-    /// A blocking client for this server.
-    #[cfg(feature = "blocking")]
-    pub fn blocking_client(&self) -> vercel_blob::blocking::BlobClient {
-        vercel_blob::blocking::BlobClient::builder(&self.blocking_context())
-            .token(TOKEN)
-            .api_url(self.api_url())
-            .retry(
-                RetryPolicy::new(3)
-                    .with_backoff(Duration::from_millis(1), Duration::from_millis(2)),
-            )
-            .timeout(Duration::from_secs(5))
-            .build()
-            .unwrap()
-    }
-
     pub fn requests(&self) -> Vec<Recorded> {
         self.requests.lock().unwrap().clone()
     }

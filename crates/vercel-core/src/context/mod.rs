@@ -135,9 +135,8 @@ impl Context {
     /// the builder's [`tls`](ContextBuilder::tls)) when first needed. Cheap
     /// to clone.
     ///
-    /// Pools are bound to the runtime that drives their connections: blocking
-    /// clients use a `vercel_core::blocking::Context` (feature `blocking`),
-    /// whose pool is driven by its own runtime.
+    /// Pools are bound to the runtime that drives their connections, so use
+    /// one runtime for the life of the context.
     pub fn http_client(&self) -> Result<reqwest::Client> {
         self.shared.http.client()
     }

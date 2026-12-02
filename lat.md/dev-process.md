@@ -8,7 +8,7 @@ Non-negotiable properties of every crate; a change that breaks one is wrong even
 
 1. **Portable, static binaries**: builds and runs on `x86_64`/`aarch64-unknown-linux-musl` and in `FROM scratch` images ([[portability]]).
 2. **Rust-native over C/system libraries**: never link a system dynamic library; statically built C only for crypto ([[portability#Rust-Native Dependencies]]).
-3. **Tokio only**, async-first, with a blocking facade over the same implementation ([[runtime]]).
+3. **Tokio only**, async, with no blocking API ([[runtime]]).
 4. **Rusty interfaces, behaviour parity**: match other Vercel SDKs on the wire, never their interface shape ([[api-design]]).
 5. **Secure by default**: secrets zeroized and redacted, host trust store first, hardened CI ([[standards]]).
 6. **Build speed is a feature**: every dependency justifies its compile-time cost ([[build-speed]]).
