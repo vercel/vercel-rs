@@ -102,6 +102,72 @@ Far from expiry, a rotated file is not looked at for 5 minutes after the last re
 
 Inside a token's final 60 s an unrotated file is not re-read on every lookup: the next read waits for the 30 s retry window, and a rotation is picked up once it has passed.
 
+### Local Refresh
+
+Minting OIDC tokens with the Vercel CLI, against a scripted fake `vercel` on the context's `PATH` ([[architecture#Crates#vercel-core#Context#Local Refresh]]). Unix only: the fake is a shell script.
+
+#### Mints for the linked project and caches it
+
+The CLI runs as `vercel project token <id> --format=json --scope <team>` for the linked project; its token is written to the shared cache and later lookups are served from memory or the cache without running it again.
+
+#### Explicit projects beat the link
+
+Builder `project`/`team` mint without reading `.vercel/project.json`, a request can specify another project, a project alone is enough (and passes no `--scope`) when nothing is linked, and with no project the lookup reports missing credentials.
+
+#### Untrusted ids never reach the CLI
+
+A linked project or team id that could be read as an option (`--api=…`, `-t`) is ignored, so the CLI is never run with it.
+
+#### The CLI runs with the context's environment
+
+The CLI sees exactly the context's environment snapshot; without `vercel` on its `PATH` the error says to install it, and `cli` runs an executable found nowhere on `PATH`.
+
+#### Planted programs never run
+
+With an empty and a `.` entry on the context's `PATH`, a `node` planted where they lead does not run when the CLI looks `node` up: the CLI sees only the absolute entries and runs in the home directory.
+
+With only relative entries, or no `PATH`, even an explicit `LocalRefreshBuilder::cli` is not run: minting fails with missing credentials.
+
+#### CLI failures say what to do
+
+A `login_required` report is missing credentials telling the user to run `vercel login`; a text error keeps the CLI's message and is unavailable, as are success without a token and a CLI killed at its timeout.
+
+#### Failed mints throttle and fall back
+
+After a failed mint, lookups within 30 s fail at once without running the CLI again, and a still-valid cached token near expiry is served instead of the failure.
+
+#### A refused target throttles only itself
+
+A failure for one project and team throttles only that target, with its own error; other targets, including the same project in another team, still mint, while a missing login throttles every target.
+
+#### Tokens due for replacement outlast a failed mint
+
+A token minted for an explicit target, kept only in memory, is served after its re-mint fails in its final 15 minutes, and while minting is paused, as long as it is still valid.
+
+#### Team overrides never share tokens
+
+The same project slug for two teams mints two tokens; each is reused from memory for its own target only, and neither is written to the shared disk cache.
+
+#### Expiring environment tokens yield to a local refresh
+
+An environment token with more than 15 minutes left is used without minting; with less, a linked project gets a freshly minted token instead.
+
+#### Concurrent lookups share one mint
+
+Ten concurrent lookups in a linked project run the CLI once and all get its token.
+
+#### Deployments never run the CLI
+
+With `VERCEL` set, local refresh is skipped: no project walk and no CLI run.
+
+#### Opting out never runs the CLI
+
+`without_local_refresh()` on the context builder, on a lookup or on the blocking context builder skips local refresh even with a linked project and a working CLI, so the lookup reports missing credentials.
+
+#### Cached tokens are private from creation
+
+A minted token is written to a new `0600` file in a `0700` directory and renamed over the cache entry, so another local user never gets a window to open it and no temporary files remain.
+
 ### Blocking Context
 
 The blocking context and its runtime ([[architecture#Crates#vercel-core#Blocking Context]]).

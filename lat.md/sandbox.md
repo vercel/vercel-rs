@@ -173,7 +173,7 @@ New dependencies the crate would need, each subject to [[build-speed]] and [[por
 - Base64 for stdin and JWT payloads: `base64`, or a tiny local decoder.
 - NDJSON: a line splitter over `bytes_stream()` plus `serde_json`; no new crate.
 - PTY (feature `pty`): a WebSocket client such as `tokio-tungstenite` on rustls, wired to vercel-core's TLS config.
-- Auto-resume shares the current session between clones; [[api-design#Rust Idioms]] allows only short critical sections, never locks held across `.await`, so this needs `&mut self` adoption or a single-flight design.
+- Auto-resume shares the current session between clones: either `&mut self` adoption, or a `tokio::sync::Mutex` serializing resumes ([[api-design#Rust Idioms]]).
 
 ### Phases
 

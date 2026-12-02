@@ -21,7 +21,7 @@ use std::fmt;
 use std::future::IntoFuture;
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use http::HeaderMap;
 
@@ -29,10 +29,17 @@ use crate::env::Env;
 use crate::token::BoxFuture;
 use crate::{Error, Result, TlsConfig, Token};
 
+#[cfg(feature = "local-refresh")]
+mod dirs;
 mod file;
 mod jwt;
+#[cfg(feature = "local-refresh")]
+mod refresh;
 
 use file::TokenFile;
+#[cfg(feature = "local-refresh")]
+#[cfg_attr(docsrs, doc(cfg(feature = "local-refresh")))]
+pub use refresh::{LocalRefresh, LocalRefreshBuilder};
 
 /// The request header carrying the deployment's OIDC token on Vercel.
 pub const OIDC_HEADER: &str = "x-vercel-oidc-token";
@@ -42,9 +49,14 @@ pub const OIDC_TOKEN_VAR: &str = "VERCEL_OIDC_TOKEN";
 /// runtimes rotate in place.
 pub const OIDC_TOKEN_FILE_VAR: &str = "VERCEL_OIDC_TOKEN_FILE";
 
+/// Environment tokens with less than this left yield to local refresh when
+/// it has one.
+const REFRESH_BUFFER: Duration = Duration::from_secs(15 * 60);
+
 const MISSING: &str = "the `x-vercel-oidc-token` request header, `VERCEL_OIDC_TOKEN` and \
     `VERCEL_OIDC_TOKEN_FILE` are not set. On Vercel, use the request's context \
-    (`Context::with_headers`); locally, run `vercel link` and `vercel env pull`";
+    (`Context::with_headers`); locally, run `vercel link` and `vercel env pull` (or \
+    `vercel login`, with feature `local-refresh`)";
 
 // @lat: [[architecture#Crates#vercel-core#Context]]
 /// Where SDK clients run: the environment, read once, the connection pool
@@ -66,6 +78,8 @@ struct Shared {
     http: Http,
     oidc_token: Option<Token>,
     file: TokenFile,
+    #[cfg(feature = "local-refresh")]
+    refresh: Option<LocalRefresh>,
 }
 
 /// The configured pool, or one built with the SDK defaults when first needed.
@@ -161,12 +175,22 @@ impl Context {
     ///
     /// 1. the request's `x-vercel-oidc-token` header, while unexpired;
     /// 2. the file named by `VERCEL_OIDC_TOKEN_FILE`, re-read as it rotates;
-    /// 3. `VERCEL_OIDC_TOKEN`, set in builds and by `vercel env pull`.
+    /// 3. `VERCEL_OIDC_TOKEN`, unless it has less than 15 minutes left and
+    ///    local refresh has a token;
+    /// 4. with feature `local-refresh`, outside Vercel: a token minted with
+    ///    the Vercel CLI (`LocalRefresh`);
+    /// 5. a `VERCEL_OIDC_TOKEN` close to expiry, while it lasts.
     ///
     /// Tokens that are not JWTs have no expiry to check and are passed on.
     pub fn oidc_token(&self) -> OidcTokenRequest {
         OidcTokenRequest {
             context: self.clone(),
+            #[cfg(feature = "local-refresh")]
+            project: None,
+            #[cfg(feature = "local-refresh")]
+            team: None,
+            #[cfg(feature = "local-refresh")]
+            use_refresh: true,
         }
     }
 }
@@ -179,6 +203,10 @@ pub struct ContextBuilder {
     http_client: Option<reqwest::Client>,
     tls: Option<TlsConfig>,
     oidc_token_file: Option<PathBuf>,
+    #[cfg(feature = "local-refresh")]
+    refresh: Option<LocalRefresh>,
+    #[cfg(feature = "local-refresh")]
+    no_local_refresh: bool,
 }
 
 impl fmt::Debug for ContextBuilder {
@@ -222,6 +250,27 @@ impl ContextBuilder {
         self
     }
 
+    /// Mints OIDC tokens with the Vercel CLI with these settings
+    /// (default: [`LocalRefresh::new`]).
+    #[cfg(feature = "local-refresh")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "local-refresh")))]
+    pub fn local_refresh(mut self, refresh: LocalRefresh) -> Self {
+        self.refresh = Some(refresh);
+        self
+    }
+
+    /// Never mints OIDC tokens with the Vercel CLI, e.g. in deployed
+    /// code. Does nothing without feature `local-refresh`, which leaves the
+    /// code out; it is always available so code that may be built either
+    /// way can call it.
+    pub fn without_local_refresh(self) -> Self {
+        Self {
+            #[cfg(feature = "local-refresh")]
+            no_local_refresh: true,
+            ..self
+        }
+    }
+
     /// Builds the context, taking a snapshot of the process environment now
     /// unless [`env`](Self::env) was given. Does no other I/O; the pool is
     /// built when first needed. Fails only if `VERCEL_OIDC_TOKEN` is not
@@ -242,6 +291,11 @@ impl ContextBuilder {
                 },
                 env,
                 oidc_token,
+                #[cfg(feature = "local-refresh")]
+                refresh: match self.no_local_refresh {
+                    true => None,
+                    false => Some(self.refresh.unwrap_or_default()),
+                },
             }),
             headers: None,
         })
@@ -253,6 +307,12 @@ impl ContextBuilder {
 #[must_use = "requests do nothing until awaited"]
 pub struct OidcTokenRequest {
     context: Context,
+    #[cfg(feature = "local-refresh")]
+    project: Option<String>,
+    #[cfg(feature = "local-refresh")]
+    team: Option<String>,
+    #[cfg(feature = "local-refresh")]
+    use_refresh: bool,
 }
 
 impl fmt::Debug for OidcTokenRequest {
@@ -262,6 +322,35 @@ impl fmt::Debug for OidcTokenRequest {
 }
 
 impl OidcTokenRequest {
+    /// Mints for this project (an id or slug) in local development, instead
+    /// of the linked one or [`LocalRefresh`]'s.
+    #[cfg(feature = "local-refresh")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "local-refresh")))]
+    pub fn project(mut self, project: impl Into<String>) -> Self {
+        self.project = Some(project.into());
+        self
+    }
+
+    /// Mints for a project of this team (an id or slug) in local
+    /// development.
+    #[cfg(feature = "local-refresh")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "local-refresh")))]
+    pub fn team(mut self, team: impl Into<String>) -> Self {
+        self.team = Some(team.into());
+        self
+    }
+
+    /// Looks only at the request, the token file and the environment,
+    /// never minting with the Vercel CLI. Does nothing without feature
+    /// `local-refresh`.
+    pub fn without_local_refresh(self) -> Self {
+        Self {
+            #[cfg(feature = "local-refresh")]
+            use_refresh: false,
+            ..self
+        }
+    }
+
     /// Looks up the token. Fails with [`Error::MissingCredentials`] when no
     /// source has one. The future owns everything it uses, so it is
     /// `Send + 'static`.
@@ -272,6 +361,7 @@ impl OidcTokenRequest {
     async fn resolve(self) -> Result<Token> {
         let shared = &self.context.shared;
         let now = SystemTime::now();
+        let fresh = now.checked_add(REFRESH_BUFFER).unwrap_or(now);
         if let Some(token) = self.context.header(OIDC_HEADER).map(Token::from)
             && jwt::valid_at(&token, now).unwrap_or(true)
         {
@@ -282,10 +372,39 @@ impl OidcTokenRequest {
         if let Some(token) = shared.file.read(now).await {
             return Ok(token);
         }
-        if let Some(token) = &shared.oidc_token
-            && jwt::valid_at(token, now).unwrap_or(true)
+        let mut fallback = None;
+        if let Some(token) = &shared.oidc_token {
+            match jwt::valid_at(token, fresh) {
+                Err(_) | Ok(true) => return Ok(token.clone()),
+                Ok(false) if jwt::valid_at(token, now).unwrap_or(false) => {
+                    fallback = Some(token.clone());
+                }
+                Ok(false) => {}
+            }
+        }
+        #[cfg(feature = "local-refresh")]
+        let refreshed = match &shared.refresh {
+            Some(refresh) if self.use_refresh => {
+                let project = self.project.as_deref();
+                let team = self.team.as_deref();
+                match refresh.token(&self.context, project, team, fresh).await {
+                    Ok(Some(token)) => return Ok(token),
+                    Ok(None) => None,
+                    Err(err) => Some(err),
+                }
+            }
+            _ => None,
+        };
+        // An environment token close to expiry beats none, or a failed
+        // refresh, while it still lasts.
+        if let Some(token) = fallback
+            && jwt::valid_at(&token, SystemTime::now()).unwrap_or(false)
         {
-            return Ok(token.clone());
+            return Ok(token);
+        }
+        #[cfg(feature = "local-refresh")]
+        if let Some(err) = refreshed {
+            return Err(err);
         }
         Err(Error::missing_credentials(MISSING))
     }
@@ -315,8 +434,11 @@ mod tests {
 
     /// A context that reads only `vars` and never mints.
     fn context(vars: &[(&str, &str)]) -> Context {
-        let builder = Context::builder().env(vars.iter().copied().collect());
-        builder.build().unwrap()
+        Context::builder()
+            .env(vars.iter().copied().collect())
+            .without_local_refresh()
+            .build()
+            .unwrap()
     }
 
     async fn resolve(request: OidcTokenRequest) -> String {
