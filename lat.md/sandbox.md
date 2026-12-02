@@ -2,7 +2,7 @@
 
 Vercel Sandbox: how vercel-py's SDK is built, the wire protocol it speaks, the Rust design, and the PR plan. vercel-sandbox implements lifecycle and commands so far.
 
-Status: [[architecture#Crates#vercel-sandbox]] covers PRs 1 and 3 of [[sandbox#Plan]]. Everything else here is plan; wire facts were read from source and must be re-verified against the reference SDK when each PR starts. The command facts were also checked against the live API.
+Status: [[architecture#Crates#vercel-sandbox]] implements the items marked done in [[sandbox#Plan]]; everything else here is plan. Wire facts were read from source and must be re-verified against the reference SDK before each is implemented. The command facts were also checked against the live API.
 
 ## Reference SDKs
 
@@ -232,7 +232,7 @@ let sbx = client.create().port(3000).await?;
 
 let out = sbx.command("npm").arg("test").output().await?;      // Output { status, stdout, stderr }
 let mut child = sbx.command("npm").args(["run", "dev"]).spawn().await?;
-let mut stdout = child.stdout.take();                           // impl AsyncRead (PR 4)
+let mut stdout = child.stdout.take();                           // impl AsyncRead (planned)
 child.kill().await?;
 
 let fs = sbx.fs();
@@ -262,44 +262,50 @@ What vercel-sandbox does today beyond one request per call: waiting for a new sa
 - **Identity checks**: a session response for another id than the one asked for is `Error::UnexpectedResponse`.
 - **Not carried over from vercel-py**: private `__*` parameters and `__includeSystemRoutes`, the per-call project override (handles use their sandbox's project), and the `VERCEL_SANDBOX_TELEMETRY_DISABLED` opt-out (the `User-Agent` comes from vercel-core).
 - **Differs from vercel-py, undecided**: each attempt has the pool's 60 s timeout and a timed-out attempt is retried, where vercel-py has no read timeout; a create or resume slower than that would be sent again. A numeric `Retry-After` replaces the backoff, as in [[drives#Retries]], where vercel-py adds it.
-- **Deferred to their PRs**: network policy (2), snapshot source, expiration, retention and `currentSnapshotId` (8).
+- **Not yet supported**: network policy, and snapshot source, expiration, retention and `currentSnapshotId` ([[sandbox#Plan]]).
 
 ### Process API
 
-`Command` and `Child` mirror `tokio::process` wherever the wire allows; the differences come from the process being an HTTP resource. Rows for stdio are PRs 4 and 5.
+`Command` and `Child` mirror `tokio::process` wherever the wire allows; the differences come from the process being an HTTP resource. Rows marked planned do not exist yet.
 
 | `tokio::process` | Sandbox | Notes |
 |---|---|---|
 | `Command::new(program)` | `sbx.command(program)` | needs a target; also on `Session` and later `User` |
 | `arg`, `args`, `env`, `envs`, `current_dir` | same, `&mut self -> &mut Self` as in tokio | paths and values are `impl Into<String>`: the wire is JSON |
 | `env_remove`, `env_clear` | none | `env` only adds to the session environment |
-| `stdin`/`stdout`/`stderr(Stdio)` | same, own `Stdio` with `piped()` and `null()` | no `inherit()`: there is no parent process to inherit from |
-| default stdio | stdin null, stdout and stderr piped | piped costs nothing until read; the logs stream opens lazily |
+| `stdin`/`stdout`/`stderr(Stdio)` | same, own `Stdio` with `piped()` and `null()` | planned; no `inherit()`: there is no parent process to inherit from |
+| default stdio | stdin null, stdout and stderr piped | planned; piped costs nothing until read; the logs stream opens lazily |
 | `kill_on_drop` | none | would need a hidden task; dropping a `Child` detaches, tokio's default |
-| `uid`, `gid` | `sudo(true)`; `sbx.user(name).command(..)` | |
+| `uid`, `gid` | `sudo(true)`; `sbx.user(name).command(..)` | `user` is planned |
 | none | `kill_after(Duration)` | server-side SIGKILL (`timeout` on the wire); not named `timeout`, which means HTTP attempts here |
 | `spawn() -> io::Result<Child>` | `spawn().await -> Result<Child>` | one detached POST, retried only when it cannot have arrived |
-| `output().await` | same, own `Output { status, stdout, stderr }` | one streamed POST; the logs fallback is PR 4 |
+| `output().await` | same, own `Output { status, stdout, stderr }` | one streamed POST |
 | `status().await` | same | streamed POST, output discarded |
 | `child.id() -> Option<u32>` | `child.id() -> &str` | command id, valid after exit |
-| `child.stdin`, `stdout`, `stderr` (`Option`, `take()`) | same | `ChildStdin: AsyncWrite`, `ChildStdout`/`ChildStderr: AsyncRead` |
+| `child.stdin`, `stdout`, `stderr` (`Option`, `take()`) | same | planned; `ChildStdin: AsyncWrite`, `ChildStdout`/`ChildStderr: AsyncRead` |
 | `wait().await` | same | closes stdin first, as tokio does; waiting GET with transient retries; no request once the exit is known |
 | `try_wait()` | `try_wait().await` | a GET, so async |
-| `wait_with_output().await` | same | reads both streams, then waits |
+| `wait_with_output().await` | same | planned; reads both streams, then waits |
 | `kill().await` | same | SIGKILL then wait |
 | `start_kill()` | `start_kill().await`, `signal(Signal).await` | a POST, so async; `Signal` is an enum of Linux numbers; an exited command is `Ok`, as for std's `kill` |
 | `ExitStatus::success`, `code` | own `ExitStatus`, `code() -> i32` | always known; no `signal()`, a killed process reports 128 + n |
 | none | `sbx.child(id)`, `sbx.children()`, `child.info()` | reattach to and list commands started elsewhere; `info()` is a `CommandInfo` snapshot |
-| none | `child.output_stream()` | merged `Stream` of `(OutputStream, Bytes)` in arrival order, the wire's native form |
+| none | `child.output_stream()` | planned; merged `Stream` of `(OutputStream, Bytes)` in arrival order, the wire's native form |
 
-What PR 3 built, in `process/`:
+#### Behaviour
 
-- **Methods** take `&self` (or `&mut self` where tokio does) and return `Send + 'static` futures that clone what they need. `Command` is reusable and `Clone`; `Child` is not `Clone`, so PR 4 can add owned readers to it.
+How the existing calls in `process/` send requests, decode the run stream and track a child's state.
+
+- **Methods** take `&self` (or `&mut self` where tokio does) and return `Send + 'static` futures that clone what they need. `Command` is reusable and `Clone`; `Child` is not `Clone`, so it can own its stdio readers.
 - **Run**: `output()` and `status()` send `POST …/cmd?wait=true&logs=true` through the target, so a `Sandbox` resumes and replays only on an error response, before any stream. The stream is decoded strictly: a broken stream after the first record (transport failure, truncation, in-band `sandbox_stream_closed`) is `Error::Interrupted` with the command and session ids; any other failure after it is returned as is. Neither is replayed. `output()` keeps all output in memory with no limit, as neither vercel-py (`PIPE`) nor the TypeScript SDK caps it; a limit can be added if one is asked for. The stream is not read past the final record, so nothing after it can fail a finished run, as in the TypeScript SDK; vercel-py reads on and fails.
 - **Start**: `spawn()` posts the detached form with `Retries::Unsent`: a connect failure (`reqwest::Error::is_connect`, which precedes sending) or a `429` is retried, while `5xx`, timeouts and a body cut off after a `200` are not, since the command may have started.
 - **Child state**: an `Arc` holding the id, session and a `Mutex<CommandInfo>`, locked only to read or replace it. A response for another command is `UnexpectedResponse`; one without an exit code never replaces one with it.
 - **Reads**: `wait()` long-polls (no attempt timeout) and `try_wait()` does not; both retry transport errors, `429`, `5xx` and `410 sandbox_stream_closed` with the client's policy. `children()` uses ordinary retries, as vercel-py does.
 - **Signals**: `signal()` sends nothing once the exit is known; on `404 command_not_found_or_exited` it looks the command up and succeeds if it has exited.
+
+#### Stdio
+
+Planned design for the child's output readers and stdin, which tokio's I/O traits make the centre of the mirror.
 
 - Readers also offer `chunk()` and `into_stream()` like Blob downloads. Implementing tokio's I/O traits is the point of the mirror and is the one place tokio appears in the public API beyond what [[runtime#Runtime Compatibility Rules]] allows today.
 - Demultiplexing is poll-based: stdout and stderr share one logs stream behind a `std::sync::Mutex` taken only inside `poll`; the polled reader routes a frame to the other's buffer and wakes it. No task, no lock across `.await`, and cancelling one reader cannot break the other.
@@ -337,7 +343,7 @@ What PR 3 built, in `process/`:
 
 ### Internal Structure
 
-Modules mirror vercel-drives where the concerns match, with one directory per subsystem so PRs touch disjoint files. The first three groups exist; the rest is planned.
+Modules mirror vercel-drives where the concerns match, with one directory per subsystem. The first three groups exist; the rest is planned.
 
 - `client`, `request` (credentials, scope, retries, decoding, as in vercel-drives; per-call retry modes, no-timeout long calls and the streamed open), `error`, `pages`, `types`, `mounts`.
 - `ops`: request builders for lifecycle calls; `handle`: both handles, the resume lock and the replay-once wrapper.
@@ -349,7 +355,7 @@ Modules mirror vercel-drives where the concerns match, with one directory per su
 
 New dependencies, each subject to [[build-speed]] and [[portability]].
 
-- CBOR (PR 3): `ciborium`, decoding each item of the sequence to a `ciborium::Value` from the front of the buffer; an end-of-input error means the item is incomplete, anything else malformed. Items are bounded to 16 MiB and nesting to 16. Output items, the only large ones, are sized from their first headers with `ciborium-ll` and not parsed again until that many bytes arrive; other incomplete items are re-parsed per chunk.
+- CBOR: `ciborium`, decoding each item of the sequence to a `ciborium::Value` from the front of the buffer; an end-of-input error means the item is incomplete, anything else malformed. Items are bounded to 16 MiB and nesting to 16. Output items, the only large ones, are sized from their first headers with `ciborium-ll` and not parsed again until that many bytes arrive; other incomplete items are re-parsed per chunk.
 - `bytes` (already built by reqwest) for the stream buffer and output chunks.
 - Archive: `flate2` with the pure-Rust backend, and the `tar` crate for header bytes only (or a hand-written ustar and PAX writer).
 - `base64` for stdin (already in the workspace); `tokio` `io-util` for the I/O traits.
@@ -383,9 +389,9 @@ Decisions to settle before or during the PRs they affect; each changes the publi
 
 - Create (1, built): it waits for `running` as Python does. Add an opt-out matching TypeScript?
 - Detached start (3, built): retries only connect failures and `429`, where Python also retries other transport errors and `5xx`. Settled unless the API gains an idempotency key.
-- Interrupted runs (4): PR 3 returns `Error::Interrupted`; PR 4 continues from the logs endpoint and a waiting GET instead. Keep the variant for when that fallback fails too?
+- Interrupted runs (4): `output()` and `status()` return `Error::Interrupted`; the planned fallback continues from the logs endpoint and a waiting GET instead. Keep the variant for when that fallback fails too?
 - Paths (6): `AsRef<str>` as proposed, or `AsRef<Path>` for a closer tokio match?
-- Stdio (4, 5): is omitting `inherit()` acceptable, or should `status()` copy output to the local process as Python's `run_command` does by default? PR 3's `status()` discards it.
+- Stdio (4, 5): is omitting `inherit()` acceptable, or should `status()` copy output to the local process as Python's `run_command` does by default? `status()` discards it today.
 - Unread output (4): unbounded buffering as proposed, or a bound with pipe-like backpressure?
 - Users (10): port the `setpriv` monitor scripts verbatim, or wait for a wire-level user field?
 - API base: the sandbox API is `https://vercel.com/api` while Drives uses `https://api.vercel.com`; confirm both stay.
