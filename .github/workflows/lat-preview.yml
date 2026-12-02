@@ -1,9 +1,11 @@
 # Renders each PR's lat.md changes (against its merge-base) as a static Lat UI
-# with `lat ui build static --git-diff`, force-updates a one-commit orphan
-# branch `lat-preview-pr/<PR#>` with it (through the Git API, so GitHub signs the
+# with `lat ui build static --git-diff`, adds the workspace's rustdoc (built as
+# docs.rs would) under /rustdoc/, force-updates a one-commit orphan branch
+# `lat-preview-pr/<PR#>` with it (through the Git API, so GitHub signs the
 # commit), waits for Vercel to deploy that branch, and posts/updates a PR
-# comment linking the deployment. Needs no tokens beyond the built-in
-# GITHUB_TOKEN; access control comes from Vercel's deployment protection.
+# comment linking the deployment and the docs of each crate the PR touches.
+# Needs no tokens beyond the built-in GITHUB_TOKEN; access control comes from
+# Vercel's deployment protection.
 #
 # Setup:
 #
@@ -54,7 +56,7 @@ env:
 
 jobs:
   render:
-    name: render lat preview
+    name: render lat + rustdoc preview
     if: github.event.action != 'closed'
     runs-on: ubuntu-latest
     permissions:
@@ -73,13 +75,56 @@ jobs:
         with:
           node-version: '24'
 
+      - name: Install nightly toolchain
+        id: nightly
+        continue-on-error: true
+        run: rustup toolchain install nightly --profile minimal
+
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        if: steps.nightly.outcome == 'success'
+
+      - name: Build rustdoc
+        id: rustdoc
+        if: steps.nightly.outcome == 'success'
+        # A nightly regression shouldn't take down the Lat preview.
+        continue-on-error: true
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        # Mirrors docs.rs: nightly, the crate's docs.rs features and
+        # rustdoc-args (`--cfg docsrs` for the feature badges), and
+        # -Zrustdoc-map so dependency links point at docs.rs. One cargo doc per
+        # crate, since each has its own feature set; they share target/doc, so
+        # links between workspace crates stay relative.
+        run: |
+          cargo metadata --no-deps --format-version 1 --locked > "$RUNNER_TEMP/metadata.json"
+          jq -r '.packages[] | (.metadata.docs.rs // {}) as $d | [
+              .name,
+              ([if $d["all-features"] then "--all-features" else "--features=\(($d.features // []) | join(","))" end]
+                + if $d["no-default-features"] then ["--no-default-features"] else [] end | join(" ")),
+              (($d["rustdoc-args"] // []) | join(" "))
+            ] | @tsv' "$RUNNER_TEMP/metadata.json" |
+          while IFS=$'\t' read -r name flags args; do
+            # shellcheck disable=SC2086
+            RUSTDOCFLAGS="$args -Zunstable-options --enable-index-page" \
+              cargo +nightly doc -p "$name" $flags --no-deps --locked -Zrustdoc-map
+          done
+          git diff --name-only "$BASE_SHA...HEAD" |
+            jq -Rnr --slurpfile meta "$RUNNER_TEMP/metadata.json" '
+              [inputs] as $files | $meta[0] as $m | $m.packages[]
+              | (.manifest_path | rtrimstr("Cargo.toml") | ltrimstr($m.workspace_root + "/")) as $dir
+              | select(any($files[]; startswith($dir)))
+              | [.name, (.targets[] | select(.kind | index("lib")) | .name)] | @tsv' \
+            > "$RUNNER_TEMP/changed-crates.tsv"
+
       - name: Render Lat preview
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          RUSTDOC: ${{ steps.rustdoc.outcome }}
         run: |
           mkdir -p "$RUNNER_TEMP/site/lat.md"
           npx --yes lat.md@0.13.12 ui build static \
             "$RUNNER_TEMP/public" --git-diff "$BASE_SHA"
+          if [ "$RUSTDOC" = success ]; then cp -r target/doc "$RUNNER_TEMP/public/rustdoc"; fi
           tar -czf "$RUNNER_TEMP/site/lat.md/site.tar.gz" -C "$RUNNER_TEMP/public" .
           echo '{"git":{"deploymentEnabled":{"lat-preview-pr/**":false}}}' > "$RUNNER_TEMP/site/vercel.json"
           cat > "$RUNNER_TEMP/site/lat.md/vercel.json" <<'EOF'
@@ -148,10 +193,23 @@ jobs:
         env:
           URL: ${{ steps.vercel.outputs.url }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          RUSTDOC: ${{ steps.rustdoc.outcome }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           marker='<!-- lat-preview -->'
+          url=${URL%/}
+          if [ "$RUSTDOC" = success ]; then
+            crates=$(while IFS=$'\t' read -r name lib; do
+              printf '[`%s`](%s/rustdoc/%s/), ' "$name" "$url" "$lib"
+            done < "$RUNNER_TEMP/changed-crates.tsv")
+            rustdoc="$url/rustdoc/${crates:+ (changed: ${crates%, })}"
+          else
+            rustdoc="build failed ([logs]($RUN_URL))"
+          fi
           body="$marker
-          **Lat preview** for $HEAD_SHA: $URL"
+          Previews for $HEAD_SHA:
+          - **Lat**: $url
+          - **Rustdoc**: $rustdoc"
           existing=$(gh api "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments" --paginate \
             --jq "map(select(.user.login==\"github-actions[bot]\" and (.body|startswith(\"$marker\"))))[0].id // empty")
           if [ -n "$existing" ]; then
