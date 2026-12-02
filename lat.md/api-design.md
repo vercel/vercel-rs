@@ -127,3 +127,6 @@ Intentional interface differences from other-language Vercel SDKs, so future wor
 | vercel-py signalling an exited command raises the API's `404` | `Ok(())`, and nothing sent once the exit is known | `std::process::Child::kill` semantics; the command is already gone |
 | `std::process::ExitStatus::code() -> Option<i32>` | `ExitStatus::code() -> i32` | The API always reports a code: 128 + n after a signal |
 | vercel-py `get_command(id)` and `query_commands()` | `child(id)` and `children()` | They return `Child` handles, named as tokio names them |
+| vercel-py `create_command(stdout=PIPE, ..)` readers with `read`, `readline`, `receive` | `child.stdout` / `child.stderr`: `AsyncRead + AsyncBufRead`, `chunk()`, `into_stream()` | tokio's `ChildStdout`; `lines()` and `read_to_end` come from `tokio::io` ([[sandbox#Rust Design#Process API#Output readers]]) |
+| vercel-py `stderr=STDOUT` merging both outputs into one reader | Not offered | Two pipes, as `tokio::process` has; a merged stream can be added if asked for |
+| vercel-py reconnects a logs stream twice at 200 ms × 2ⁿ | The client's `RetryPolicy` decides the count and delays | One setting governs every retry; `RetryPolicy::none()` turns reconnects off |

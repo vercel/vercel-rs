@@ -4,6 +4,8 @@
 mod child;
 mod command;
 mod frames;
+mod logs;
+mod stdio;
 mod types;
 
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -12,6 +14,7 @@ use http::Method;
 
 pub use child::Child;
 pub use command::Command;
+pub use stdio::{ChildStderr, ChildStdout, OutputStream, Stdio};
 pub use types::{CommandInfo, ExitStatus, Output, Signal};
 
 use crate::request::{ApiCall, STREAM_CLOSED, check_name};
@@ -82,7 +85,7 @@ async fn find_child(target: Target, id: String) -> Result<Child> {
     let info = target
         .with_session(|session| child::fetch(client.clone(), session, id.clone(), false))
         .await?;
-    Ok(Child::new(client, info))
+    Ok(Child::new(client, info, Stdio::piped(), Stdio::piped()))
 }
 
 async fn list_children(target: Target) -> Result<Vec<Child>> {
@@ -99,7 +102,7 @@ async fn list_children(target: Target) -> Result<Vec<Child>> {
         .await?;
     Ok(commands
         .into_iter()
-        .map(|wire| Child::new(client.clone(), wire.into()))
+        .map(|wire| Child::new(client.clone(), wire.into(), Stdio::piped(), Stdio::piped()))
         .collect())
 }
 

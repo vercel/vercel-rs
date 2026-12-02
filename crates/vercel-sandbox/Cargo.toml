@@ -32,6 +32,7 @@ bytes.workspace = true
 ciborium.workspace = true
 ciborium-ll.workspace = true
 futures-core.workspace = true
+futures-util.workspace = true
 http.workspace = true
 reqwest.workspace = true
 serde.workspace = true
@@ -44,11 +45,10 @@ vercel-core.workspace = true
 vercel-drives.workspace = true
 
 [dev-dependencies]
-futures-util.workspace = true
 http-body-util.workspace = true
 hyper.workspace = true
 hyper-util.workspace = true
-tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "net", "time"] }
+tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "net", "time", "io-util"] }
 
 [lints]
 workspace = true

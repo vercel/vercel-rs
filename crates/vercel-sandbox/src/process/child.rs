@@ -6,8 +6,10 @@ use std::sync::{Arc, Mutex};
 use http::Method;
 use serde_json::{Map, Value};
 
+use super::logs::Logs;
+use super::stdio::{self, ChildStderr, ChildStdout, Stdio};
 use super::types::CommandResponse;
-use super::{CommandInfo, ExitStatus, Signal, command_call, lock};
+use super::{CommandInfo, ExitStatus, Output, Signal, command_call, lock};
 use crate::request::Retries;
 use crate::{Error, Result, SandboxClient};
 
@@ -34,6 +36,13 @@ use crate::{Error, Result, SandboxClient};
 ///
 /// [`tokio::process::Child`]: https://docs.rs/tokio/latest/tokio/process/struct.Child.html
 pub struct Child {
+    /// The command's standard output, unless it was set to
+    /// [`Stdio::null`]. Take it out to read it:
+    /// `child.stdout.take()`.
+    pub stdout: Option<ChildStdout>,
+    /// The command's standard error, unless it was set to
+    /// [`Stdio::null`].
+    pub stderr: Option<ChildStderr>,
     shared: Arc<Shared>,
 }
 
@@ -54,8 +63,17 @@ impl fmt::Debug for Child {
 }
 
 impl Child {
-    pub(crate) fn new(client: SandboxClient, info: CommandInfo) -> Self {
+    pub(crate) fn new(
+        client: SandboxClient,
+        info: CommandInfo,
+        stdout: Stdio,
+        stderr: Stdio,
+    ) -> Self {
+        let logs = Logs::new(client.clone(), info.session_id.clone(), info.id.clone());
+        let (stdout, stderr) = stdio::readers(logs, stdout, stderr);
         Self {
+            stdout,
+            stderr,
             shared: Arc::new(Shared {
                 client,
                 id: info.id.clone(),
@@ -82,6 +100,15 @@ impl Child {
     ///
     /// The request waits as long as the command runs; a broken connection
     /// is retried.
+    ///
+    /// Unlike [`tokio::process::Child::wait`], this also waits for the
+    /// command's output to be closed: a command is not reported as exited
+    /// while a process it started still holds its stdout or stderr open,
+    /// even after the command's own process is gone. `sh -c 'sleep 60'`
+    /// that is killed at once is waited for for the whole minute; with
+    /// `exec sleep 60` there is no second process, and the wait returns.
+    ///
+    /// [`tokio::process::Child::wait`]: https://docs.rs/tokio/latest/tokio/process/struct.Child.html#method.wait
     pub fn wait(&mut self) -> impl Future<Output = Result<ExitStatus>> + Send + 'static + use<> {
         let shared = Arc::clone(&self.shared);
         async move {
@@ -108,8 +135,41 @@ impl Child {
         }
     }
 
+    /// Collects what is left of the command's output, then waits for it to
+    /// exit. A stream that was taken from the [`Child`], or set to
+    /// [`Stdio::null`], is empty in the [`Output`]. Like
+    /// [`wait`](Self::wait), it does not return while a process the command
+    /// started holds its output open.
+    ///
+    /// The output is kept in memory, with no limit. Unlike
+    /// [`Command::output`](crate::Command::output), a broken connection is
+    /// reopened and the output continues where it stopped.
+    pub async fn wait_with_output(mut self) -> Result<Output> {
+        let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+        // Reading one stream queues the other, so one after the other loses
+        // nothing.
+        if let Some(mut pipe) = self.stdout.take() {
+            while let Some(chunk) = pipe.chunk().await? {
+                stdout.extend_from_slice(&chunk);
+            }
+        }
+        if let Some(mut pipe) = self.stderr.take() {
+            while let Some(chunk) = pipe.chunk().await? {
+                stderr.extend_from_slice(&chunk);
+            }
+        }
+        Ok(Output::new(self.wait().await?, stdout, stderr))
+    }
+
     /// Sends `SIGKILL` and waits for the command to exit. A command that has
     /// already exited is not an error, as for [`std::process::Child::kill`].
+    ///
+    /// The signal reaches only the command's own process, and
+    /// [`wait`](Self::wait) also waits for the command's output to be
+    /// closed. If the command started other processes that outlive it and
+    /// share its output, this does not return until they exit too: use
+    /// [`start_kill`](Self::start_kill), which does not wait, when that
+    /// may be the case.
     pub fn kill(&mut self) -> impl Future<Output = Result<()>> + Send + 'static + use<> {
         let kill = self.start_kill();
         let wait = self.wait();
@@ -119,7 +179,9 @@ impl Child {
         }
     }
 
-    /// Sends `SIGKILL` without waiting for the command to exit.
+    /// Sends `SIGKILL` without waiting for the command to exit, which
+    /// [`kill`](Self::kill) does. It reaches only the command's own
+    /// process, not processes that it started.
     pub fn start_kill(&mut self) -> impl Future<Output = Result<()>> + Send + 'static + use<> {
         self.signal(Signal::Kill)
     }

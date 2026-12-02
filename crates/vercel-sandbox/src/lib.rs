@@ -12,9 +12,9 @@
 //!
 //! </div>
 //!
-//! This version manages sandboxes and their sessions and runs commands in
-//! them. Reading command output while it runs, writing to stdin, and reading
-//! and writing files are not implemented yet.
+//! This version manages sandboxes and their sessions, runs commands in them
+//! and reads their output as it is written. Writing to stdin, and reading
+//! and writing files, are not implemented yet.
 //!
 //! ```no_run
 //! # async fn run() -> vercel_sandbox::Result<()> {
@@ -59,6 +59,8 @@
 //! | Inputs | [`Source`] and [`GitSource`] for a new sandbox; [`SortBy`] and [`SortOrder`] for listings |
 //! | Results | [`GetOrCreateSandbox`]; one page of a listing, [`ListPage`] or [`SessionPage`] |
 //! | Streams | [`ListSandboxes`] and [`ListSessions`] over every item; [`ListPages`] and [`SessionPages`] over pages |
+//! | Commands | [`Command`], [`Child`], [`Output`], [`ExitStatus`], [`Signal`], [`CommandInfo`] |
+//! | Command output | [`Stdio`], [`ChildStdout`], [`ChildStderr`], [`OutputStream`] |
 //! | Errors | [`enum@Error`] and the [`Result`] alias |
 //! | Request builders | [`ops`]: one per operation, finished with `.send().await` or just `.await` |
 //!
@@ -112,6 +114,35 @@
 //! [`Error::Interrupted`], naming the command so it can be followed with
 //! [`Sandbox::child`].
 //!
+//! # Command output
+//!
+//! A spawned command's output is read while it runs from
+//! [`Child::stdout`] and [`Child::stderr`], which implement tokio's
+//! `AsyncRead` and `AsyncBufRead`:
+//!
+//! ```no_run
+//! # async fn run(sandbox: vercel_sandbox::Sandbox) -> vercel_sandbox::Result<()> {
+//! use vercel_sandbox::Stdio;
+//!
+//! let mut child = sandbox
+//!     .command("npm")
+//!     .args(["run", "dev"])
+//!     .stderr(Stdio::null())
+//!     .spawn()
+//!     .await?;
+//! let mut stdout = child.stdout.take().expect("stdout is piped");
+//! while let Some(chunk) = stdout.chunk().await? {
+//!     print!("{}", String::from_utf8_lossy(&chunk));
+//! }
+//! # Ok(()) }
+//! ```
+//!
+//! Both streams arrive over one connection, opened by the first read: the
+//! output is replayed from its start, so it can be read after the command
+//! has exited, or from a [`Child`] found with [`Sandbox::child`]. Reading
+//! only one stream keeps the other's output in memory until it is read or
+//! dropped; set a stream that is not wanted to [`Stdio::null`].
+//!
 //! # Credentials
 //!
 //! Requests use the context's Vercel OIDC token, for the project and team it
@@ -149,7 +180,10 @@ pub use client::{SandboxClient, SandboxClientBuilder};
 pub use error::{Error, Result};
 pub use handle::{GetOrCreateSandbox, Sandbox, Session};
 pub use pages::{ListPage, ListPages, ListSandboxes, ListSessions, SessionPage, SessionPages};
-pub use process::{Child, Command, CommandInfo, ExitStatus, Output, Signal};
+pub use process::{
+    Child, ChildStderr, ChildStdout, Command, CommandInfo, ExitStatus, Output, OutputStream,
+    Signal, Stdio,
+};
 pub use types::{
     GitSource, Mount, Route, SandboxInfo, SessionInfo, SortBy, SortOrder, Source, Status,
     StopReason,

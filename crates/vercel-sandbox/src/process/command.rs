@@ -4,13 +4,14 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::time::Duration;
 
-use http::{Method, header};
+use http::Method;
 use serde_json::{Map, Value};
 
 use super::frames::{Frame, FrameDecoder};
+use super::stdio::Stdio;
 use super::types::CommandResponse;
 use super::{Child, CommandInfo, ExitStatus, Output, Target, command_call, is_broken_stream};
-use crate::request::{COMMAND_STREAM, Retries};
+use crate::request::Retries;
 use crate::{Error, Result, SandboxClient};
 
 /// A command to run in a sandbox, shaped like [`tokio::process::Command`].
@@ -46,6 +47,8 @@ pub struct Command {
     cwd: Option<String>,
     sudo: bool,
     kill_after: Option<Duration>,
+    stdout: Stdio,
+    stderr: Stdio,
     output_limit: Option<usize>,
 }
 
@@ -60,6 +63,8 @@ impl fmt::Debug for Command {
             .field("cwd", &self.cwd)
             .field("sudo", &self.sudo)
             .field("kill_after", &self.kill_after)
+            .field("stdout", &self.stdout)
+            .field("stderr", &self.stderr)
             .field("output_limit", &self.output_limit)
             .finish()
     }
@@ -75,6 +80,8 @@ impl Command {
             cwd: None,
             sudo: false,
             kill_after: None,
+            stdout: Stdio::piped(),
+            stderr: Stdio::piped(),
             output_limit: None,
         }
     }
@@ -135,6 +142,25 @@ impl Command {
         self
     }
 
+    /// What [`spawn`](Self::spawn) does with the command's standard output:
+    /// [`Stdio::piped`], the default, to read it from
+    /// [`Child::stdout`], or [`Stdio::null`] to discard it. A piped stream
+    /// costs nothing until it is read.
+    ///
+    /// [`output`](Self::output) always collects both streams and
+    /// [`status`](Self::status) always discards them.
+    pub fn stdout(&mut self, stdout: Stdio) -> &mut Self {
+        self.stdout = stdout;
+        self
+    }
+
+    /// What [`spawn`](Self::spawn) does with the command's standard error;
+    /// see [`stdout`](Self::stdout).
+    pub fn stderr(&mut self, stderr: Stdio) -> &mut Self {
+        self.stderr = stderr;
+        self
+    }
+
     /// Caps what [`output`](Self::output) keeps: once stdout and stderr
     /// together pass `limit` bytes, it stops reading and fails with
     /// [`Error::ResponseTooLarge`]. The command is not killed; pair this
@@ -172,20 +198,22 @@ impl Command {
         async move { status_of(&run.await?.0) }
     }
 
-    /// Starts the command and returns once it has started.
+    /// Starts the command and returns once it has started. Its output is
+    /// read from [`Child::stdout`] and [`Child::stderr`].
     ///
     /// Nothing stops the command when the [`Child`] is dropped: it runs
     /// until it exits, is killed, or its session stops.
     pub fn spawn(&self) -> impl Future<Output = Result<Child>> + Send + 'static + use<> {
         let target = self.target.clone();
         let body = self.body(false);
+        let (stdout, stderr) = (self.stdout, self.stderr);
         async move {
             let body = body?;
             let client = target.client().clone();
             let info = target
                 .with_session(|session| start(client.clone(), session, body.clone()))
                 .await?;
-            Ok(Child::new(client, info))
+            Ok(Child::new(client, info, stdout, stderr))
         }
     }
 
@@ -268,19 +296,9 @@ async fn run(
     let call = command_call(Method::POST, &session, &[])?
         .query("wait", "true")
         .query("logs", "true")
-        .body(body);
+        .body(body)
+        .retries(Retries::Never);
     let mut response = client.open_stream(call).await?;
-    let content_type = response
-        .headers()
-        .get(header::CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .unwrap_or_default();
-    let media_type = content_type.split(';').next().unwrap_or_default().trim();
-    if !media_type.eq_ignore_ascii_case(COMMAND_STREAM) {
-        return Err(Error::unexpected(format!(
-            "a command stream of type {content_type:?}"
-        )));
-    }
 
     let mut run = Run {
         capture,
