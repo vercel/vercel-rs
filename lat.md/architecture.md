@@ -54,10 +54,10 @@ It owns the [[portability#TLS]] decisions so every service crate inherits the sa
 - `region`: [[crates/vercel-core/src/region.rs#Region]], where a service places a new resource (a Drive, a sandbox); `resolve` turns `Region::Current` into `VERCEL_REGION` from the context's environment.
 - `pages`: [[crates/vercel-core/src/pages.rs#Pages]] and [[crates/vercel-core/src/pages.rs#Items]], the streams behind every `list`. A service crate implements [[crates/vercel-core/src/pages.rs#PageRequest]] (and [[crates/vercel-core/src/pages.rs#ItemPageRequest]] for an item stream) on its list builder and names the streams with type aliases (`ListPages`, `ListDrives`, `ListSandboxes`); the crate decides when a page is the last.
 - `agent`: [[crates/vercel-core/src/agent.rs#detect_agent_name]] mirrors `@vercel/detect-agent`, reading values only of non-secret variables.
+- `transfer` (`#[doc(hidden)]`, not a stable API: plumbing for the service crates that may change in any release): streamed bodies bounded by inactivity rather than a total timeout: [[crates/vercel-core/src/transfer.rs#Activity]] and [[crates/vercel-core/src/transfer.rs#watch]] for requests, [[crates/vercel-core/src/transfer.rs#RequestBody]] (the lock-free streaming request body) and [[crates/vercel-core/src/transfer.rs#ResponseStream]] for responses. Its errors, [[crates/vercel-core/src/transfer.rs#Stalled]] and [[crates/vercel-core/src/transfer.rs#SizeChanged]], convert into each service crate's own error; a service that processes bodies before answering sets a processing rate (Blob's storage allowance).
 
 vercel-core holds no global state: there is no process-wide pool. Blocking clients share the pool of a [[architecture#Crates#vercel-core#Blocking Context]], built on that context's runtime, so pooled connections never outlive the runtime that drives them.
 
-vercel-blob's transfer plumbing (`idle` timeouts, `progress`, `StreamBody`) is service-agnostic by design but stays in vercel-blob. It uses Blob's error variants and Blob-specific limits (the storage allowance), so moving it now would grow core's public API for one consumer. It moves to core, with its own error type, when a second service crate streams bodies.
 
 #### Environment Snapshot
 
@@ -173,10 +173,10 @@ Modules:
 - `request`: the one path every API call takes: headers, request id, retries through [[crates/vercel-core/src/retry.rs#RetryPolicy#run]], bounded body reads, JSON decoding.
 - `ops/`: only request builders, one per operation (put, head, list, delete, copy, create_folder, get, multipart create/upload/complete), each with `send()` and `IntoFuture`. One setter schema generates async upload setters and blocking forwards, including resumed uploads.
 - `blob_ref` ([[crates/vercel-blob/src/blob_ref.rs#BlobRef]]), `download` (`GetBlob`, `BodyStream`, `save_to`), `pages` (`ListPages`, an alias of core's `Pages`), `multipart` (`MultipartUpload`).
-- `upload`: the shared multipart engine (source-driven bounded driver, part regrouping, file and stream sources) and `StreamBody`, the lock-free streaming request body.
+- `upload`: the shared multipart engine (source-driven bounded driver, part regrouping, file and stream sources) fed to core's `RequestBody`.
 - `blocking/` (feature `blocking`): the synchronous mirror on a per-client runtime thread ([[runtime#Blocking API]]).
 - `error`: [[crates/vercel-blob/src/error.rs#Error]], one variant per Blob error code ([[blob#Errors]]).
-- `types`, `body`, `pathname` (validation, blob URLs; `http(s)://` recognised case-insensitively), `timefmt` (`time` and `httpdate` parsing behind `SystemTime`), `idle` (inactivity timeouts for streamed transfers), `progress` (`UploadProgress` and the lock-free counters behind `on_progress`).
+- `types`, `body`, `pathname` (validation, blob URLs; `http(s)://` recognised case-insensitively), `timefmt` (`time` and `httpdate` parsing behind `SystemTime`), `idle` (Blob's use of core's `transfer`: the storage allowance), `progress` (`UploadProgress` and the lock-free counters behind `on_progress`).
 - Wire-level tests use hyper for HTTP request framing and ordinary responses over plain HTTP or the existing throwaway-CA TLS listener; only deliberate dropped, stalled and partial responses use raw sockets.
 
 Examples, one per feature area so each stays short: `quickstart`, `upload_options`, `list`, `private`, `files`, `multipart`, `configure`, `oidc` (a Vercel OIDC token and `BLOB_STORE_ID`, per request), `blocking` (needs the `blocking` feature) and `sync`, a complete concurrent program. The crate docs index them.

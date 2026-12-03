@@ -66,6 +66,10 @@ pub mod region;
 pub mod retry;
 pub mod tls;
 pub mod token;
+// Not a stable API: plumbing for the Vercel service crates, which may change
+// in any release without a semver bump.
+#[doc(hidden)]
+pub mod transfer;
 
 pub use context::Context;
 pub use error::{ApiError, Error, Result};

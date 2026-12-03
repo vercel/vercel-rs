@@ -196,6 +196,14 @@ A blocking context's `with_headers` copy shares its runtime and sees the request
 
 A blocking call made on a blocking runtime's thread fails at once with a configuration error, whether it targets that runtime or another context's, instead of deadlocking.
 
+### Bodies go out in small frames
+
+Core's `RequestBody` hands a large chunk to the connection in 64 KiB frames, so progress follows the network rather than the source's chunks.
+
+### Known lengths hold the last frame until the end
+
+A known-length body keeps its final frame until the source ends, releases it then, and fails with the size-change error if the source yields more.
+
 ## vercel-drives
 
 Wire-level tests of the Drives client against a scripted local Drives API; behaviour follows [[drives]].
@@ -469,14 +477,6 @@ A multipart stream source that stalls before its first part, or after one, fails
 ### Multipart files check the part limit first
 
 A sparse file needing 10,001 parts is refused with the part-limit error before any request (Unix only, where sparse files cost no disk).
-
-### Bodies go out in small frames
-
-`StreamBody` hands a large chunk to the connection in 64 KiB frames, so progress follows the network rather than the source's chunks.
-
-### Known lengths hold the last frame until the end
-
-A known-length body keeps its final frame until the source ends, releases it then, and fails with the size-change error if the source yields more.
 
 ### Blocking reads stay failed after a failed call
 
