@@ -8,6 +8,7 @@ use http::Method;
 use serde_json::{Map, Value};
 
 use super::frames::{Frame, FrameDecoder};
+use super::stdin::Attach;
 use super::stdio::Stdio;
 use super::types::CommandResponse;
 use super::{Child, CommandInfo, ExitStatus, Output, Target, command_call, is_broken_stream};
@@ -47,6 +48,7 @@ pub struct Command {
     cwd: Option<String>,
     sudo: bool,
     kill_after: Option<Duration>,
+    stdin: Stdio,
     stdout: Stdio,
     stderr: Stdio,
     output_limit: Option<usize>,
@@ -63,6 +65,7 @@ impl fmt::Debug for Command {
             .field("cwd", &self.cwd)
             .field("sudo", &self.sudo)
             .field("kill_after", &self.kill_after)
+            .field("stdin", &self.stdin)
             .field("stdout", &self.stdout)
             .field("stderr", &self.stderr)
             .field("output_limit", &self.output_limit)
@@ -80,6 +83,7 @@ impl Command {
             cwd: None,
             sudo: false,
             kill_after: None,
+            stdin: Stdio::null(),
             stdout: Stdio::piped(),
             stderr: Stdio::piped(),
             output_limit: None,
@@ -142,6 +146,19 @@ impl Command {
         self
     }
 
+    /// What [`spawn`](Self::spawn) gives the command as standard input:
+    /// [`Stdio::null`], the default, for none, or [`Stdio::piped`] to write
+    /// it through [`Child::stdin`].
+    ///
+    /// [`output`](Self::output) and [`status`](Self::status) give the
+    /// command none, as tokio's do by default: to feed a command input,
+    /// spawn it, write to its stdin and call
+    /// [`Child::wait_with_output`].
+    pub fn stdin(&mut self, stdin: Stdio) -> &mut Self {
+        self.stdin = stdin;
+        self
+    }
+
     /// What [`spawn`](Self::spawn) does with the command's standard output:
     /// [`Stdio::piped`], the default, to read it from
     /// [`Child::stdout`], or [`Stdio::null`] to discard it. A piped stream
@@ -199,7 +216,8 @@ impl Command {
     }
 
     /// Starts the command and returns once it has started. Its output is
-    /// read from [`Child::stdout`] and [`Child::stderr`].
+    /// read from [`Child::stdout`] and [`Child::stderr`], and its input, if
+    /// [piped](Self::stdin), written to [`Child::stdin`].
     ///
     /// Nothing stops the command when the [`Child`] is dropped: it runs
     /// until it exits, is killed, or its session stops.
@@ -207,13 +225,17 @@ impl Command {
         let target = self.target.clone();
         let body = self.body(false);
         let (stdout, stderr) = (self.stdout, self.stderr);
+        let stdin = match self.stdin == Stdio::piped() {
+            true => Attach::Yes,
+            false => Attach::No,
+        };
         async move {
             let body = body?;
             let client = target.client().clone();
             let info = target
                 .with_session(|session| start(client.clone(), session, body.clone()))
                 .await?;
-            Ok(Child::new(client, info, stdout, stderr))
+            Ok(Child::new(client, info, stdin, stdout, stderr))
         }
     }
 
@@ -260,6 +282,8 @@ impl Command {
         if streamed {
             body.insert("wait".into(), true.into());
             body.insert("logs".into(), true.into());
+        } else if self.stdin == Stdio::piped() {
+            body.insert("attachStdin".into(), true.into());
         }
         Ok(body)
     }

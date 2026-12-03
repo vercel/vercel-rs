@@ -164,6 +164,23 @@ impl SandboxClient {
         serde_json::from_slice(&bytes).map_err(Error::Decode)
     }
 
+    /// Sends one attempt at `call` and decodes its JSON body. A failure
+    /// carries what [`Retries::Transient`] would do with it, for callers
+    /// with their own retry scheme.
+    pub(crate) async fn call_once<T: DeserializeOwned>(
+        &self,
+        call: ApiCall,
+    ) -> Result<T, (Error, RetryDecision)> {
+        let stop = |error: Error| (error, RetryDecision::Stop);
+        let credentials = self.credentials().await.map_err(|err| stop(err.into()))?;
+        let prepared = self.prepare(&credentials, call).map_err(stop)?;
+        let request = prepared.request(&credentials, "application/json");
+        let bytes = send_once(request, Retries::Transient)
+            .await
+            .map_err(|failure| (failure.error, failure.decision))?;
+        serde_json::from_slice(&bytes).map_err(|err| stop(Error::Decode(err)))
+    }
+
     /// Sends `call` with its retries, asking for a command stream with no
     /// attempt timeout, and returns the first successful response, which
     /// must be a command stream. Its body is the caller's to read.

@@ -28,6 +28,8 @@ hickory-dns = ["vercel-core/hickory-dns", "vercel-drives/hickory-dns"]
 system-proxy = ["vercel-core/system-proxy", "vercel-drives/system-proxy"]
 
 [dependencies]
+# Stdin data is base64 in JSON.
+base64.workspace = true
 bytes.workspace = true
 ciborium.workspace = true
 ciborium-ll.workspace = true

@@ -12,9 +12,9 @@
 //!
 //! </div>
 //!
-//! This version manages sandboxes and their sessions, runs commands in them
-//! and reads their output as it is written. Writing to stdin, and reading
-//! and writing files, are not implemented yet.
+//! This version manages sandboxes and their sessions, runs commands in them,
+//! writes their input and reads their output as it is written. Reading and
+//! writing files is not implemented yet.
 //!
 //! ```no_run
 //! # async fn run() -> vercel_sandbox::Result<()> {
@@ -60,7 +60,7 @@
 //! | Results | [`GetOrCreateSandbox`]; one page of a listing, [`ListPage`] or [`SessionPage`] |
 //! | Streams | [`ListSandboxes`] and [`ListSessions`] over every item; [`ListPages`] and [`SessionPages`] over pages |
 //! | Commands | [`Command`], [`Child`], [`Output`], [`ExitStatus`], [`Signal`], [`CommandInfo`] |
-//! | Command output | [`Stdio`], [`ChildStdout`], [`ChildStderr`], [`OutputStream`] |
+//! | Command input and output | [`Stdio`], [`ChildStdin`], [`ChildStdout`], [`ChildStderr`], [`OutputStream`] |
 //! | Errors | [`enum@Error`] and the [`Result`] alias |
 //! | Request builders | [`ops`]: one per operation, finished with `.send().await` or just `.await` |
 //!
@@ -143,6 +143,29 @@
 //! only one stream keeps the other's output in memory until it is read or
 //! dropped; set a stream that is not wanted to [`Stdio::null`].
 //!
+//! A command spawned with [`Stdio::piped`] stdin is written to through
+//! [`Child::stdin`], which implements tokio's `AsyncWrite`; `shutdown`
+//! closes it, and so does [`Child::wait`] if it was dropped or never taken:
+//!
+//! ```no_run
+//! # async fn run(sandbox: vercel_sandbox::Sandbox) -> Result<(), Box<dyn std::error::Error>> {
+//! use tokio::io::AsyncWriteExt;
+//! use vercel_sandbox::Stdio;
+//!
+//! let mut child = sandbox
+//!     .command("wc")
+//!     .arg("-l")
+//!     .stdin(Stdio::piped())
+//!     .spawn()
+//!     .await?;
+//! let mut stdin = child.stdin.take().expect("stdin is piped");
+//! stdin.write_all(b"one\ntwo\n").await?;
+//! drop(stdin);
+//! let output = child.wait_with_output().await?;
+//! assert_eq!(output.stdout, b"2\n");
+//! # Ok(()) }
+//! ```
+//!
 //! # Credentials
 //!
 //! Requests use the context's Vercel OIDC token, for the project and team it
@@ -181,8 +204,8 @@ pub use error::{Error, Result};
 pub use handle::{GetOrCreateSandbox, Sandbox, Session};
 pub use pages::{ListPage, ListPages, ListSandboxes, ListSessions, SessionPage, SessionPages};
 pub use process::{
-    Child, ChildStderr, ChildStdout, Command, CommandInfo, ExitStatus, Output, OutputStream,
-    Signal, Stdio,
+    Child, ChildStderr, ChildStdin, ChildStdout, Command, CommandInfo, ExitStatus, Output,
+    OutputStream, Signal, Stdio,
 };
 pub use types::{
     GitSource, Mount, Route, SandboxInfo, SessionInfo, SortBy, SortOrder, Source, Status,

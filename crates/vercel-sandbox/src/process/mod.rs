@@ -5,6 +5,7 @@ mod child;
 mod command;
 mod frames;
 mod logs;
+mod stdin;
 mod stdio;
 mod types;
 
@@ -14,11 +15,13 @@ use http::Method;
 
 pub use child::Child;
 pub use command::Command;
+pub use stdin::ChildStdin;
 pub use stdio::{ChildStderr, ChildStdout, OutputStream, Stdio};
 pub use types::{CommandInfo, ExitStatus, Output, Signal};
 
 use crate::request::{ApiCall, STREAM_CLOSED, check_name};
 use crate::{Error, Result, Sandbox, SandboxClient, Session};
+use stdin::Attach;
 use types::CommandsResponse;
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -85,7 +88,13 @@ async fn find_child(target: Target, id: String) -> Result<Child> {
     let info = target
         .with_session(|session| child::fetch(client.clone(), session, id.clone(), false))
         .await?;
-    Ok(Child::new(client, info, Stdio::piped(), Stdio::piped()))
+    Ok(Child::new(
+        client,
+        info,
+        Attach::Unknown,
+        Stdio::piped(),
+        Stdio::piped(),
+    ))
 }
 
 async fn list_children(target: Target) -> Result<Vec<Child>> {
@@ -102,7 +111,10 @@ async fn list_children(target: Target) -> Result<Vec<Child>> {
         .await?;
     Ok(commands
         .into_iter()
-        .map(|wire| Child::new(client.clone(), wire.into(), Stdio::piped(), Stdio::piped()))
+        .map(|wire| {
+            let (stdout, stderr) = (Stdio::piped(), Stdio::piped());
+            Child::new(client.clone(), wire.into(), Attach::Unknown, stdout, stderr)
+        })
         .collect())
 }
 

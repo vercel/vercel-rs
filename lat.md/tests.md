@@ -802,4 +802,34 @@ With stdout polled last and then left alone while its task goes on, output arriv
 
 ### Command futures are Send and 'static
 
-`output`, `status`, `spawn`, `child`, `children`, `try_wait`, `signal`, `kill`, `wait`, `wait_with_output` and a reader's `chunk` futures can be `tokio::spawn`ed after their handles are dropped, and `Child` and the readers are `Send + Sync` ([[api-design#Rust Idioms]]).
+`output`, `status`, `spawn`, `child`, `children`, `try_wait`, `signal`, `kill`, `wait`, `wait_with_output` and a reader's `chunk` futures can be spawned after their handles are dropped; `Child`, `ChildStdin` and the readers are `Send + Sync` ([[api-design#Rust Idioms]]).
+
+### Stdin writes carry the confirmed offset
+
+`attachStdin` is sent only for piped stdin. A probe precedes the first write; each sends base64 data at the confirmed offset, at most 512 KiB per request.
+
+With no count in the reply the offset advances by what was sent. `shutdown` sends one close, and a later write is a broken pipe.
+
+### Stdin resends a write while that is safe
+
+A `429`, a `502` and `504`s reporting progress resend the identical body, past the retry limit while progress continues; two `504`s without progress fail the write, after which writes are refused but `shutdown` probes and closes.
+
+Progress is resent even with retries off, and stalled `504`s count only in a row.
+
+### A command that stops reading breaks the pipe
+
+A `404`, `command_stdin_unavailable` or `sandbox_stopped` is `ErrorKind::BrokenPipe` carrying the response, and nothing more is sent; a `404` after a close whose response was lost is success; a `4xx` rejected before applying leaves stdin usable.
+
+### Waiting closes stdin left open
+
+`wait` and `wait_with_output` close stdin still in the `Child` or dropped unclosed, before the waiting GET or the logs read; held, already closed, killed and unwritten reattached stdin is left alone.
+
+### Stdin of a command found by id may not exist
+
+On a reattached command, `command_stdin_unavailable` from the first probe is that API error, not a broken pipe, and `shutdown` finds nothing to close.
+
+### A cancelled write still completes
+
+A write future dropped mid-request leaves the request with the `ChildStdin`, and the next write finishes it before sending its own; a `ChildStdin` dropped mid-request leaves the offset unknown, and `wait`'s close probes for it.
+
+An abandoned write's failure is returned by the next call.
