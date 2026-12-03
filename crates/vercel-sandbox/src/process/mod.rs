@@ -111,11 +111,17 @@ impl Sandbox {
     }
 
     /// The command with id `id` in the current session, running or not.
+    /// A stopped sandbox is resumed first, starting a new session, and ids
+    /// belong to the session they ran in; reach an earlier session's
+    /// commands through its [`Session`], as from
+    /// [`SandboxClient::session`].
     pub fn child(&self, id: &str) -> impl Future<Output = Result<Child>> + Send + 'static + use<> {
         find_child(Target::Sandbox(self.clone()), id.to_owned())
     }
 
     /// Every command started in the current session, running or not.
+    /// A stopped sandbox is resumed first, so this lists the new session's
+    /// commands; list an earlier session's with [`Session::children`].
     pub fn children(&self) -> impl Future<Output = Result<Vec<Child>>> + Send + 'static + use<> {
         list_children(Target::Sandbox(self.clone()))
     }
