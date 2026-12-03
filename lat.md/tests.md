@@ -714,6 +714,28 @@ Also covered: a session started before the `PATCH` gets the policy; a stopped on
 
 `delete` sends no body and `deleteOrphanSnapshots=true` only when asked; the reply replaces what the handle knew, so the session and routes are gone.
 
+### Snapshots stop the session and are recorded
+
+`snapshot()` posts no body (an expiration in milliseconds when set) to the current session and decodes the snapshot; the handle records the reply's `snapshotting` session as stopped by the snapshot and the new `current_snapshot_id` ([[sandbox#Rust Design#Snapshots]]).
+
+A stopped sandbox is resumed before the next snapshot. A `Session` handle records the stop without its sandbox handle; a reply about another session, or without the snapshot, is refused.
+
+### Snapshot expirations are checked before sending
+
+Expirations other than zero or 1 to 3650 days fail as `InvalidInput` with no request, on a snapshot, a sandbox's `snapshot_expiration` and a retention's expiration; the bounds themselves are sent.
+
+### Snapshots are listed, fetched and deleted
+
+`snapshots()` scopes with `project`, filters by sandbox and order and follows the cursor; get and delete percent-encode the id and send only `teamId`; unknown statuses and methods are kept; another id is refused.
+
+### Snapshots and deletes are not resent
+
+A `503` or `504 snapshot_timeout` from taking a snapshot, and a `503` from deleting one, reach the caller after one request, so a sandbox does not resume and snapshot again ([[sandbox#Rust Design#Snapshots]]).
+
+### Snapshot settings are sent and read back
+
+A snapshot source, `snapshotExpiration` and `keepLastSnapshots` are sent by create and fork and read back; update sends `currentSnapshotId`, and `clear_snapshot_retention` sends `null` unless a later retention replaces it.
+
 ### Session-gone errors are told from other failures
 
 Any `410` except `sandbox_stream_closed`, and the codes `sandbox_stopped`, `sandbox_stopping` and `sandbox_snapshotting` on any status, are `is_session_gone`; errors keep their status, code and message.

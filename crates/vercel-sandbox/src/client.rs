@@ -13,8 +13,9 @@ use vercel_core::{Context, RetryPolicy};
 
 use crate::Result;
 use crate::ops::{
-    CreateRequest, ForkRequest, GetOrCreateRequest, GetRequest, GetSessionRequest, ListRequest,
-    ListSessionsRequest, ResumeRequest,
+    CreateRequest, DeleteSnapshotRequest, ForkRequest, GetOrCreateRequest, GetRequest,
+    GetSessionRequest, GetSnapshotRequest, ListRequest, ListSessionsRequest, ListSnapshotsRequest,
+    ResumeRequest,
 };
 
 /// A Vercel Sandbox client.
@@ -155,6 +156,28 @@ impl SandboxClient {
     /// [`sandbox`](ListSessionsRequest::sandbox).
     pub fn sessions(&self) -> ListSessionsRequest {
         ListSessionsRequest::new(self.clone())
+    }
+
+    /// Looks a snapshot up by id. An id that names no snapshot is a `404`
+    /// ([`Error::is_not_found`](crate::Error::is_not_found)), or a `400` if
+    /// it is not a well-formed id. A deleted or evicted snapshot is still
+    /// found, with status [`Deleted`](crate::snapshots::SnapshotStatus::Deleted).
+    pub fn snapshot(&self, id: impl Into<String>) -> GetSnapshotRequest {
+        GetSnapshotRequest::new(self.clone(), id.into())
+    }
+
+    /// Deletes a snapshot for good. A stopped sandbox whose current
+    /// snapshot it was can then no longer be resumed (code
+    /// `snapshot_not_found`); [`get_or_create`](Self::get_or_create)
+    /// creates such a sandbox again.
+    pub fn delete_snapshot(&self, id: impl Into<String>) -> DeleteSnapshotRequest {
+        DeleteSnapshotRequest::new(self.clone(), id.into())
+    }
+
+    /// Lists the project's snapshots, across sandboxes unless narrowed with
+    /// [`sandbox`](ListSnapshotsRequest::sandbox).
+    pub fn snapshots(&self) -> ListSnapshotsRequest {
+        ListSnapshotsRequest::new(self.clone())
     }
 
     pub(crate) fn credentials(

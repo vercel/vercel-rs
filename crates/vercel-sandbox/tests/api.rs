@@ -24,9 +24,10 @@ use vercel_drives::{Drive, DriveMount, MountMode};
 use vercel_sandbox::network_policy::{
     CustomNetworkPolicy, CustomNetworkPolicyInfo, Matcher, NetworkRule, ProxyResponse, RequestMatch,
 };
+use vercel_sandbox::snapshots::{SnapshotCreationMethod, SnapshotRetention, SnapshotStatus};
 use vercel_sandbox::{
     Error, ExitStatus, GitSource, NetworkPolicy, NetworkPolicyInfo, Region, SandboxClient, Signal,
-    SortBy, SortOrder, Status, Stdio, StopReason,
+    SortBy, SortOrder, Source, Status, Stdio, StopReason,
 };
 
 #[derive(Clone, Debug)]
@@ -1312,6 +1313,389 @@ async fn delete_keeps_orphan_snapshots_unless_asked() {
     );
 }
 
+fn snapshot_json(id: &str, session: &str) -> Value {
+    json!({
+        "id": id,
+        "sourceSessionId": session,
+        "status": "created",
+        "sizeBytes": 1024,
+        "createdAt": 5,
+        "updatedAt": 6,
+        "expiresAt": 7,
+        "region": "iad1",
+        "creationMethod": "manual",
+        "parentId": "snap_0",
+        "futureField": true,
+    })
+}
+
+/// The reply to a snapshot of `session`: the snapshot and the session it
+/// stopped.
+/// As the API answers: the session is still `snapshotting`, with no stop
+/// reason yet.
+fn snapshot_reply(id: &str, session: &str) -> Reply {
+    reply(
+        201,
+        json!({ "snapshot": snapshot_json(id, session), "session": session_json(session, "snapshotting") }),
+    )
+}
+
+// @lat: [[tests#vercel-sandbox#Snapshots stop the session and are recorded]]
+#[tokio::test]
+async fn snapshots_stop_the_session_and_are_recorded() {
+    let api = Api::start(|request, n| match (request.method.as_str(), n) {
+        ("GET", _) if request.path.contains("sbx_9") => session_reply("sbx_9", "running"),
+        ("GET", 0) => reply(200, sandbox_json("sbx_1", "running")),
+        ("GET", _) => reply(200, sandbox_json("sbx_2", "running")),
+        _ if request.path.contains("/sbx_1/") => snapshot_reply("snap_1", "sbx_1"),
+        _ if request.path.contains("/sbx_2/") => snapshot_reply("snap_2", "sbx_2"),
+        _ => snapshot_reply("snap_9", "sbx_1"),
+    })
+    .await;
+    let sandboxes = client(&api);
+    let sandbox = sandboxes.get("preview").await.unwrap();
+
+    let snapshot = sandbox.snapshot().await.unwrap();
+    let post = api.last();
+    assert_eq!(
+        (post.method.as_str(), post.path.as_str()),
+        ("POST", "/v2/sandboxes/sessions/sbx_1/snapshot")
+    );
+    assert_eq!((post.query, post.body), (query(&TEAM), Value::Null));
+    assert_eq!(snapshot.id, "snap_1");
+    assert_eq!(snapshot.source_session_id, "sbx_1");
+    assert_eq!(snapshot.status, SnapshotStatus::Created);
+    assert_eq!(snapshot.size_bytes, 1024);
+    assert_eq!(snapshot.created_at, UNIX_EPOCH + Duration::from_millis(5));
+    assert_eq!(
+        snapshot.expires_at,
+        Some(UNIX_EPOCH + Duration::from_millis(7))
+    );
+    // Without `regions`, the region is the only one.
+    assert_eq!(snapshot.regions, ["iad1"]);
+    assert_eq!(
+        snapshot.creation_method,
+        Some(SnapshotCreationMethod::Manual)
+    );
+    assert_eq!(snapshot.parent_id.as_deref(), Some("snap_0"));
+    // The handle records the stopped session and the snapshot it resumes
+    // from.
+    let info = sandbox.info();
+    assert_eq!(info.status, Some(Status::Stopped));
+    let session = info.session.unwrap();
+    assert_eq!(session.stop_reason, Some(StopReason::Snapshot));
+    assert_eq!(info.current_snapshot_id.as_deref(), Some("snap_1"));
+
+    // The session has stopped, so the next snapshot resumes first; an
+    // expiration is sent in milliseconds.
+    let before = api.requests().len();
+    let snapshot = sandbox
+        .snapshot()
+        .expiration(Duration::from_secs(86_400))
+        .await
+        .unwrap();
+    assert_eq!(snapshot.id, "snap_2");
+    let requests = api.requests();
+    let sent: Vec<_> = requests[before..]
+        .iter()
+        .map(|r| (r.method.as_str(), r.path.as_str()))
+        .collect();
+    assert_eq!(
+        sent,
+        [
+            ("GET", "/v2/sandboxes/preview"),
+            ("POST", "/v2/sandboxes/sessions/sbx_2/snapshot"),
+        ]
+    );
+    assert_eq!(api.last().body, json!({ "expiration": 86_400_000 }));
+    assert_eq!(
+        sandbox.info().current_snapshot_id.as_deref(),
+        Some("snap_2")
+    );
+
+    // A session handle records the stop; its sandbox handle does not.
+    let pinned = sandboxes.get("preview").await.unwrap();
+    let session = pinned.current_session().unwrap();
+    session.snapshot().await.unwrap();
+    assert_eq!(session.info().status, Some(Status::Stopped));
+    assert_eq!(pinned.info().status, Some(Status::Running));
+
+    // A reply about another session, or without the snapshot, is refused.
+    let other = sandboxes.session("sbx_9").await.unwrap();
+    let err = other.snapshot().await.unwrap_err();
+    assert!(matches!(err, Error::UnexpectedResponse(_)), "{err}");
+    let api = Api::start(|request, _| match request.method.as_str() {
+        "GET" => reply(200, sandbox_json("sbx_1", "running")),
+        _ => session_reply("sbx_1", "stopped"),
+    })
+    .await;
+    let sandbox = client(&api).get("preview").await.unwrap();
+    let err = sandbox.snapshot().await.unwrap_err();
+    assert!(matches!(err, Error::UnexpectedResponse(_)), "{err}");
+    assert_eq!(sandbox.info().current_snapshot_id, None);
+}
+
+// @lat: [[tests#vercel-sandbox#Snapshot expirations are checked before sending]]
+#[tokio::test]
+async fn snapshot_expirations_are_checked_before_sending() {
+    let api = Api::start(|request, _| match request.method.as_str() {
+        "GET" => reply(200, sandbox_json("sbx_1", "running")),
+        _ => snapshot_reply("snap_1", "sbx_1"),
+    })
+    .await;
+    let sandboxes = client(&api);
+    let sandbox = sandboxes.get("preview").await.unwrap();
+    let day = Duration::from_secs(86_400);
+
+    for bad in [
+        Duration::from_secs(1),
+        day - Duration::from_millis(1),
+        day * 3651,
+    ] {
+        let before = api.requests().len();
+        let err = sandbox.snapshot().expiration(bad).await.unwrap_err();
+        assert!(is_invalid(&err), "{err}");
+        let err = sandboxes
+            .create()
+            .snapshot_expiration(bad)
+            .await
+            .unwrap_err();
+        assert!(is_invalid(&err), "{err}");
+        let retention = SnapshotRetention::new(2).with_expiration(bad);
+        let err = sandbox
+            .update()
+            .snapshot_retention(retention)
+            .await
+            .unwrap_err();
+        assert!(is_invalid(&err), "{err}");
+        assert_eq!(api.requests().len(), before);
+    }
+    for good in [Duration::ZERO, day, day * 3650] {
+        let session = sandbox.current_session().unwrap();
+        session.snapshot().expiration(good).await.unwrap();
+        let millis = u64::try_from(good.as_millis()).unwrap();
+        assert_eq!(api.last().body, json!({ "expiration": millis }));
+    }
+}
+
+fn snapshots_page(ids: &[&str], next: Option<&str>) -> Value {
+    let snapshots: Vec<Value> = ids.iter().map(|id| snapshot_json(id, "sbx_1")).collect();
+    json!({ "snapshots": snapshots, "pagination": { "count": ids.len(), "next": next } })
+}
+
+// @lat: [[tests#vercel-sandbox#Snapshots are listed, fetched and deleted]]
+#[tokio::test]
+async fn snapshots_are_listed_fetched_and_deleted() {
+    let api = Api::start(|request, _| {
+        if request.path == "/v2/sandboxes/snapshots" {
+            let cursor = request.query.iter().find(|(k, _)| k == "cursor");
+            return match cursor.map(|(_, v)| v.as_str()) {
+                None => reply(200, snapshots_page(&["snap_1", "snap_2"], Some("c1"))),
+                _ => reply(200, snapshots_page(&["snap_3"], None)),
+            };
+        }
+        if request.path == "/v2/sandboxes/preview" {
+            return reply(200, sandbox_json("sbx_1", "running"));
+        }
+        match request.path.rsplit('/').next().unwrap() {
+            "snap%2F1" => {
+                let mut snapshot = snapshot_json("snap/1", "sbx_1");
+                snapshot["status"] = match request.method.as_str() {
+                    "DELETE" => json!("deleted"),
+                    _ => json!("pending"),
+                };
+                snapshot["regions"] = json!(["iad1", "sfo1"]);
+                snapshot["creationMethod"] = json!("scheduled");
+                reply(200, json!({ "snapshot": snapshot }))
+            }
+            "snap_2" => reply(200, json!({ "snapshot": snapshot_json("snap_3", "sbx_1") })),
+            _ => reply(404, error_json("not_found")),
+        }
+    })
+    .await;
+    let sandboxes = client(&api);
+
+    let all: Vec<_> = sandboxes
+        .snapshots()
+        .sandbox("preview")
+        .order(SortOrder::Asc)
+        .limit(2)
+        .snapshots()
+        .try_collect()
+        .await
+        .unwrap();
+    let ids: Vec<_> = all.iter().map(|s| s.id.as_str()).collect();
+    assert_eq!(ids, ["snap_1", "snap_2", "snap_3"]);
+    assert_eq!(
+        api.last().query,
+        query(&[
+            ("teamId", "team_123"),
+            ("project", "prj_123"),
+            ("name", "preview"),
+            ("limit", "2"),
+            ("cursor", "c1"),
+            ("sortOrder", "asc"),
+        ])
+    );
+    // A sandbox lists its own snapshots, in its project.
+    let sandbox = sandboxes.get("preview").await.unwrap();
+    sandbox.snapshots().await.unwrap();
+    assert_eq!(
+        api.last().query,
+        query(&[
+            ("teamId", "team_123"),
+            ("project", "prj_123"),
+            ("name", "preview")
+        ])
+    );
+
+    let snapshot = sandboxes.snapshot("snap/1").await.unwrap();
+    let get = api.last();
+    assert_eq!(
+        (get.method.as_str(), get.path.as_str()),
+        ("GET", "/v2/sandboxes/snapshots/snap%2F1")
+    );
+    assert_eq!((get.query, get.body), (query(&TEAM), Value::Null));
+    assert_eq!(snapshot.status, SnapshotStatus::Unknown);
+    assert_eq!(snapshot.regions, ["iad1", "sfo1"]);
+    assert_eq!(
+        snapshot.creation_method,
+        Some(SnapshotCreationMethod::Other("scheduled".into()))
+    );
+
+    let deleted = sandboxes.delete_snapshot("snap/1").await.unwrap();
+    let delete = api.last();
+    assert_eq!(
+        (delete.method.as_str(), delete.path.as_str()),
+        ("DELETE", "/v2/sandboxes/snapshots/snap%2F1")
+    );
+    assert_eq!(delete.query, query(&TEAM));
+    assert_eq!(deleted.status, SnapshotStatus::Deleted);
+
+    // A reply about another snapshot is refused; a missing one is a 404.
+    let other = sandboxes.snapshot("snap_2").await.unwrap_err();
+    assert!(matches!(other, Error::UnexpectedResponse(_)), "{other}");
+    let missing = sandboxes.delete_snapshot("snap_0").await.unwrap_err();
+    assert!(missing.is_not_found());
+    assert!(is_invalid(&sandboxes.snapshot("..").await.unwrap_err()));
+    assert!(is_invalid(
+        &sandboxes.snapshots().limit(0).await.unwrap_err()
+    ));
+}
+
+// @lat: [[tests#vercel-sandbox#Snapshots and deletes are not resent]]
+#[tokio::test]
+async fn snapshots_and_deletes_are_not_resent() {
+    let api = Api::start(|request, _| match request.method.as_str() {
+        "GET" => reply(200, sandbox_json("sbx_1", "running")),
+        _ if request.path.contains("/sbx_1/") => reply(504, error_json("snapshot_timeout")),
+        _ => reply(503, error_json("service_unavailable")),
+    })
+    .await;
+    let sandboxes = client(&api);
+    let sandbox = sandboxes.get("preview").await.unwrap();
+
+    let err = sandbox.snapshot().await.unwrap_err();
+    assert_eq!(err.code(), Some("snapshot_timeout"), "{err:?}");
+    let err = sandboxes.delete_snapshot("snap_1").await.unwrap_err();
+    assert_eq!(err.code(), Some("service_unavailable"), "{err:?}");
+    let methods: Vec<_> = api.requests().iter().map(|r| r.method.clone()).collect();
+    assert_eq!(methods, ["GET", "POST", "DELETE"]);
+}
+
+// @lat: [[tests#vercel-sandbox#Snapshot settings are sent and read back]]
+#[tokio::test]
+async fn snapshot_settings_are_sent_and_read_back() {
+    let api = Api::start(|request, _| {
+        let mut full = sandbox_json("sbx_1", "running");
+        full["sandbox"]["currentSnapshotId"] = json!("snap_1");
+        full["sandbox"]["snapshotExpiration"] = json!(604_800_000);
+        full["sandbox"]["keepLastSnapshots"] = json!({ "count": 3, "expiration": 0 });
+        match request.method.as_str() {
+            "PATCH" => reply(200, json!({ "sandbox": full["sandbox"] })),
+            _ => reply(200, full),
+        }
+    })
+    .await;
+    let sandboxes = client(&api);
+    let week = Duration::from_secs(7 * 86_400);
+
+    let sandbox = sandboxes
+        .create()
+        .source(Source::snapshot("snap_1"))
+        .snapshot_expiration(week)
+        .snapshot_retention(
+            SnapshotRetention::new(3)
+                .with_expiration(Duration::ZERO)
+                .with_delete_evicted(false),
+        )
+        .await
+        .unwrap();
+    let create = api.last();
+    assert_eq!(
+        create.body,
+        json!({
+            "projectId": "prj_123",
+            "source": { "type": "snapshot", "snapshotId": "snap_1" },
+            "snapshotExpiration": 604_800_000,
+            "keepLastSnapshots": { "count": 3, "expiration": 0, "deleteEvicted": false },
+        })
+    );
+    let info = sandbox.info();
+    assert_eq!(info.current_snapshot_id.as_deref(), Some("snap_1"));
+    assert_eq!(info.snapshot_expiration, Some(week));
+    let retention = info.snapshot_retention.unwrap();
+    assert_eq!(
+        retention,
+        SnapshotRetention::new(3).with_expiration(Duration::ZERO)
+    );
+    assert!(retention.delete_evicted());
+
+    // Forks take the same settings; retention without an expiration
+    // leaves it out.
+    sandboxes
+        .fork("preview")
+        .snapshot_expiration(Duration::ZERO)
+        .snapshot_retention(SnapshotRetention::new(1))
+        .await
+        .unwrap();
+    assert_eq!(
+        api.last().body,
+        json!({
+            "mounts": {},
+            "snapshotExpiration": 0,
+            "keepLastSnapshots": { "count": 1, "deleteEvicted": true },
+        })
+    );
+
+    sandbox
+        .update()
+        .current_snapshot_id("snap_2")
+        .clear_snapshot_retention()
+        .snapshot_expiration(week)
+        .await
+        .unwrap();
+    assert_eq!(
+        api.last().body,
+        json!({
+            "currentSnapshotId": "snap_2",
+            "keepLastSnapshots": null,
+            "snapshotExpiration": 604_800_000,
+        })
+    );
+    // The last of `snapshot_retention` and `clear_snapshot_retention` wins.
+    sandbox
+        .update()
+        .clear_snapshot_retention()
+        .snapshot_retention(SnapshotRetention::new(2))
+        .await
+        .unwrap();
+    assert_eq!(
+        api.last().body,
+        json!({ "keepLastSnapshots": { "count": 2, "deleteEvicted": true } })
+    );
+}
+
 // @lat: [[tests#vercel-sandbox#Session-gone errors are told from other failures]]
 #[tokio::test]
 async fn session_gone_errors_are_told_from_other_failures() {
@@ -1381,6 +1765,7 @@ async fn sandbox_futures_are_send_and_static() {
         "GET" if request.path.contains("/sessions/") => session_reply("sbx_1", "running"),
         "GET" => reply(200, sandbox_json("sbx_1", "running")),
         "POST" if request.path.ends_with("/stop") => session_reply("sbx_1", "stopped"),
+        "POST" if request.path.ends_with("/snapshot") => snapshot_reply("snap_1", "sbx_1"),
         _ => session_reply("sbx_1", "running"),
     })
     .await;
@@ -1395,6 +1780,8 @@ async fn sandbox_futures_are_send_and_static() {
     let extend = sandbox.extend_execution_time_limit(Duration::from_secs(1));
     let stop = sandbox.stop();
     let session_refresh = session.refresh();
+    let snapshot = sandbox.snapshot().send();
+    let snapshots = sandboxes.snapshots().send();
     drop((sandboxes, sandbox, session));
 
     tokio::spawn(get).await.unwrap().unwrap();
@@ -1404,6 +1791,8 @@ async fn sandbox_futures_are_send_and_static() {
     tokio::spawn(extend).await.unwrap().unwrap();
     tokio::spawn(stop).await.unwrap().unwrap();
     tokio::spawn(session_refresh).await.unwrap().unwrap();
+    tokio::spawn(snapshot).await.unwrap().unwrap();
+    tokio::spawn(snapshots).await.unwrap().unwrap_err();
 }
 
 // --- commands -----------------------------------------------------------------

@@ -10,8 +10,8 @@ Rust SDK for Vercel Sandbox: isolated microVMs for running untrusted code.
 > [release notes](https://github.com/vercel/vercel-rs/releases) before
 > upgrading. Report problems in [GitHub issues](https://github.com/vercel/vercel-rs/issues).
 
-This version manages sandboxes and their sessions, runs commands in them,
-writes their input and reads their output as it is written, and reads,
+This version manages sandboxes, their sessions and snapshots, runs commands
+in them, writes their input and reads their output as it is written, and reads,
 writes, lists, inspects, removes, renames and copies files.
 
 ## Manage sandboxes
@@ -171,6 +171,41 @@ async fn run(sandboxes: SandboxClient) -> vercel_sandbox::Result<()> {
 ```
 
 `info().network_policy` reports a policy without its header values.
+
+## Snapshots
+
+A snapshot saves a session's filesystem and stops the session. The sandbox
+resumes from its latest snapshot, and new sandboxes can start from one.
+
+```rust,no_run
+use std::time::Duration;
+
+use vercel_sandbox::snapshots::SnapshotRetention;
+use vercel_sandbox::{SandboxClient, Source};
+
+async fn run(sandboxes: SandboxClient) -> vercel_sandbox::Result<()> {
+    let sandbox = sandboxes
+        .create()
+        .snapshot_expiration(Duration::from_secs(30 * 86_400))
+        .snapshot_retention(SnapshotRetention::new(3))
+        .await?;
+
+    let snapshot = sandbox.snapshot().await?;
+    let copy = sandboxes
+        .create()
+        .source(Source::snapshot(&snapshot.id))
+        .await?;
+
+    let mut all = sandbox.snapshots().snapshots();
+    while let Some(snapshot) = all.next_item().await {
+        println!("{}", snapshot?.id);
+    }
+
+    copy.stop().await?;
+    sandboxes.delete_snapshot(&snapshot.id).await?;
+    Ok(())
+}
+```
 
 ## Credentials
 

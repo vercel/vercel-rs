@@ -1,6 +1,6 @@
 # Sandbox
 
-Vercel Sandbox: how vercel-py's SDK is built, the wire protocol it speaks, the Rust design, and the PR plan. vercel-sandbox implements lifecycle, network policies, commands and native files so far.
+Vercel Sandbox: how vercel-py's SDK is built, the wire protocol it speaks, the Rust design, and the PR plan. vercel-sandbox implements lifecycle, network policies, snapshots, commands and native files so far.
 
 Status: [[architecture#Crates#vercel-sandbox]] implements the items marked done in [[sandbox#Plan]]; everything else here is plan. Wire facts were read from source and must be re-verified against the reference SDK before each is implemented. The command facts were also checked against the live API.
 
@@ -101,9 +101,9 @@ Every endpoint the Python client calls. `{s}` is a session id, `{c}` a command i
 | Stop | `POST …/{s}/stop` | body `{}`; returns `{session, sandbox?}` |
 | Extend timeout | `POST …/{s}/extend-timeout` | `{duration}` |
 | Network policy | `POST …/{s}/network-policy` | body is the policy object; returns `{session}`; changes only that session |
-| Snapshot | `POST …/{s}/snapshot` | `{expiration}` or no body; returns `{snapshot, session}` |
-| List snapshots | `GET v2/sandboxes/snapshots?project=&name=&limit=&cursor=&sortOrder=` | |
-| Get / delete snapshot | `GET` / `DELETE v2/sandboxes/snapshots/{id}` | |
+| Snapshot | `POST …/{s}/snapshot` | `{expiration}` or no body; `201` with `{snapshot, session}`; see [[sandbox#Wire Protocol#Snapshots]] |
+| List snapshots | `GET v2/sandboxes/snapshots?project=&name=&limit=&cursor=&sortOrder=` | by creation time, newest first unless `sortOrder=asc` |
+| Get / delete snapshot | `GET` / `DELETE v2/sandboxes/snapshots/{id}` | no project; `{snapshot}` |
 | Start command | `POST …/{s}/cmd` | see [[sandbox#Wire Protocol#Commands]] |
 | Run command | `POST …/{s}/cmd?wait=true&logs=true` | streamed |
 | Get command | `GET …/{s}/cmd/{c}?wait=true\|false` | long-poll when waiting |
@@ -126,12 +126,14 @@ Create, fork and update share one set of camelCase fields; the client adds no de
 
 - Create: `projectId`, `name`, `image`, `source`, `ports`, `timeout`, `resources: {vcpus?, memory?}`, `persistent`, `credentials: {npm?: true, aiGateway?: true}` (create only: Vercel-managed npm and AI Gateway credentials, no token inside the sandbox), `networkPolicy`, `networkId`, `env`, `tags`, `mounts`, `snapshotExpiration`, `keepLastSnapshots: {count, expiration?, deleteEvicted}`, `region`, `failoverRegions`, `expiryNotificationLeadTime`.
 - Observed live (2026-12-10): with `credentials: {aiGateway: true}`, an unauthenticated `POST https://ai-gateway.vercel.sh/v1/chat/completions` from inside the sandbox succeeds, and without it fails with `Missing Authorization header`; `GET /v1/credits` is not authenticated either way.
+- `keepLastSnapshots.count` is 1 to 10 (checked by the API only); `deleteEvicted` defaults to `true` on the server and vercel-py always sends it; a missing `expiration` falls back to `snapshotExpiration`. Sandboxes read both back under the same names.
 - `source` is `{type: "git", url, depth?, revision?, username?, password?}`, `{type: "tarball", url}` or `{type: "snapshot", snapshotId}`.
 - `mounts` is `{"/abs/path": {drive, mode: "read-write" | "snapshot"}}`. Client checks: at most 4, absolute canonical paths of at most 256 characters, not `/`, `/run/cell` or `/run/vercel/share`, no path an ancestor of another, each Drive once, Drives in the sandbox's project and all in one region equal to an explicit `region`.
 - Fork: the same overrides plus `image`; no `projectId`, `source` or `credentials`.
 - Update: no `name`, `image` or `credentials`; adds `currentSnapshotId`. `networkId` and `keepLastSnapshots` may be explicit `null` to clear; `mounts: {}` removes all mounts. The region fallback from client options does not apply.
 - Update first acts on the current session: a larger timeout extends a `running` session by the difference (a 410 or `sandbox_stopping` is ignored); then a network policy is posted to the session unless it is `stopping`, `stopped`, `aborted` or `failed` (so also when `pending`, `snapshotting` or without a status), and any failure aborts before the PATCH. The PATCH carries the policy too.
-- Snapshot expiration is 0 or between 1 and 3650 days.
+- Snapshot expiration is 0 (never) or between 1 and 3650 days, in milliseconds, wherever it is sent; vercel-py checks it before sending.
+- `currentSnapshotId` must name a `created` snapshot of the same project: otherwise `404 not_found` or `400 bad_request`.
 
 #### Network Policy
 
@@ -144,6 +146,19 @@ The `networkPolicy` body field and the live endpoint's body: a mode, or a domain
 - vercel-py also reads `forwardingRules`, `forwardUrl`, injection `headers` (keys only; not together with `headerNames`), and the authored shape echoed back (any `allow` or `subnets` key; `allow` a domain map or a domain list). Rule domains count as allowed. Any other `mode`, including the API's legacy `default-allow` and `default-deny`, and any malformed field fail the whole response.
 - Observed live (2026-12-03): `POST …/sessions/{id}/network-policy` also saves the policy on the sandbox, and answers with only `session`; on a stopped session it is `410 sandbox_stopped`. A `PATCH` does not change the running session. Rules without a `match` have no `matchDimensions`; a sandbox without a policy reports `null`.
 - Observed live, enforcement: a domain that is not allowed fails at DNS; plain HTTP is reset even for allowed domains under a custom policy; a rule's domain must resolve before it applies. A forward rule appends the request's path and query to the URL's path and adds `Vercel-Forwarded-*` headers and a `Vercel-Sandbox-Oidc-Token`. The API also refuses the forward URLs, empty matches and bodies with 204 that the client does, but accepts `transform: []`.
+
+### Snapshots
+
+Snapshotting stops the session: the API stops it with snapshot-on-shutdown and answers once the snapshot is recorded as the sandbox's current one.
+
+- The session must accept commands. One already being snapshotted is `422 sandbox_snapshotting`, which counts as session gone ([[sandbox#Wire Protocol#Errors And Lifecycle]]).
+- A snapshot not recorded in time is `504 snapshot_timeout`: the session has stopped and the snapshot appears in listings later.
+- A snapshot is `{id, sourceSessionId, status: created | deleted | failed, sizeBytes, createdAt, updatedAt, lastUsedAt, expiresAt?, region?, regions?, creationMethod?: manual | automatic, parentId?, architecture?, workloadType?}`. Without `regions`, `region` is the only one. `expiresAt` is absent when it never expires.
+- `v3/…/{s}/snapshot` also exists and defaults to a 7-day expiration; vercel-py, TypeScript and Rust use v2, which observed live defaults to 30 days when neither the request nor the sandbox sets one.
+- Observed live (2026-12-03): the snapshot `POST` answers `201` with the session still `snapshotting` and no `stopReason`; a fetch moments later reports it `stopped` with `stopReason: snapshot`. Snapshots took 1 to 2 seconds. `expiresAt` and `lastUsedAt` move forward whenever a session starts from the snapshot, so expiration counts from last use.
+- Observed live: retention marks evicted snapshots `deleted` rather than removing them; `get` and listings still return them. A get by an id of the wrong length is `400 bad_request`, a well-formed unknown id `404 not_found`. A `Source::snapshot` sandbox does not inherit the source's snapshot settings.
+- Observed live, open: `currentSnapshotId` naming another sandbox's snapshot is accepted, but every resume after it hangs until the connection times out; creating a sandbox from that snapshot works. An API problem, not yet reported to the Sandbox team.
+- Deleting a snapshot that has expired or is already deleted is `400 bad_request`. `PATCH v2/sandboxes/snapshots/{id}` (region transfer, behind a flag) and `GET v2/sandboxes/snapshots/tree` are private; only TypeScript's `Snapshot.tree` calls one of them.
 
 ### Commands
 
@@ -220,7 +235,7 @@ Errors use Vercel's `{"error": {"code", "message"}}` body, which [[crates/vercel
 - Session gone: any `410` whose code is not `sandbox_stream_closed`, or code `sandbox_stopped`, `sandbox_stopping` or `sandbox_snapshotting` on any status. A sandbox-level operation resumes (`GET …?resume=true`) and replays once; concurrent callers share one resume.
 - A command that has started is never replayed: lifecycle failures after its first record surface as a stream error carrying the code.
 - Session-pinned handles and existing command handles never resume.
-- `404` on get-or-create: create. `410 snapshot_not_found`: delete the stale sandbox (tolerating `404`) and create it again.
+- `404` on get-or-create: create. `410 snapshot_not_found`: delete the stale sandbox (tolerating `404`) and create it again. The API also answers `400 snapshot_not_found` for a sandbox with no snapshot to resume from; every SDK returns that one.
 - Create, fork and get-or-create poll `GET` every 0.5 s until `running`; `stopped`, `failed` and `aborted` are errors.
 
 ### Retries And Timeouts
@@ -244,7 +259,7 @@ A `vercel-sandbox` crate on vercel-core and vercel-drives, following [[api-desig
 
 ### Shape
 
-Indicative API: the lifecycle and command calls, the stdio handles and the file calls exist; snapshots are still plan. Names follow Vercel's terms and tokio's; behaviour follows the wire protocol above.
+Indicative API: the lifecycle, snapshot and command calls, the stdio handles and the file calls exist. Names follow Vercel's terms and tokio's; behaviour follows the wire protocol above.
 
 ```rust
 let client = SandboxClient::new(&ctx)?;
@@ -261,9 +276,9 @@ let bytes = fs.read("/etc/hostname").await?;
 sbx.stop().await?;
 ```
 
-- **`SandboxClient`**: `Clone + Send + Sync`, built from a `Context`; `create`, `fork`, `get`, `get_or_create`, `resume`, `list`, `session(id)`, `sessions`; later `snapshots`, `snapshot(id)`. Builders end in `.send()` and implement `IntoFuture`.
-- **`Sandbox`**: a cheap-clone handle (client, name, project, and the latest `SandboxInfo`, shared by its clones). `info()`, `refresh()`, `update()`, `stop()`, `delete()`, `session()`, `current_session()`, `sessions()`, `extend_execution_time_limit()`.
-- **`Session`**: pinned to one session id; never resumes. `info()`, `refresh()`, `stop()`, `extend_execution_time_limit()`, `update_network_policy()`, and the same `command`, `child`, `children` and `fs` surface as `Sandbox`; later `user`.
+- **`SandboxClient`**: `Clone + Send + Sync`, built from a `Context`; `create`, `fork`, `get`, `get_or_create`, `resume`, `list`, `session(id)`, `sessions`, `snapshot(id)`, `snapshots`, `delete_snapshot(id)`. Builders end in `.send()` and implement `IntoFuture`.
+- **`Sandbox`**: a cheap-clone handle (client, name, project, and the latest `SandboxInfo`, shared by its clones). `info()`, `refresh()`, `update()`, `stop()`, `delete()`, `session()`, `current_session()`, `sessions()`, `extend_execution_time_limit()`, `snapshot()`, `snapshots()`.
+- **`Session`**: pinned to one session id; never resumes. `info()`, `refresh()`, `stop()`, `extend_execution_time_limit()`, `update_network_policy()`, `snapshot()`, and the same `command`, `child`, `children` and `fs` surface as `Sandbox`; later `user`.
 - **One execution core**: `Sandbox` and `Session` each wrap an internal `Target` (resuming or pinned) that `Command` holds, so the surface is written once; `User` will add a user-wrapping target; `Fs` holds one too.
 - **No scope cleanup**: Rust has no async drop and [[runtime#Runtime Compatibility Rules]] forbids hidden spawns, so nothing stops or deletes a sandbox on drop; callers call `stop()` and `delete()`.
 - **Mounts** take [[crates/vercel-drives/src/types.rs#DriveMount]]; regions are vercel-core's `Region`, re-exported as `vercel_sandbox::Region` and shared with vercel-drives. The Drives crate is re-exported as `vercel_sandbox::vercel_drives`, its items and Drive operations are not.
@@ -274,15 +289,14 @@ sbx.stop().await?;
 What vercel-sandbox does today beyond one request per call: waiting for a new sandbox, sharing a resume, and keeping a handle's state current.
 
 - **Boot**: `create`, `fork` and a creating `get_or_create` poll `GET` every 0.5 s until the session (else the sandbox) is `running`. `stopped`, `failed` and `aborted` are `Error::NotRunning`; an unknown or missing status is `Error::UnexpectedResponse`. There is no opt-out and no deadline of its own: wrap the future in `tokio::time::timeout`.
-- **Resume and replay**: [[crates/vercel-sandbox/src/handle.rs#Sandbox#with_session]] runs an operation on the current session id and, on [[crates/vercel-sandbox/src/error.rs#Error#is_session_gone]], resumes and runs it once more. `extend_execution_time_limit`, every command call on a `Sandbox` (run, spawn, lookup, listing) and every file call but `write_from` use it. A lookup or listing on a stopped sandbox therefore looks in the new session, as in vercel-py and the TypeScript SDK; a [[crates/vercel-sandbox/src/handle.rs#Session]] reaches an earlier session's commands. A session the handle already knows has stopped, failed or been aborted is not tried: the sandbox is resumed first, saving a request that could only fail. Neither vercel-py nor the TypeScript SDK skips a resume when the session has already changed, or the doomed request.
+- **Resume and replay**: [[crates/vercel-sandbox/src/handle.rs#Sandbox#with_session]] runs an operation on the current session id and, on [[crates/vercel-sandbox/src/error.rs#Error#is_session_gone]], resumes and runs it once more. `extend_execution_time_limit`, `snapshot`, every command call on a `Sandbox` (run, spawn, lookup, listing) and every file call but `write_from` use it. A lookup or listing on a stopped sandbox therefore looks in the new session, as in vercel-py and the TypeScript SDK; a [[crates/vercel-sandbox/src/handle.rs#Session]] reaches an earlier session's commands. A session the handle already knows has stopped, failed or been aborted is not tried: the sandbox is resumed first, saving a request that could only fail. Neither vercel-py nor the TypeScript SDK skips a resume when the session has already changed, or the doomed request.
 - **One resume at a time**: [[crates/vercel-sandbox/src/handle.rs#Sandbox#resume]] takes a `tokio::sync::Mutex` for the length of the resume request. A caller replaying an operation names the session it found gone; once it has the lock, a different current session means another caller already resumed, and it sends nothing. `session()` names none and always asks. A caller cancelled mid-resume drops its request and the lock, and the next starts afresh, which is what vercel-py's abandoned attempt does.
 - **Failures are not shared**: callers waiting behind a failed resume each make their own attempt in turn, where vercel-py hands them the first caller's error.
 - **`session()`** always resumes (a `GET …?resume=true`), and once more if that fails with `sandbox_stopping` or `sandbox_snapshotting`, as vercel-py does.
-- **State**: a full response replaces a handle's `SandboxInfo`; its session, if it is the sandbox's current one, sets the status and supplies cwd, region, resources, time limit and network where the sandbox omits them. A response with only the sandbox (`PATCH`, stop) keeps the known routes, the mounts unless it lists some, and the session while it is still current, which then only fills what the reply omits. `DELETE` is a full response, as in vercel-py, so it drops the session. A response with only a session (stop, extend) updates the session and the status. Inherited fields are not refreshed when the session later changes, and a `Session` from `current_session()` does not report back to its sandbox handle (vercel-py's does).
-- **Identity checks**: a session response for another id than the one asked for is `Error::UnexpectedResponse`.
+- **State**: a full response replaces a handle's `SandboxInfo`; its session, if it is the sandbox's current one, sets the status and supplies cwd, region, resources, time limit and network where the sandbox omits them. A response with only the sandbox (`PATCH`, stop) keeps the known routes, the mounts unless it lists some, and the session while it is still current, which then only fills what the reply omits. `DELETE` is a full response, as in vercel-py, so it drops the session. A response with only a session (stop, extend, snapshot) updates the session and the status; a snapshot also becomes the `current_snapshot_id`. Inherited fields are not refreshed when the session later changes, and a `Session` from `current_session()` does not report back to its sandbox handle (vercel-py's does).
+- **Identity checks**: a session or snapshot response for another id than the one asked for is `Error::UnexpectedResponse`.
 - **Not carried over from vercel-py**: private `__*` parameters and `__includeSystemRoutes` and the per-call project override (handles use their sandbox's project).
 - **Differs from vercel-py, undecided**: each attempt has the pool's 60 s timeout and a timed-out attempt is retried, where vercel-py has no read timeout; a create or resume slower than that would be sent again. A numeric `Retry-After` replaces the backoff, as in [[drives#Retries]], where vercel-py adds it.
-- **Not yet supported**: snapshot source, expiration, retention and `currentSnapshotId` ([[sandbox#Plan]]).
 
 ### Network Policy
 
@@ -305,6 +319,19 @@ Typed policies built from enums and builders, checked when sent, and a separate 
   3. Send the `PATCH`. If it fails, the running session keeps the new policy.
   4. If the reply's current session is not the one we posted to in step 1, and the reply's status doesn't say it has ended, post the policy to it as well. That covers a handle whose status was out of date and a session a concurrent resume started before the `PATCH`. A `410` or `sandbox_stopping` here is ignored, since any session started after the `PATCH` uses the new policy; other failures are returned even though the change was saved. Neither SDK does this step.
 - **Still open**: a resume the API starts from the old saved policy but only records as current after answering the `PATCH` would be missed by step 4.
+
+### Snapshots
+
+How vercel-sandbox takes, configures and manages snapshots ([[sandbox#Wire Protocol#Snapshots]]): plain `SnapshotInfo` values, with operations on the client and the handles.
+
+- **Module**: `snapshots` is public and holds every snapshot type. Only `SnapshotInfo`, which every snapshot call returns, is re-exported at the crate root; `SnapshotRetention`, `SnapshotStatus`, `SnapshotCreationMethod`, `SnapshotPage`, `SnapshotPages` and `ListSnapshots` stay out of the root namespace. The request builders stay in `ops`.
+- **Taking one**: [[crates/vercel-sandbox/src/ops/mod.rs#SnapshotRequest#send]] serves `Sandbox::snapshot()` and `Session::snapshot()`, with an optional `expiration`. On a `Sandbox` it goes through `with_session`, so a stopped sandbox is resumed and its new session snapshotted, as in vercel-py and TypeScript; a `Session` never resumes.
+- **State**: the reply's session must be the one asked for. The API still reports it `snapshotting`; it is recorded as stopped with stop reason `snapshot`, as a later fetch shows, so the next sandbox call resumes first instead of finding it gone. The sandbox handle records it while it is still current, and sets `current_snapshot_id` to the new snapshot, which the API has already made current; vercel-py leaves it until the next fetch. A `Session` handle records only the session.
+- **Values, not handles**: `SandboxClient::snapshot(id)`, `snapshots()` and `delete_snapshot(id)`, as Drives are managed ([[api-design#Deviation Log]]); `Sandbox::snapshots()` lists the sandbox's own. Get and delete check the reply names the id asked for.
+- **Expirations** are `Duration`s, `Duration::ZERO` meaning never, checked before sending (0 or 1 to 3650 days) on the snapshot, `snapshot_expiration` and `SnapshotRetention::with_expiration`. `SnapshotInfo::expires_at` is `None` for a snapshot that never expires.
+- **Configuration**: create, fork and update take `snapshot_expiration` and `snapshot_retention`; update also takes `current_snapshot_id` and `clear_snapshot_retention` (`keepLastSnapshots: null`). The retention count is left to the API, as in vercel-py; `deleteEvicted` is always sent.
+- **Source**: `Source::snapshot(id)` starts a new sandbox from a snapshot.
+- **Retries**: taking and deleting a snapshot retry only failures that show nothing was sent (`Retries::Unsent`). A repeated snapshot would find the session stopped, so a sandbox would resume and snapshot its new session too; a repeated delete is a `400`. A `504 snapshot_timeout` reaches the caller. vercel-py retries both like any `5xx`.
 
 ### Process API
 
@@ -500,7 +527,8 @@ Modules mirror vercel-drives where the concerns match, with one directory per su
 - `process/`: `mod` (the `Target` and the `command`/`child`/`children` entry points), `command` (builder and run stream), `child`, `frames` (CBOR Sequence decoding), `types` (`CommandInfo`, `ExitStatus`, `Output`, `Signal`), `stdio` (`Stdio`, the demultiplexer and readers), `logs` (the logs stream, reconnecting by offsets), `stdin` (`ChildStdin` and its offset protocol).
 - `fs/`: `mod` (the `Fs` surface and `WriteFiles`), `archive` (the streaming tar.gz encoder), `file` (`File`), `command` (running and classifying command-backed calls), `ops.py` (the Python helper), `metadata` (`Metadata`, `FileType`, `Permissions`, `ReadDir`, `DirEntry`).
 - `network_policy` (public): policy input types, their checks and serialization, and readback decoding.
-- `user/`: `mod` (the `User` handle, `create_user`, the helper's arguments and their unwrapping) and `run.py` (the helper). Planned `snapshot` and `pty/` behind a `pty` feature.
+- `snapshots` (public): snapshot values, retention, the page and streams, and their wire format; the builders are in `ops`.
+- `user/`: `mod` (the `User` handle, `create_user`, the helper's arguments and their unwrapping) and `run.py` (the helper). Planned `pty/` behind a `pty` feature.
 
 ### Dependencies
 
@@ -530,7 +558,7 @@ A stack of PRs, each usable and tested against a scripted local server like verc
 | 5 | Stdin: `ChildStdin`, offset protocol and retries, closing on `wait` (done) | 3 |
 | 6 | Native files: `read`, `write`, `write_files`, `create_dir(_all)`, `open`, `write_from`, `upload`, `download`; archive encoder (done) | 1, 0b |
 | 7 | Command-backed files: `try_exists`, `metadata`, `read_dir`, `remove_*`, `rename`, `copy`, `set_permissions`; `Error::Fs` and `io_error_kind` (done) | 3, 6 |
-| 8 | Snapshots: `snapshot()`, list, get, delete, snapshot source, expiration and retention, `currentSnapshotId` on update | 1 |
+| 8 | Snapshots: `snapshot()`, list, get, delete, snapshot source, expiration and retention, `currentSnapshotId` on update (done) | 1 |
 | 9 | PTY behind `pty` | 1 |
 | 10 | Users: `user(name)`, `create_user`, commands through `run.py`, user file calls and staged uploads, `NoSuchUser` and `UserExists` ([[sandbox#Rust Design#Users]]) (done; branch `sully/sandbox-users`) | 5, 7 |
 | 11 | Examples | all |

@@ -116,7 +116,9 @@ Intentional interface differences from other-language Vercel SDKs, so future wor
 | vercel-py `create_sandbox(...)` as an async context manager that stops and destroys on exit | No cleanup on drop; `stop()` and `delete()` are explicit | No async drop, and no hidden spawns ([[runtime#Runtime Compatibility Rules]]) |
 | vercel-py `destroy()` | `delete()` | The name every other crate here uses |
 | vercel-py `SandboxQueryBy*` classes for `query_sandboxes` | `list().sort(..).name_prefix(..).tag(..)` | Builder setters; combinations the classes cannot express fail as `InvalidInput` |
-| vercel-py `network_id=None` and `mounts={}` sentinels on `update` | `clear_network_id()` and `clear_mounts()` | The call says what it does |
+| vercel-py `network_id=None`, `mounts={}` and `snapshot_retention=None` sentinels on `update` | `clear_network_id()`, `clear_mounts()` and `clear_snapshot_retention()` | The call says what it does |
+| vercel-py `Snapshot` handles with `delete()`, and `get_snapshot`/`query_snapshots` | Plain `SnapshotInfo` values; `SandboxClient::snapshot(id)`, `snapshots()` and `delete_snapshot(id)` | As for Drives: values are cheap to clone and compare, with no hidden client |
+| vercel-py `SnapshotExpiration` accepting seconds or `timedelta` | `std::time::Duration`, `Duration::ZERO` for never | The wire's own zero; one time type throughout |
 | vercel-py `Sandbox*` credential classes aliasing the shared ones | `vercel_core::credentials` types used directly | One set of names; nothing sandbox-specific about them |
 | vercel-py `execution_time_limit` and TypeScript `timeout` | `execution_time_limit` | `timeout` on a builder here means an HTTP attempt |
 | `get(.., { headers })` raw escape hatch | Not offered | Documented as rarely needed and able to override auth; typed setters instead |
