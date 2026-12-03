@@ -29,7 +29,6 @@ async fn run() -> vercel_sandbox::Result<()> {
     let sandbox = sandboxes
         .create()
         .name("preview")
-        .image("node:24")
         .port(3000)
         .execution_time_limit(Duration::from_secs(600))
         .await?;
@@ -40,7 +39,7 @@ async fn run() -> vercel_sandbox::Result<()> {
     let sandbox = sandboxes.resume("preview").await?;
 
     // Or get it if it exists and create it otherwise.
-    let found = sandboxes.get_or_create("preview").image("node:24").await?;
+    let found = sandboxes.get_or_create("preview").await?;
     assert!(!found.created);
 
     let mut all = sandboxes.list().tag("env", "preview").sandboxes();

@@ -29,7 +29,6 @@
 //! let sandbox = sandboxes
 //!     .create()
 //!     .name("preview")
-//!     .image("node:24")
 //!     .port(3000)
 //!     .execution_time_limit(Duration::from_secs(600))
 //!     .await?;

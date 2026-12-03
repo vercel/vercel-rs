@@ -225,7 +225,7 @@ Indicative API: the lifecycle calls exist, commands and files are still plan. Na
 
 ```rust
 let client = SandboxClient::new(&ctx)?;
-let sbx = client.create().image("node:24").port(3000).await?;
+let sbx = client.create().port(3000).await?;
 
 let out = sbx.command("npm").arg("test").output().await?;      // Output { status, stdout, stderr }
 let mut child = sbx.command("npm").args(["run", "dev"]).spawn().await?;

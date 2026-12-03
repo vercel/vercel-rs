@@ -33,7 +33,7 @@ use crate::ops::{
 ///
 /// let ctx = Context::from_env()?; // once, shared by every SDK client
 /// let sandboxes = SandboxClient::new(&ctx)?;
-/// let sandbox = sandboxes.create().image("node:24").port(3000).await?;
+/// let sandbox = sandboxes.create().port(3000).await?;
 /// println!("{} at {:?}", sandbox.name(), sandbox.info().url(3000));
 /// sandbox.stop().await?;
 /// sandbox.delete().await?;
