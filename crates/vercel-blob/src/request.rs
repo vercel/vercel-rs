@@ -14,9 +14,9 @@ use serde::de::DeserializeOwned;
 use vercel_core::RetryPolicy;
 
 use crate::client::{BlobClient, Inner};
-use crate::idle::{self, Progress};
+use crate::idle;
 use crate::progress::RequestProgress;
-use crate::upload::{Source, StreamBody, changed_size, read_chunks, source_failure};
+use crate::upload::{Source, changed_size, read_chunks, source_failure, stream_body};
 use crate::{Body, Error, Result};
 
 /// Largest successful API response buffered (list pages are well below this).
@@ -184,7 +184,7 @@ impl BlobClient {
                     let token = first_token.take();
                     let inner = Arc::clone(&inner);
                     let client = client.clone();
-                    let progress = Progress::new();
+                    let progress = idle::activity();
                     // A retry counts its body again from the start.
                     if let Some(upload) = &upload {
                         upload.restart();
@@ -209,7 +209,7 @@ impl BlobClient {
                         Some(RequestBody::Bytes(bytes)) => {
                             // Zero-copy: the body is cut into frames as it is sent.
                             let chunk = Ok(bytes.as_bytes().clone());
-                            let (body, source_failed) = StreamBody::wrap(
+                            let (body, source_failed) = stream_body(
                                 Box::pin(futures_util::stream::iter([chunk])),
                                 Some(bytes.len() as u64),
                                 progress.clone(),
@@ -224,7 +224,7 @@ impl BlobClient {
                     };
                     if let Some(chunks) = stream.take() {
                         let (body, source_failed) =
-                            StreamBody::wrap(chunks, None, progress.clone(), upload.clone());
+                            stream_body(chunks, None, progress.clone(), upload.clone());
                         request = request.body(body);
                         failed = Some(source_failed);
                     }
@@ -245,7 +245,7 @@ impl BlobClient {
                             if now != len {
                                 return Err(changed_size(len));
                             }
-                            let (body, source_failed) = StreamBody::wrap(
+                            let (body, source_failed) = stream_body(
                                 read_chunks(file),
                                 Some(len),
                                 body_progress.clone(),
@@ -278,7 +278,7 @@ impl BlobClient {
                     };
                     async move {
                         if streamed {
-                            idle::watch(timeout, &progress, attempt).await
+                            vercel_core::transfer::watch(timeout, &progress, attempt).await
                         } else {
                             attempt.await
                         }

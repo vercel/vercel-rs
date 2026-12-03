@@ -11,6 +11,7 @@ use futures_core::Stream;
 use futures_util::StreamExt;
 use http::{HeaderMap, StatusCode, header};
 use reqwest::Url;
+use vercel_core::transfer::IdleBody;
 
 use crate::{Error, Result, idle, pathname, timefmt};
 
@@ -226,21 +227,11 @@ impl fmt::Debug for GetBlob {
 /// Waiting longer than the request's timeout for the next chunk fails with
 /// [`Error::Timeout`]; a body that keeps arriving may take longer overall.
 #[must_use = "streams do nothing unless polled"]
-pub struct BodyStream {
-    body: reqwest::Body,
-    idle: Duration,
-    /// Armed while waiting for a chunk, so time the consumer spends between
-    /// polls never counts.
-    stalled: Option<Pin<Box<tokio::time::Sleep>>>,
-}
+pub struct BodyStream(IdleBody<Error>);
 
 impl BodyStream {
     pub(crate) fn new(body: reqwest::Body, idle: Duration) -> Self {
-        Self {
-            body,
-            idle,
-            stalled: None,
-        }
+        Self(IdleBody::new(body, idle))
     }
 }
 
@@ -248,32 +239,7 @@ impl Stream for BodyStream {
     type Item = Result<Bytes>;
 
     fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-        let this = self.get_mut();
-        loop {
-            let frame = match http_body::Body::poll_frame(Pin::new(&mut this.body), cx) {
-                Poll::Ready(Some(Ok(frame))) => frame,
-                Poll::Ready(Some(Err(err))) => return Poll::Ready(Some(Err(err.into()))),
-                Poll::Ready(None) => return Poll::Ready(None),
-                Poll::Pending => {
-                    let idle = this.idle;
-                    let stalled = this
-                        .stalled
-                        .get_or_insert_with(|| Box::pin(tokio::time::sleep(idle)));
-                    if stalled.as_mut().poll(cx).is_ready() {
-                        this.stalled = None;
-                        return Poll::Ready(Some(Err(Error::Timeout(idle))));
-                    }
-                    return Poll::Pending;
-                }
-            };
-            this.stalled = None; // progress
-            // Skip trailers and empty frames.
-            if let Ok(data) = frame.into_data()
-                && !data.is_empty()
-            {
-                return Poll::Ready(Some(Ok(data)));
-            }
-        }
+        Pin::new(&mut self.get_mut().0).poll_next(cx)
     }
 }
 

@@ -60,6 +60,7 @@ pub mod http;
 pub mod retry;
 pub mod tls;
 pub mod token;
+pub mod transfer;
 
 pub use context::Context;
 pub use error::{ApiError, Error, Result};

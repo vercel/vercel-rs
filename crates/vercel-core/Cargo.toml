@@ -78,14 +78,18 @@ local-refresh = ["tokio/rt", "tokio/sync", "tokio/process"]
 [dependencies]
 backon.workspace = true
 base64.workspace = true
+bytes.workspace = true
+futures-core.workspace = true
 http.workspace = true
+http-body.workspace = true
 reqwest.workspace = true
 rustls = { workspace = true, optional = true }
 rustls-native-certs = { workspace = true, optional = true }
 secrecy.workspace = true
 serde_json.workspace = true
+sync_wrapper.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["fs", "time"] }
+tokio = { workspace = true, features = ["fs", "sync", "time"] }
 tracing.workspace = true
 webpki-roots = { workspace = true, optional = true }
 
@@ -93,8 +97,7 @@ webpki-roots = { workspace = true, optional = true }
 rustls-platform-verifier = { workspace = true, optional = true }
 
 [dev-dependencies]
-bytes.workspace = true
-http-body.workspace = true
+futures-util.workspace = true
 http-body-util.workspace = true
 hyper.workspace = true
 hyper-util.workspace = true
