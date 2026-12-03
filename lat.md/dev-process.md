@@ -95,9 +95,11 @@ Tests prove behaviour on every supported platform and feature combination; key b
 
 ## Lat Preview
 
-Every PR gets a rendered Lat UI of its `lat.md/` changes against the merge-base, linked from a PR comment, so reviewers can read the knowledge-graph diff.
+Every PR gets a rendered Lat UI of its `lat.md/` changes against the merge-base, plus the workspace's rustdoc, linked from a PR comment so reviewers can read both.
 
 `.github/workflows/lat-preview.yml` builds the site with `lat ui build static --git-diff` from a pinned lat.md release. It force-updates a one-commit orphan branch `lat-preview-pr/<PR#>` holding the site as a tarball that the preview project's build unpacks, creating the commit through the REST Git API so GitHub signs it (the enterprise ruleset requires signed commits), waits for Vercel's GitHub Deployment of that commit, and upserts the comment. The branch is deleted when the PR closes. It needs only `GITHUB_TOKEN`; Vercel deployment protection gates access.
+
+The same site carries rustdoc under `/rustdoc/`, built as docs.rs would: nightly, one `cargo doc --no-deps` per crate with its `[package.metadata.docs.rs]` features and rustdoc-args, `-Zrustdoc-map` for docs.rs links to dependencies, and `--enable-index-page`. The comment links directly to each crate whose directory the PR's diff (against the merge-base) touches; crates affected only through a dependency aren't listed. A rustdoc failure (e.g. a nightly regression) is non-fatal: the Lat preview still deploys and the comment links the failed run.
 
 The Vercel project is `vercel-rs-lat-preview` in `vercel-internal-playground`, with Root Directory `lat.md` and GitHub Deployments (`gitProviderOptions.createDeployments`) enabled. That setting is how the workflow learns the URL. Pull Request Comments (`gitComments.onPullRequest`) are off, so the Vercel bot doesn't report the skipped build on every PR. The committed [`lat.md/vercel.toml`](vercel.toml) (`ignoreCommand = "exit 0"`) makes the project skip normal branches; the artifact branch carries the real build config. Fork PRs get a read-only token and are not supported.
 
