@@ -2241,6 +2241,7 @@ dependencies = [
  "bytes",
  "ciborium",
  "ciborium-ll",
+ "flate2",
  "futures-core",
  "futures-util",
  "http",
@@ -2250,8 +2251,10 @@ dependencies = [
  "reqwest",
  "serde",
  "serde_json",
+ "tempfile",
  "thiserror",
  "tokio",
+ "tokio-util",
  "vercel-core",
  "vercel-drives",
 ]

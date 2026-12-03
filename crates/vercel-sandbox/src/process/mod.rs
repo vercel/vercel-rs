@@ -37,10 +37,23 @@ pub(crate) enum Target {
 }
 
 impl Target {
-    fn client(&self) -> &SandboxClient {
+    pub(crate) fn client(&self) -> &SandboxClient {
         match self {
             Self::Sandbox(sandbox) => sandbox.client(),
             Self::Session(session) => session.client(),
+        }
+    }
+
+    /// The working directory of the target's session, as last seen. A
+    /// sandbox's own `cwd` is only the fallback: the server resolves reads
+    /// and commands against the session's.
+    pub(crate) fn cwd(&self) -> Option<String> {
+        match self {
+            Self::Sandbox(sandbox) => {
+                let info = sandbox.info();
+                info.session.and_then(|session| session.cwd).or(info.cwd)
+            }
+            Self::Session(session) => session.info().cwd,
         }
     }
 
@@ -48,7 +61,7 @@ impl Target {
     /// - a `Sandbox` target: on its current session, or a resumed one, with
     ///   [`Sandbox::with_session`];
     /// - a `Session` target: on that session.
-    async fn with_session<T, F, Fut>(&self, op: F) -> Result<T>
+    pub(crate) async fn with_session<T, F, Fut>(&self, op: F) -> Result<T>
     where
         F: Fn(String) -> Fut,
         Fut: Future<Output = Result<T>>,

@@ -3,6 +3,7 @@
 
 use std::collections::VecDeque;
 use std::convert::Infallible;
+use std::future::IntoFuture;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -33,6 +34,7 @@ struct Recorded {
     query: Vec<(String, String)>,
     headers: HeaderMap,
     body: Value,
+    raw: Bytes,
 }
 
 struct Reply {
@@ -126,7 +128,11 @@ impl Api {
                     let (handler, recorded) = (handler.clone(), recorded.clone());
                     async move {
                         let (parts, body) = request.into_parts();
-                        let body = body.collect().await.unwrap().to_bytes();
+                        // A client may cut its body off on purpose.
+                        let body = match body.collect().await {
+                            Ok(body) => body.to_bytes(),
+                            Err(_) => Bytes::new(),
+                        };
                         let query = parts
                             .uri
                             .query()
@@ -144,6 +150,7 @@ impl Api {
                             query,
                             headers: parts.headers,
                             body: serde_json::from_slice(&body).unwrap_or(Value::Null),
+                            raw: body,
                         };
                         let n = {
                             let mut recorded = recorded.lock().unwrap();
@@ -2811,4 +2818,377 @@ async fn a_cancelled_write_still_completes() {
             json!({ "offset": 0, "close": true }),
         ]
     );
+}
+
+const FS_READ: &str = "/v2/sandboxes/sessions/sbx_1/fs/read";
+const FS_WRITE: &str = "/v2/sandboxes/sessions/sbx_1/fs/write";
+const FS_MKDIR: &str = "/v2/sandboxes/sessions/sbx_1/fs/mkdir";
+
+/// A `200` of raw file bytes.
+fn file_reply(data: &[u8]) -> Reply {
+    Reply {
+        status: 200,
+        headers: vec![("content-type", "application/octet-stream")],
+        body: data.to_vec(),
+        cut: false,
+        wait: None,
+    }
+}
+
+/// The files in a gzip-compressed tar archive: name, mode and contents.
+fn untar(gz: &[u8]) -> Vec<(String, u32, Vec<u8>)> {
+    use std::io::Read;
+    let mut tar = Vec::new();
+    flate2::read::GzDecoder::new(gz)
+        .read_to_end(&mut tar)
+        .unwrap();
+    let field = |block: &[u8], range: std::ops::Range<usize>| {
+        String::from_utf8(block[range].to_vec())
+            .unwrap()
+            .trim_end_matches('\0')
+            .to_owned()
+    };
+    let mut files = Vec::new();
+    let mut pax_path = None;
+    let mut at = 0;
+    while tar[at..at + 512].iter().any(|&b| b != 0) {
+        let block = &tar[at..at + 512];
+        let size = usize::from_str_radix(&field(block, 124..136), 8).unwrap();
+        let mode = u32::from_str_radix(&field(block, 100..108), 8).unwrap();
+        let data = tar[at + 512..at + 512 + size].to_vec();
+        match block[156] {
+            b'x' => {
+                let records = String::from_utf8(data).unwrap();
+                let (_, record) = records.split_once(' ').unwrap();
+                let path = record.strip_prefix("path=").unwrap().trim_end_matches('\n');
+                pax_path = Some(path.to_owned());
+            }
+            b'0' => {
+                let name = pax_path.take().unwrap_or_else(|| field(block, 0..100));
+                files.push((name, mode, data));
+            }
+            other => panic!("unexpected entry type {other}"),
+        }
+        at += 512 + size.div_ceil(512) * 512;
+    }
+    assert!(tar[at..].iter().all(|&b| b == 0) && tar.len() - at >= 1024);
+    files
+}
+
+/// A running sandbox whose file requests `files` answers.
+async fn fs_api(
+    files: impl Fn(&Recorded, usize) -> Reply + Send + Sync + 'static,
+) -> (Api, vercel_sandbox::Sandbox) {
+    sandbox_api(files).await
+}
+
+// @lat: [[tests#vercel-sandbox#Files are read as raw bytes]]
+#[tokio::test]
+async fn files_are_read_as_raw_bytes() {
+    let data: Vec<u8> = (0..=255).cycle().take(200_000).collect();
+    let served = data.clone();
+    let (api, sandbox) = fs_api(move |request, _| match request.path.as_str() {
+        FS_READ => file_reply(&served),
+        _ => reply(404, error_json("not_found")),
+    })
+    .await;
+    let fs = sandbox.fs();
+    assert_eq!(fs.read("/etc/data").await.unwrap(), data);
+    let read = api.last();
+    assert_eq!(read.method, "POST");
+    assert_eq!(read.body, json!({ "path": "/etc/data" }));
+    assert_eq!(read.query, query(&TEAM));
+
+    let mut file = fs.with_current_dir("/tmp").open("data").await.unwrap();
+    let mut streamed = Vec::new();
+    file.read_to_end(&mut streamed).await.unwrap();
+    assert_eq!(streamed, data);
+    assert_eq!(api.last().body, json!({ "path": "data", "cwd": "/tmp" }));
+    fs.with_current_dir("sub").read("data").await.unwrap();
+    let relative = json!({ "path": "data", "cwd": "/vercel/sandbox/sub" });
+    assert_eq!(api.last().body, relative);
+
+    let err = fs.read_to_string("data").await.unwrap_err();
+    assert!(matches!(err, Error::InvalidUtf8(_)), "{err:?}");
+}
+
+// @lat: [[tests#vercel-sandbox#Missing files are not found]]
+#[tokio::test]
+async fn missing_files_are_not_found() {
+    let (_api, sandbox) = fs_api(|request, _| match request.path.as_str() {
+        FS_READ => reply(400, error_json("file_not_found")),
+        FS_MKDIR => reply(500, error_json("ENOENT")),
+        _ => reply(400, error_json("bad_request")),
+    })
+    .await;
+    let fs = sandbox.fs();
+    assert!(fs.read("nope").await.unwrap_err().is_not_found());
+    assert!(fs.create_dir("a/b").await.unwrap_err().is_not_found());
+    let err = fs.write("x", "y").await.unwrap_err();
+    assert!(!err.is_not_found(), "{err:?}");
+}
+
+// @lat: [[tests#vercel-sandbox#Directories are made with one request]]
+#[tokio::test]
+async fn directories_are_made_with_one_request() {
+    let (api, sandbox) = fs_api(|_, _| reply(200, json!({}))).await;
+    let fs = sandbox.fs();
+    fs.create_dir("src").await.unwrap();
+    fs.with_current_dir("/tmp")
+        .create_dir_all("a/b")
+        .await
+        .unwrap();
+    let bodies: Vec<_> = api.requests()[1..].iter().map(|r| r.body.clone()).collect();
+    assert_eq!(
+        bodies,
+        [
+            json!({ "path": "src", "recursive": false }),
+            json!({ "path": "a/b", "cwd": "/tmp", "recursive": true }),
+        ]
+    );
+    assert_eq!(sent(&api), [post(FS_MKDIR), post(FS_MKDIR)]);
+}
+
+// @lat: [[tests#vercel-sandbox#Writes send one gzip tar archive]]
+#[tokio::test]
+async fn writes_send_one_gzip_tar_archive() {
+    let (api, sandbox) = fs_api(|_, _| reply(200, json!({}))).await;
+    let fs = sandbox.fs();
+    fs.write("notes/a.txt", "hello").await.unwrap();
+    let write = api.last();
+    assert_eq!(write.path, FS_WRITE);
+    assert_eq!(write.query, query(&TEAM));
+    assert_eq!(write.headers["content-type"], "application/gzip");
+    assert_eq!(write.headers["x-cwd"], "/");
+    assert_eq!(
+        untar(&write.raw),
+        [(
+            "vercel/sandbox/notes/a.txt".to_owned(),
+            0o644,
+            b"hello".to_vec()
+        )]
+    );
+
+    let long = format!("/tmp/{}/é", "d".repeat(120));
+    fs.with_current_dir("sub")
+        .write_files()
+        .file("../run.txt", "a")
+        .file_with_mode("/opt/run.sh", "#!/bin/sh\n", 0o755)
+        .file(long.as_str(), Bytes::new())
+        .await
+        .unwrap();
+    assert_eq!(
+        untar(&api.last().raw),
+        [
+            ("vercel/sandbox/run.txt".to_owned(), 0o644, b"a".to_vec()),
+            ("opt/run.sh".to_owned(), 0o755, b"#!/bin/sh\n".to_vec()),
+            (long.trim_start_matches('/').to_owned(), 0o644, Vec::new()),
+        ]
+    );
+
+    let before = api.requests().len();
+    fs.write_files().await.unwrap();
+    let mode = fs.write_files().file_with_mode("x", "", 0o1777).await;
+    assert!(is_invalid(&mode.unwrap_err()));
+    assert!(is_invalid(&fs.write("/", "").await.unwrap_err()));
+    assert_eq!(api.requests().len(), before);
+
+    // The session's cwd wins over one the sandbox reports for itself, as
+    // the server resolves reads against the session's.
+    let api = Api::start(|request, _| match request.method.as_str() {
+        "GET" => {
+            let mut sandbox = sandbox_json("sbx_1", "running");
+            sandbox["sandbox"]["cwd"] = json!("/sandbox-cwd");
+            sandbox["session"]["cwd"] = json!("/work");
+            reply(200, sandbox)
+        }
+        _ => reply(200, json!({})),
+    })
+    .await;
+    let sandbox = client(&api).get("preview").await.unwrap();
+    sandbox.fs().write("a", "b").await.unwrap();
+    assert_eq!(untar(&api.last().raw)[0].0, "work/a");
+}
+
+// @lat: [[tests#vercel-sandbox#A reader is written with its declared size]]
+#[tokio::test]
+async fn a_reader_is_written_with_its_declared_size() {
+    let (api, sandbox) = fs_api(|_, _| reply(200, json!({}))).await;
+    let fs = sandbox.fs();
+    let data: Vec<u8> = (0..=255).cycle().take(300_000).collect();
+    let reader = std::io::Cursor::new(data.clone());
+    fs.write_from("/tmp/big", data.len() as u64, reader)
+        .await
+        .unwrap();
+    assert_eq!(
+        untar(&api.last().raw),
+        [("tmp/big".to_owned(), 0o644, data)]
+    );
+
+    for (len, body) in [(10, &b"12345"[..]), (3, b"12345")] {
+        let err = fs.write_from("f", len, body).await.unwrap_err();
+        assert!(matches!(err, Error::Io(_)), "{err:?}");
+        assert!(err.to_string().contains("changed size"), "{err}");
+    }
+}
+
+// @lat: [[tests#vercel-sandbox#A failed write returns the API error]]
+#[tokio::test]
+async fn a_failed_write_returns_the_api_error() {
+    let (_api, sandbox) = fs_api(|_, _| reply(403, error_json("forbidden"))).await;
+    let body: &[u8] = b"abcd";
+    let err = sandbox.fs().write_from("f", 4, body).await.unwrap_err();
+    assert_eq!(err.code(), Some("forbidden"));
+    let err = sandbox.fs().write("f", "abcd").await.unwrap_err();
+    assert_eq!(err.code(), Some("forbidden"));
+}
+
+// @lat: [[tests#vercel-sandbox#Uploads and downloads stream local files]]
+#[tokio::test]
+async fn uploads_and_downloads_stream_local_files() {
+    let data: Vec<u8> = (0..=255).cycle().take(150_000).collect();
+    let served = data.clone();
+    let (api, sandbox) = fs_api(move |request, _| match request.path.as_str() {
+        FS_READ if request.body["path"] == "missing" => reply(404, error_json("not_found")),
+        FS_READ => file_reply(&served),
+        _ => reply(200, json!({})),
+    })
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let local = dir.path().join("script.sh");
+    std::fs::write(&local, &data).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&local, std::fs::Permissions::from_mode(0o750)).unwrap();
+    }
+    let fs = sandbox.fs();
+    assert_eq!(
+        fs.upload(&local, "bin/script.sh").await.unwrap(),
+        data.len() as u64
+    );
+    let mode = if cfg!(unix) { 0o750 } else { 0o644 };
+    assert_eq!(
+        untar(&api.last().raw),
+        [(
+            "vercel/sandbox/bin/script.sh".to_owned(),
+            mode,
+            data.clone()
+        )]
+    );
+
+    let copy = dir.path().join("copy");
+    assert_eq!(fs.download("/x", &copy).await.unwrap(), data.len() as u64);
+    assert_eq!(std::fs::read(&copy).unwrap(), data);
+
+    let untouched = dir.path().join("untouched");
+    assert!(
+        fs.download("missing", &untouched)
+            .await
+            .unwrap_err()
+            .is_not_found()
+    );
+    assert!(!untouched.exists());
+    let err = fs.upload(dir.path().join("absent"), "x").await.unwrap_err();
+    assert!(matches!(err, Error::Io(_)), "{err:?}");
+}
+
+// @lat: [[tests#vercel-sandbox#File calls resume a stopped sandbox]]
+#[tokio::test]
+async fn file_calls_resume_a_stopped_sandbox() {
+    let api = Api::start(|request, n| match (n, request.path.as_str()) {
+        (0, _) => reply(200, sandbox_json("sbx_1", "running")),
+        (_, "/v2/sandboxes/sessions/sbx_1/fs/write") => reply(410, error_json("sandbox_stopped")),
+        (_, "/v2/sandboxes/preview") => {
+            let mut resumed = sandbox_json("sbx_2", "running");
+            resumed["session"]["cwd"] = json!("/work");
+            reply(200, resumed)
+        }
+        _ => reply(200, json!({})),
+    })
+    .await;
+    let sandbox = client(&api).get("preview").await.unwrap();
+    sandbox.fs().write("a", "b").await.unwrap();
+    let paths: Vec<_> = api.requests()[1..].iter().map(|r| r.path.clone()).collect();
+    assert_eq!(
+        paths,
+        [
+            FS_WRITE,
+            "/v2/sandboxes/preview",
+            "/v2/sandboxes/sessions/sbx_2/fs/write",
+        ]
+    );
+    let written = untar(&api.last().raw);
+    assert_eq!(written[0].0, "work/a");
+    assert_eq!(written[0].2, b"b");
+}
+
+// @lat: [[tests#vercel-sandbox#Stalled transfers time out]]
+#[tokio::test]
+async fn stalled_transfers_time_out() {
+    let api = Api::start(move |request, n| match n {
+        0 => reply(200, sandbox_json("sbx_1", "running")),
+        _ if request.path == FS_READ => {
+            file_reply(b"late").after(tokio::time::sleep(Duration::from_secs(5)))
+        }
+        _ => reply(200, json!({})).after(tokio::time::sleep(Duration::from_secs(5))),
+    })
+    .await;
+    let client = builder(&api, &context(&[]))
+        .timeout(Duration::from_millis(200))
+        .retry(RetryPolicy::none())
+        .build()
+        .unwrap();
+    let fs = client.get("preview").await.unwrap().fs();
+    let started = std::time::Instant::now();
+    let err = fs.read("f").await.unwrap_err();
+    assert!(
+        matches!(err, Error::Timeout(_)) && err.is_timeout(),
+        "{err:?}"
+    );
+    let err = fs.write("f", "data").await.unwrap_err();
+    assert!(err.is_timeout(), "{err:?}");
+    assert!(started.elapsed() < Duration::from_secs(3));
+}
+
+// @lat: [[tests#vercel-sandbox#File futures are Send and static]]
+#[tokio::test]
+async fn file_futures_are_send_and_static() {
+    let (_api, sandbox) = fs_api(|request, _| match request.path.as_str() {
+        FS_READ => file_reply(b"text"),
+        _ => reply(200, json!({})),
+    })
+    .await;
+    fn shared<T: Send + Sync + 'static>() {}
+    shared::<vercel_sandbox::Fs>();
+    shared::<vercel_sandbox::File>();
+    shared::<vercel_sandbox::WriteFiles>();
+
+    let dir = tempfile::tempdir().unwrap();
+    let local = dir.path().join("f");
+    std::fs::write(&local, b"x").unwrap();
+    let fs = sandbox.current_session().unwrap().fs();
+    let path = String::from("f");
+    let read = fs.read(&path);
+    let text = fs.read_to_string(&path);
+    let open = fs.open(&path);
+    let write = fs.write(&path, "x");
+    let files = fs.write_files().file(&path, "x").into_future();
+    let mkdir = fs.create_dir(&path);
+    let mkdirs = fs.create_dir_all(&path);
+    let write_from = fs.write_from(&path, 1, std::io::Cursor::new(b"x".to_vec()));
+    let upload = fs.upload(&local, &path);
+    let download = fs.download(&path, dir.path().join("g"));
+    drop((fs, sandbox, path, local));
+
+    tokio::spawn(read).await.unwrap().unwrap();
+    tokio::spawn(text).await.unwrap().unwrap();
+    tokio::spawn(open).await.unwrap().unwrap();
+    tokio::spawn(write).await.unwrap().unwrap();
+    tokio::spawn(files).await.unwrap().unwrap();
+    tokio::spawn(mkdir).await.unwrap().unwrap();
+    tokio::spawn(mkdirs).await.unwrap().unwrap();
+    tokio::spawn(write_from).await.unwrap().unwrap();
+    tokio::spawn(upload).await.unwrap().unwrap();
+    tokio::spawn(download).await.unwrap().unwrap();
 }

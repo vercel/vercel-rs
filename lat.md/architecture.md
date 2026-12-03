@@ -10,7 +10,7 @@ Other Vercel services offered by other-language SDKs (functions, projects/deploy
 
 vercel-runtime-cache reads and writes [[runtime-cache]] entries, configured by the platform's environment.
 
-vercel-sandbox manages sandboxes and their sessions, runs commands in them, writes their input and streams their output ([[sandbox]]); files, snapshots and PTYs follow the plan there.
+vercel-sandbox manages sandboxes and their sessions, runs commands in them, writes their input, streams their output and reads and writes files ([[sandbox]]); command-backed file calls, snapshots and PTYs follow the plan there.
 
 ## Workspace Layout
 
@@ -193,13 +193,14 @@ It is a crate of its own, not part of the sandbox crate, as in vercel-py and Typ
 
 ### vercel-sandbox
 
-The Vercel Sandbox SDK, behaviour and plan in [[sandbox]]. It lives in `crates/vercel-sandbox`, is imported as `vercel_sandbox`, and so far covers sandbox and session lifecycle, commands and their output streams.
+The Vercel Sandbox SDK, behaviour and plan in [[sandbox]]. It lives in `crates/vercel-sandbox`, is imported as `vercel_sandbox`, and so far covers sandbox and session lifecycle, commands and their output streams, and native file transfers.
 
 - `client`: [[crates/vercel-sandbox/src/client.rs#SandboxClient]] and its builder (API URL, credentials, timeout, retry, default region). Credentials are core's [[architecture#Crates#vercel-core#Project Credentials]] under their own names.
-- `request`: the one path every call takes, as in vercel-drives, with the project where each endpoint wants it (`projectId`, `project`, the body, or nowhere) and a 4 MiB response cap. Each call picks a retry mode (transient, read, unsent-only for starting a command, or never for the streamed run) and may drop the attempt timeout; `open_stream` sends a command stream request with that mode and checks the response's content type.
+- `request`: the one path every call takes, as in vercel-drives, with the project where each endpoint wants it (`projectId`, `project`, the body, or nowhere) and a 4 MiB response cap. Each call picks a retry mode (transient, read, unsent-only for starting a command, or never for the streamed run) and may drop the attempt timeout; `open_stream` sends a command stream request with that mode and checks the response's content type; `open_body` opens a file read the same way without the check, and `upload` sends a streamed request body once, bounded by inactivity.
 - `handle`: the [[crates/vercel-sandbox/src/handle.rs#Sandbox]] and [[crates/vercel-sandbox/src/handle.rs#Session]] handles, the resume lock and the boot poll ([[sandbox#Rust Design#Lifecycle]]).
 - `ops`: request builders (`create`, `fork`, `get`, `resume`, `get_or_create`, `list`, `session`, `sessions`, `update`, `delete`), each with `send()` and `IntoFuture`; `pages` names the page and item streams for both listings, aliases of core's.
 - `process/`: [[crates/vercel-sandbox/src/process/command.rs#Command]] and [[crates/vercel-sandbox/src/process/child.rs#Child]], shaped like `tokio::process`, over one internal target for both handles; `frames` decodes the CBOR command stream; `CommandInfo`, `ExitStatus`, `Output`, `Signal` ([[sandbox#Rust Design#Process API]]); `stdio` and `logs` hold [[crates/vercel-sandbox/src/process/stdio.rs#ChildStdout]], `ChildStderr` and the reconnecting logs stream they share ([[sandbox#Rust Design#Process API#Output readers]]); `stdin` holds [[crates/vercel-sandbox/src/process/stdin.rs#ChildStdin]] ([[sandbox#Rust Design#Process API#Stdin]]).
+- `fs/`: [[crates/vercel-sandbox/src/fs/mod.rs#Fs]], shaped like `tokio::fs`, over the same target; `archive` encodes the tar.gz body of writes; `file` holds [[crates/vercel-sandbox/src/fs/file.rs#File]] ([[sandbox#Rust Design#File API]]).
 - `mounts`: validates and serializes Drive mounts. `types`: `SandboxInfo`, `SessionInfo`, `Status`, `StopReason`, `Route`, `Mount`, `Source`/`GitSource`, `SortBy`/`SortOrder`. `error`: one `Error` enum.
 
 It takes vercel-core's [[crates/vercel-core/src/region.rs#Region]], re-exported as `vercel_sandbox::Region`. It depends on vercel-drives for [[crates/vercel-drives/src/types.rs#DriveMount]], and re-exports that crate as `vercel_sandbox::vercel_drives` rather than its items. `request`'s retry classifier and bounded read duplicate vercel-drives'; they move to core when a third crate needs them. There is no blocking mirror ([[runtime#Synchronous Callers]]), and it has `publish = false`.

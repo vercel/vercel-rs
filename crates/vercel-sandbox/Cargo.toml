@@ -33,6 +33,8 @@ base64.workspace = true
 bytes.workspace = true
 ciborium.workspace = true
 ciborium-ll.workspace = true
+# The gzip-compressed tar archive file writes send, with the pure-Rust backend.
+flate2.workspace = true
 futures-core.workspace = true
 futures-util.workspace = true
 http.workspace = true
@@ -41,8 +43,10 @@ serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 # The timer between polls while a new sandbox boots (already built by
-# reqwest), and the lock that keeps resumes one at a time.
-tokio = { workspace = true, features = ["sync", "time"] }
+# reqwest), the lock that keeps resumes one at a time, and local files for
+# uploads and downloads.
+tokio = { workspace = true, features = ["fs", "io-util", "sync", "time"] }
+tokio-util.workspace = true
 vercel-core.workspace = true
 vercel-drives.workspace = true
 
@@ -50,7 +54,8 @@ vercel-drives.workspace = true
 http-body-util.workspace = true
 hyper.workspace = true
 hyper-util.workspace = true
-tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "net", "time", "io-util"] }
+tempfile.workspace = true
+tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "net", "time", "io-util", "fs"] }
 
 [lints]
 workspace = true
