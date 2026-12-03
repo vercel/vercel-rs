@@ -149,13 +149,15 @@ impl Fs {
         }
     }
 
+    /// The session's directory, if known and absolute.
+    fn session_cwd(&self) -> Option<String> {
+        self.target.cwd().filter(|cwd| cwd.starts_with('/'))
+    }
+
     /// The directory relative paths are written under, absolute.
     fn write_cwd(&self) -> String {
-        let session = self.target.cwd();
-        let base = session
-            .as_deref()
-            .filter(|cwd| cwd.starts_with('/'))
-            .unwrap_or(DEFAULT_CWD);
+        let session = self.session_cwd();
+        let base = session.as_deref().unwrap_or(DEFAULT_CWD);
         match &self.cwd {
             Some(cwd) if cwd.starts_with('/') => cwd.clone(),
             Some(cwd) => format!("{base}/{cwd}"),
@@ -169,12 +171,12 @@ impl Fs {
         archive_name(path, &self.write_cwd())
     }
 
-    /// `{path, cwd?}`, for the server to resolve. A `with_current_dir`
-    /// directory is sent absolute, resolved as for writes, so a relative one
-    /// means the same for every call.
+    /// `{path, cwd?}`, for the server to resolve. The `cwd` is sent, resolved
+    /// as for writes, whenever writes would not use the session's own: with a
+    /// `with_current_dir` directory, or when the session's is not known.
     fn path_body(&self, path: &str) -> Map<String, Value> {
         let mut body = Map::from_iter([("path".to_owned(), Value::from(path))]);
-        if self.cwd.is_some() {
+        if self.cwd.is_some() || self.session_cwd().is_none() {
             body.insert("cwd".into(), self.write_cwd().into());
         }
         body

@@ -3008,6 +3008,24 @@ async fn writes_send_one_gzip_tar_archive() {
     let sandbox = client(&api).get("preview").await.unwrap();
     sandbox.fs().write("a", "b").await.unwrap();
     assert_eq!(untar(&api.last().raw)[0].0, "work/a");
+
+    // With no cwd known, reads and mkdir send the one writes fall back to.
+    let api = Api::start(|request, _| match request.method.as_str() {
+        "GET" => {
+            let mut sandbox = sandbox_json("sbx_1", "running");
+            sandbox["sandbox"].as_object_mut().unwrap().remove("cwd");
+            sandbox["session"].as_object_mut().unwrap().remove("cwd");
+            reply(200, sandbox)
+        }
+        _ => reply(200, json!({})),
+    })
+    .await;
+    let fs = client(&api).get("preview").await.unwrap().fs();
+    fs.write("a", "b").await.unwrap();
+    assert_eq!(untar(&api.last().raw)[0].0, "vercel/sandbox/a");
+    fs.create_dir("d").await.unwrap();
+    let mkdir = json!({ "path": "d", "cwd": "/vercel/sandbox", "recursive": false });
+    assert_eq!(api.last().body, mkdir);
 }
 
 // @lat: [[tests#vercel-sandbox#A reader is written with its declared size]]
