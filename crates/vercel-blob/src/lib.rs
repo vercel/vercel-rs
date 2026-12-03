@@ -1,4 +1,4 @@
-//! The Vercel Blob SDK: object storage for files and media (rustdoc preview test).
+//! The Vercel Blob SDK: object storage for files and media.
 //!
 //! <div class="warning">
 //!
