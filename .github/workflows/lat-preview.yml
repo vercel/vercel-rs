@@ -97,6 +97,10 @@ jobs:
         # links between workspace crates stay relative.
         run: |
           cargo metadata --no-deps --format-version 1 --locked > "$RUNNER_TEMP/metadata.json"
+          # rustdoc detects local dependency docs by directory existence at build
+          # time, so reserve every crate's destination before documenting any.
+          jq -r '.packages[].targets[] | select(.kind | index("lib")) | .name' "$RUNNER_TEMP/metadata.json" |
+          while IFS= read -r lib; do mkdir -p "target/doc/$lib"; done
           jq -r '.packages[] | (.metadata.docs.rs // {}) as $d | [
               .name,
               ([if $d["all-features"] then "--all-features" else "--features=\(($d.features // []) | join(","))" end]
