@@ -10,7 +10,7 @@ Other Vercel services offered by other-language SDKs (functions, projects/deploy
 
 vercel-cache reads and writes [[runtime-cache]] entries, configured by the platform's environment.
 
-vercel-sandbox manages sandboxes and their sessions, runs commands in them, writes their input, streams their output and reads and writes files ([[sandbox]]); command-backed file calls, snapshots and PTYs follow the plan there.
+vercel-sandbox manages sandboxes and their sessions, runs commands in them, writes their input, streams their output and reads, writes, lists and removes files ([[sandbox]]); snapshots and PTYs follow the plan there.
 
 ## Workspace Layout
 
@@ -200,7 +200,7 @@ The Vercel Sandbox SDK, behaviour and plan in [[sandbox]]. It lives in `crates/v
 - `handle`: the [[crates/vercel-sandbox/src/handle.rs#Sandbox]] and [[crates/vercel-sandbox/src/handle.rs#Session]] handles, the resume lock and the boot poll ([[sandbox#Rust Design#Lifecycle]]).
 - `ops`: request builders (`create`, `fork`, `get`, `resume`, `get_or_create`, `list`, `session`, `sessions`, `update`, `delete`), each with `send()` and `IntoFuture`; `pages` names the page and item streams for both listings, aliases of core's.
 - `process/`: [[crates/vercel-sandbox/src/process/command.rs#Command]] and [[crates/vercel-sandbox/src/process/child.rs#Child]], shaped like `tokio::process`, over one internal target for both handles; `frames` decodes the CBOR command stream; `CommandInfo`, `ExitStatus`, `Output`, `Signal` ([[sandbox#Rust Design#Process API]]); `stdio` and `logs` hold [[crates/vercel-sandbox/src/process/stdio.rs#ChildStdout]], `ChildStderr` and the reconnecting logs stream they share ([[sandbox#Rust Design#Process API#Output readers]]); `stdin` holds [[crates/vercel-sandbox/src/process/stdin.rs#ChildStdin]] ([[sandbox#Rust Design#Process API#Stdin]]).
-- `fs/`: [[crates/vercel-sandbox/src/fs/mod.rs#Fs]], shaped like `tokio::fs`, over the same target; `archive` encodes the tar.gz body of writes; `file` holds [[crates/vercel-sandbox/src/fs/file.rs#File]] ([[sandbox#Rust Design#File API]]).
+- `fs/`: [[crates/vercel-sandbox/src/fs/mod.rs#Fs]], shaped like `tokio::fs`, over the same target; `archive` encodes the tar.gz body of writes; `file` holds [[crates/vercel-sandbox/src/fs/file.rs#File]]; `command` runs the command-backed calls and classifies their failures; `metadata` holds what they return ([[sandbox#Rust Design#File API]]).
 - `network_policy` (public module): policy inputs, their checks, serialization and readback decoding ([[sandbox#Rust Design#Network Policy]]).
 - `mounts`: validates and serializes Drive mounts. `types`: `SandboxInfo`, `SessionInfo`, `Status`, `StopReason`, `Route`, `Mount`, `Source`/`GitSource`, `SortBy`/`SortOrder`. `error`: one `Error` enum.
 

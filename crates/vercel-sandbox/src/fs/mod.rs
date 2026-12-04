@@ -1,8 +1,10 @@
 //! Files: an API shaped like `tokio::fs`, over the sandbox's native file
-//! endpoints.
+//! endpoints and, for the rest, one command per call.
 
 mod archive;
+mod command;
 mod file;
+mod metadata;
 
 use std::future::IntoFuture;
 use std::path::Path;
@@ -17,7 +19,9 @@ use tokio_util::io::ReaderStream;
 use vercel_core::token::BoxFuture;
 use vercel_core::transfer::{ResponseStream, Source};
 
+pub(crate) use command::classify;
 pub use file::File;
+pub use metadata::{DirEntry, FileType, Metadata, Permissions, ReadDir};
 
 use crate::process::Target;
 use crate::request::{ApiCall, Retries, check_name};
@@ -171,13 +175,24 @@ impl Fs {
         archive_name(path, &self.write_cwd())
     }
 
-    /// `{path, cwd?}`, for the server to resolve. The `cwd` is sent, resolved
-    /// as for writes, whenever writes would not use the session's own: with a
+    /// The directory reads, `mkdir` and commands are sent, resolved as for
+    /// writes, whenever writes would not use the session's own: with a
     /// `with_current_dir` directory, or when the session's is not known.
+    fn sent_cwd(&self) -> Option<String> {
+        (self.cwd.is_some() || self.session_cwd().is_none()).then(|| self.write_cwd())
+    }
+
+    /// [`sent_cwd`](Self::sent_cwd), worked out as each command is sent.
+    fn resolve_cwd(&self) -> crate::process::ResolveCwd {
+        let fs = self.clone();
+        std::sync::Arc::new(move || fs.sent_cwd())
+    }
+
+    /// `{path, cwd?}`, for the server to resolve.
     fn path_body(&self, path: &str) -> Map<String, Value> {
         let mut body = Map::from_iter([("path".to_owned(), Value::from(path))]);
-        if self.cwd.is_some() || self.session_cwd().is_none() {
-            body.insert("cwd".into(), self.write_cwd().into());
+        if let Some(cwd) = self.sent_cwd() {
+            body.insert("cwd".into(), cwd.into());
         }
         body
     }
@@ -388,6 +403,156 @@ impl Fs {
             file.flush().await.map_err(Error::Io)?;
             Ok(copied)
         })
+    }
+}
+
+/// The command-backed calls: each runs one command in the session.
+impl Fs {
+    /// Runs `program` with `flags`, `--`, then `operands`, which are paths
+    /// apart from `chmod`'s mode and must not be empty.
+    fn run(
+        &self,
+        op: &'static str,
+        program: &'static str,
+        flags: &[&str],
+        operands: &[&str],
+    ) -> BoxFuture<'static, Result<Vec<u8>>> {
+        let target = self.target.clone();
+        let cwd = self.resolve_cwd();
+        let checked = operands.iter().try_for_each(|path| check_path(path));
+        let args = flags.iter().chain(&["--"]).chain(operands);
+        let args: Vec<String> = args.map(|&arg| arg.to_owned()).collect();
+        Box::pin(async move {
+            checked?;
+            command::run(target, cwd, op, program, args).await
+        })
+    }
+
+    fn script(
+        &self,
+        op: &'static str,
+        script: &'static str,
+        paths: &[&str],
+    ) -> BoxFuture<'static, Result<Vec<u8>>> {
+        let target = self.target.clone();
+        let cwd = self.resolve_cwd();
+        let checked = paths.iter().try_for_each(|path| check_path(path));
+        let paths: Vec<String> = paths.iter().map(|&path| path.to_owned()).collect();
+        Box::pin(async move {
+            checked?;
+            command::script(target, cwd, op, script, paths).await
+        })
+    }
+
+    /// `true` if `path` exists, following symbolic links, so a broken link
+    /// is `false`. Failing to tell, as for a path through a file or a
+    /// session that is not found, is an error.
+    pub fn try_exists(&self, path: impl AsRef<str>) -> BoxFuture<'static, Result<bool>> {
+        let metadata = self.metadata(path);
+        Box::pin(async move {
+            match metadata.await {
+                Ok(_) => Ok(true),
+                Err(Error::Fs {
+                    kind: std::io::ErrorKind::NotFound,
+                    ..
+                }) => Ok(false),
+                Err(err) => Err(err),
+            }
+        })
+    }
+
+    /// The metadata of `path`, following symbolic links.
+    pub fn metadata(&self, path: impl AsRef<str>) -> BoxFuture<'static, Result<Metadata>> {
+        self.stat("metadata", &["-L"], path.as_ref())
+    }
+
+    /// The metadata of `path` itself, a symbolic link included.
+    pub fn symlink_metadata(&self, path: impl AsRef<str>) -> BoxFuture<'static, Result<Metadata>> {
+        self.stat("symlink_metadata", &[], path.as_ref())
+    }
+
+    fn stat(
+        &self,
+        op: &'static str,
+        flags: &[&str],
+        path: &str,
+    ) -> BoxFuture<'static, Result<Metadata>> {
+        let flags: Vec<&str> = flags
+            .iter()
+            .copied()
+            .chain(["-c", Metadata::FORMAT])
+            .collect();
+        let run = self.run(op, "stat", &flags, &[path]);
+        Box::pin(async move { Metadata::parse(&run.await?) })
+    }
+
+    /// The entries of the directory `path`, following a symbolic link to it.
+    pub fn read_dir(&self, path: impl AsRef<str>) -> BoxFuture<'static, Result<ReadDir>> {
+        let path = path.as_ref().to_owned();
+        let list = self.script("read_dir", command::READ_DIR, &[&path]);
+        Box::pin(async move { ReadDir::parse(&path, &list.await?) })
+    }
+
+    /// Removes the file `path`, or a symbolic link itself. A directory is
+    /// an error.
+    pub fn remove_file(&self, path: impl AsRef<str>) -> BoxFuture<'static, Result<()>> {
+        let run = self.run("remove_file", "rm", &[], &[path.as_ref()]);
+        Box::pin(async move { run.await.map(drop) })
+    }
+
+    /// Removes the empty directory `path`.
+    pub fn remove_dir(&self, path: impl AsRef<str>) -> BoxFuture<'static, Result<()>> {
+        let run = self.run("remove_dir", "rmdir", &[], &[path.as_ref()]);
+        Box::pin(async move { run.await.map(drop) })
+    }
+
+    /// Removes the directory `path` and everything in it. A symbolic link
+    /// is removed itself, not followed; anything else that is not a
+    /// directory is an error.
+    pub fn remove_dir_all(&self, path: impl AsRef<str>) -> BoxFuture<'static, Result<()>> {
+        let run = self.script("remove_dir_all", command::REMOVE_DIR_ALL, &[path.as_ref()]);
+        Box::pin(async move { run.await.map(drop) })
+    }
+
+    /// Renames `from` to `to`, replacing a file or empty directory at `to`.
+    /// A directory is never moved into `to`. Across filesystems the move is
+    /// a copy and a removal, so it is not atomic, where `std` fails.
+    pub fn rename(
+        &self,
+        from: impl AsRef<str>,
+        to: impl AsRef<str>,
+    ) -> BoxFuture<'static, Result<()>> {
+        let run = self.run("rename", "mv", &["-T"], &[from.as_ref(), to.as_ref()]);
+        Box::pin(async move { run.await.map(drop) })
+    }
+
+    /// Copies the file `from` over `to`, with `from`'s permission bits, and
+    /// returns the bytes copied. A directory at either end is an error.
+    pub fn copy(
+        &self,
+        from: impl AsRef<str>,
+        to: impl AsRef<str>,
+    ) -> BoxFuture<'static, Result<u64>> {
+        let run = self.script("copy", command::COPY, &[from.as_ref(), to.as_ref()]);
+        Box::pin(async move {
+            let output = run.await?;
+            let size = std::str::from_utf8(&output)
+                .ok()
+                .and_then(|s| s.parse().ok());
+            size.ok_or_else(|| Error::unexpected("copy did not report its size"))
+        })
+    }
+
+    /// Sets the permission bits of `path`, following a symbolic link.
+    pub fn set_permissions(
+        &self,
+        path: impl AsRef<str>,
+        permissions: Permissions,
+    ) -> BoxFuture<'static, Result<()>> {
+        // Five digits, or GNU chmod keeps a directory's setuid and setgid bits.
+        let mode = format!("{:05o}", permissions.mode());
+        let run = self.run("set_permissions", "chmod", &[], &[&mode, path.as_ref()]);
+        Box::pin(async move { run.await.map(drop) })
     }
 }
 

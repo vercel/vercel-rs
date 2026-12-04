@@ -3729,3 +3729,280 @@ async fn a_sessions_network_policy_changes_only_that_session() {
         .unwrap_err();
     assert!(matches!(err, Error::UnexpectedResponse(_)), "{err}");
 }
+
+/// A finished run that printed `out` and `err` and exited with `code`.
+fn ran(out: &[u8], err: &[u8], code: u64) -> Reply {
+    stream(&[record(None), stdout(out), stderr(err), record(Some(code))])
+}
+
+/// The program and arguments of the last command run.
+fn last_command(api: &Api) -> (String, Vec<String>) {
+    let body = api.last().body;
+    let args = body["args"].as_array().unwrap().iter();
+    let args = args.map(|arg| arg.as_str().unwrap().to_owned()).collect();
+    (body["command"].as_str().unwrap().to_owned(), args)
+}
+
+/// For a script, `sh -c <script> sh` and then its arguments.
+fn script_args(api: &Api) -> Vec<String> {
+    let (program, args) = last_command(api);
+    assert_eq!(
+        (program.as_str(), args[0].as_str(), args[2].as_str()),
+        ("sh", "-c", "sh")
+    );
+    args[3..].to_vec()
+}
+
+// @lat: [[tests#vercel-sandbox#Command-backed file calls run one command each]]
+#[tokio::test]
+async fn command_backed_file_calls_run_one_command_each() {
+    let (api, sandbox) = sandbox_api(|request, _| {
+        let script = request.body["args"][1].as_str().unwrap_or_default();
+        match request.body["command"].as_str().unwrap() {
+            "stat" => ran(b"41ed 4096 1000 1001 10 20\n", b"", 0),
+            "sh" if script.starts_with("ls") => ran(b"f\0b\0d\0a\0l\0.hidden\0", b"", 0),
+            "sh" if script.starts_with("cp") => ran(b"12", b"", 0),
+            _ => ran(b"", b"", 0),
+        }
+    })
+    .await;
+    let fs = sandbox.fs();
+
+    let meta = fs.metadata("d").await.unwrap();
+    assert!(meta.is_dir() && !meta.is_file());
+    assert_eq!((meta.len(), meta.uid(), meta.gid()), (4096, 1000, 1001));
+    assert_eq!(meta.permissions().mode(), 0o755);
+    assert_eq!(meta.modified(), UNIX_EPOCH + Duration::from_secs(20));
+    assert_eq!(
+        api.last().body,
+        json!({
+            "command": "stat",
+            "args": ["-L", "-c", "%f %s %u %g %X %Y", "--", "d"],
+            "env": { "LC_ALL": "C" },
+            "sudo": false,
+            "wait": true,
+            "logs": true,
+        })
+    );
+    fs.symlink_metadata("-l").await.unwrap();
+    let stat = ["-c", "%f %s %u %g %X %Y", "--", "-l"];
+    assert_eq!(
+        last_command(&api),
+        ("stat".to_owned(), stat.map(String::from).to_vec())
+    );
+    assert!(fs.try_exists("d").await.unwrap());
+
+    let mut list = fs.read_dir("dir").await.unwrap();
+    let mut entries = Vec::new();
+    while let Some(entry) = list.next_entry().await.unwrap() {
+        entries.push(entry);
+    }
+    let listed: Vec<_> = entries.iter().map(|e| (e.file_name(), e.path())).collect();
+    assert_eq!(
+        listed,
+        [("b", "dir/b"), ("a", "dir/a"), (".hidden", "dir/.hidden")]
+    );
+    assert!(entries[1].file_type().is_dir() && entries[2].file_type().is_symlink());
+    assert_eq!(script_args(&api), ["dir"]);
+
+    let ran = |program: &str, args: &[&str]| {
+        assert_eq!(
+            last_command(&api),
+            (
+                program.to_owned(),
+                args.iter().map(|a| a.to_string()).collect::<Vec<_>>()
+            )
+        );
+    };
+    fs.remove_file("x").await.unwrap();
+    ran("rm", &["--", "x"]);
+    fs.remove_dir("x").await.unwrap();
+    ran("rmdir", &["--", "x"]);
+    fs.rename("a", "b").await.unwrap();
+    ran("mv", &["-T", "--", "a", "b"]);
+    let setuid = vercel_sandbox::Permissions::from_mode(0o4755);
+    fs.set_permissions("x", setuid).await.unwrap();
+    ran("chmod", &["--", "04755", "x"]);
+
+    fs.remove_dir_all("x").await.unwrap();
+    assert_eq!(script_args(&api), ["x"]);
+    assert_eq!(fs.copy("a", "b").await.unwrap(), 12);
+    assert_eq!(script_args(&api), ["a", "b"]);
+
+    // A `with_current_dir` directory is where the command runs.
+    fs.with_current_dir("/work").remove_file("x").await.unwrap();
+    assert_eq!(api.last().body["cwd"], "/work");
+
+    // Empty paths are refused before anything is sent.
+    let before = api.requests().len();
+    assert!(is_invalid(&fs.remove_file("").await.unwrap_err()));
+    assert!(is_invalid(&fs.rename("a", "").await.unwrap_err()));
+    assert!(is_invalid(&fs.copy("", "b").await.unwrap_err()));
+    assert!(is_invalid(&fs.metadata("").await.unwrap_err()));
+    assert!(is_invalid(&fs.read_dir("").await.unwrap_err()));
+    assert_eq!(api.requests().len(), before);
+
+    // The futures own what they need.
+    fn shared<T: Send + Sync + 'static>() {}
+    shared::<vercel_sandbox::Metadata>();
+    shared::<vercel_sandbox::ReadDir>();
+    let fs = sandbox.current_session().unwrap().fs();
+    let path = String::from("p");
+    let exists = fs.try_exists(&path);
+    let meta = fs.metadata(&path);
+    let link = fs.symlink_metadata(&path);
+    let list = fs.read_dir(&path);
+    let removes = [
+        fs.remove_file(&path),
+        fs.remove_dir(&path),
+        fs.remove_dir_all(&path),
+    ];
+    let rename = fs.rename(&path, &path);
+    let copy = fs.copy(&path, &path);
+    let chmod = fs.set_permissions(&path, setuid);
+    drop((fs, sandbox, path));
+    assert!(tokio::spawn(exists).await.unwrap().unwrap());
+    tokio::spawn(meta).await.unwrap().unwrap();
+    tokio::spawn(link).await.unwrap().unwrap();
+    tokio::spawn(list).await.unwrap().unwrap();
+    for remove in removes {
+        tokio::spawn(remove).await.unwrap().unwrap();
+    }
+    tokio::spawn(rename).await.unwrap().unwrap();
+    tokio::spawn(copy).await.unwrap().unwrap();
+    tokio::spawn(chmod).await.unwrap().unwrap();
+}
+
+// @lat: [[tests#vercel-sandbox#File failures are told apart as std reports them]]
+#[tokio::test]
+async fn file_failures_are_told_apart_as_std_reports_them() {
+    let (_api, sandbox) = sandbox_api(|request, _| match request.path.as_str() {
+        FS_MKDIR => {
+            let message = match request.body["path"].as_str().unwrap() {
+                "d" => "error creating directory: /tmp/t/d: File exists",
+                _ => "error creating directory: No such file or directory",
+            };
+            reply(
+                400,
+                json!({ "error": { "code": "file_error", "message": message } }),
+            )
+        }
+        _ => match request.body["command"].as_str().unwrap() {
+            "rm" => ran(
+                b"",
+                b"rm: cannot remove 'x': No such file or directory\n",
+                1,
+            ),
+            "rmdir" => ran(
+                b"",
+                b"rmdir: failed to remove 'd': Directory not empty\n",
+                1,
+            ),
+            "stat" if request.body["args"][4] == "nope" => ran(
+                b"",
+                b"stat: cannot statx 'nope': No such file or directory\n",
+                1,
+            ),
+            "stat" if request.body["args"][4] == "f/x" => {
+                ran(b"", b"stat: cannot statx 'f/x': Not a directory\n", 1)
+            }
+            "stat" if request.body["args"][4] == "gone" => reply(404, error_json("not_found")),
+            "stat" => ran(b"garbage\n", b"", 0),
+            _ => ran(b"", b"", 2),
+        },
+    })
+    .await;
+    let fs = sandbox.fs();
+    use std::io::ErrorKind;
+
+    let err = fs.remove_file("x").await.unwrap_err();
+    assert!(err.is_not_found());
+    assert_eq!(err.io_error_kind(), Some(ErrorKind::NotFound));
+    assert!(
+        matches!(
+            err,
+            Error::Fs {
+                op: "remove_file",
+                ..
+            }
+        ),
+        "{err:?}"
+    );
+    assert_eq!(
+        err.to_string(),
+        "remove_file failed: rm: cannot remove 'x': No such file or directory"
+    );
+
+    let err = fs.remove_dir("d").await.unwrap_err();
+    assert!(!err.is_not_found());
+    assert_eq!(err.io_error_kind(), Some(ErrorKind::DirectoryNotEmpty));
+
+    assert!(!fs.try_exists("nope").await.unwrap());
+    assert!(fs.metadata("nope").await.unwrap_err().is_not_found());
+    let err = fs.try_exists("f/x").await.unwrap_err();
+    assert_eq!(err.io_error_kind(), Some(ErrorKind::NotADirectory));
+    let err = fs.metadata("f").await.unwrap_err();
+    assert!(matches!(err, Error::UnexpectedResponse(_)), "{err:?}");
+    // A session that is not found is an error, not a missing file.
+    let err = fs.try_exists("gone").await.unwrap_err();
+    assert_eq!(err.status(), Some(http::StatusCode::NOT_FOUND));
+
+    // With nothing on stderr the exit status is the message.
+    let err = fs.rename("a", "b").await.unwrap_err();
+    assert_eq!(err.io_error_kind(), Some(ErrorKind::Other));
+    assert!(
+        err.to_string().ends_with("exited with exit status: 2"),
+        "{err}"
+    );
+
+    // A native call's `file_error` is read the same way.
+    let err = fs.create_dir("d").await.unwrap_err();
+    assert_eq!(err.io_error_kind(), Some(ErrorKind::AlreadyExists));
+    assert!(
+        matches!(err, Error::Api(_)) && !err.is_not_found(),
+        "{err:?}"
+    );
+    let err = fs.create_dir("a/b").await.unwrap_err();
+    assert!(err.is_not_found(), "{err:?}");
+    let other = Error::InvalidInput("x".into());
+    assert_eq!(other.io_error_kind(), None);
+}
+
+// @lat: [[tests#vercel-sandbox#Command-backed file calls resolve cwd per attempt]]
+#[tokio::test]
+async fn command_backed_file_calls_resolve_cwd_per_attempt() {
+    let api = Api::start(|request, n| match request.method.as_str() {
+        "GET" if n > 0 => {
+            let mut sandbox = sandbox_json("sbx_2", "running");
+            sandbox["session"]["cwd"] = json!("/app");
+            reply(200, sandbox)
+        }
+        "GET" => {
+            let mut sandbox = sandbox_json("sbx_1", "running");
+            sandbox["sandbox"].as_object_mut().unwrap().remove("cwd");
+            sandbox["session"].as_object_mut().unwrap().remove("cwd");
+            reply(200, sandbox)
+        }
+        _ if request.path.contains("/sbx_1/") => reply(410, error_json("sandbox_stopped")),
+        _ => ran(b"", b"", 0),
+    })
+    .await;
+    let sandbox = client(&api).get("preview").await.unwrap();
+    sandbox.fs().remove_file("x").await.unwrap();
+    let commands: Vec<_> = api
+        .requests()
+        .into_iter()
+        .filter(|r| r.method == "POST")
+        .map(|r| (r.path, r.body.get("cwd").cloned()))
+        .collect();
+    assert_eq!(
+        commands,
+        [
+            (
+                "/v2/sandboxes/sessions/sbx_1/cmd".to_owned(),
+                Some(json!("/vercel/sandbox"))
+            ),
+            ("/v2/sandboxes/sessions/sbx_2/cmd".to_owned(), None),
+        ]
+    );
+}

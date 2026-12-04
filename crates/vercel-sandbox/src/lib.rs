@@ -13,8 +13,8 @@
 //! </div>
 //!
 //! This version manages sandboxes and their sessions, runs commands in them,
-//! writes their input and reads their output as it is written, and reads and
-//! writes files. Listing, removing and renaming files is not implemented yet.
+//! writes their input and reads their output as it is written, and reads,
+//! writes, lists, inspects, removes, renames and copies files.
 //!
 //! ```no_run
 //! # async fn run() -> vercel_sandbox::Result<()> {
@@ -61,7 +61,7 @@
 //! | Streams | [`ListSandboxes`] and [`ListSessions`] over every item; [`ListPages`] and [`SessionPages`] over pages |
 //! | Commands | [`Command`], [`Child`], [`Output`], [`ExitStatus`], [`Signal`], [`CommandInfo`] |
 //! | Command input and output | [`Stdio`], [`ChildStdin`], [`ChildStdout`], [`ChildStderr`], [`OutputStream`] |
-//! | Files | [`Fs`], [`File`], [`WriteFiles`] |
+//! | Files | [`Fs`], [`File`], [`WriteFiles`]; [`Metadata`], [`FileType`], [`Permissions`], [`ReadDir`], [`DirEntry`] |
 //! | Errors | [`enum@Error`] and the [`Result`] alias |
 //! | Request builders | [`ops`]: one per operation, finished with `.send().await` or just `.await` |
 //!
@@ -172,6 +172,9 @@
 //! [`Sandbox::fs`] and [`Session::fs`] return an [`Fs`], whose methods are
 //! named and shaped like `tokio::fs` functions, on POSIX paths in the
 //! sandbox. Relative paths resolve against the session's working directory.
+//! Reads, writes and `mkdir` are native requests; the other calls each run
+//! one command, and [`Error::io_error_kind`] tells their failures apart as
+//! `std::fs` would.
 //!
 //! ```no_run
 //! # async fn run(sandbox: vercel_sandbox::Sandbox) -> Result<(), Box<dyn std::error::Error>> {
@@ -188,6 +191,14 @@
 //! let local = tokio::fs::File::open("data.bin").await?;
 //! let len = local.metadata().await?.len();
 //! fs.write_from("data.bin", len, local).await?;
+//!
+//! let mut entries = fs.read_dir(".").await?;
+//! while let Some(entry) = entries.next_entry().await? {
+//!     if entry.file_type().is_file() {
+//!         println!("{}: {} bytes", entry.path(), fs.metadata(entry.path()).await?.len());
+//!     }
+//! }
+//! fs.remove_file("data.bin").await?;
 //! # Ok(()) }
 //! ```
 //!
@@ -251,7 +262,7 @@ mod types;
 
 pub use client::{SandboxClient, SandboxClientBuilder};
 pub use error::{Error, Result};
-pub use fs::{File, Fs, WriteFiles};
+pub use fs::{DirEntry, File, FileType, Fs, Metadata, Permissions, ReadDir, WriteFiles};
 pub use handle::{GetOrCreateSandbox, Sandbox, Session};
 pub use network_policy::{NetworkPolicy, NetworkPolicyInfo};
 pub use pages::{ListPage, ListPages, ListSandboxes, ListSessions, SessionPage, SessionPages};
