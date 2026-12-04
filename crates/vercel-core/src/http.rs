@@ -97,6 +97,11 @@ fn configured_builder(tls_config: &TlsConfig, timeout: Duration) -> Result<reqwe
         .connect_timeout(DEFAULT_CONNECT_TIMEOUT)
         .pool_idle_timeout(Duration::from_secs(60))
         .pool_max_idle_per_host(32);
+    // reqwest's 30 s `TCP_USER_TIMEOUT` overrides its keepalive on Linux, and
+    // a response that sends nothing for 30 s was cut off, as long command
+    // waits do. Keepalive alone still notices a dead peer within a minute.
+    #[cfg(any(target_os = "android", target_os = "fuchsia", target_os = "linux"))]
+    let builder = builder.tcp_user_timeout(None);
     tls::configure(builder, tls_config)
 }
 
