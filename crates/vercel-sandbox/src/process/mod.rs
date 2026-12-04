@@ -15,6 +15,7 @@ use http::Method;
 
 pub use child::Child;
 pub use command::Command;
+pub(crate) use command::ResolveCwd;
 pub use stdin::ChildStdin;
 pub use stdio::{ChildStderr, ChildStdout, OutputStream, Stdio};
 pub use types::{CommandInfo, ExitStatus, Output, Signal};

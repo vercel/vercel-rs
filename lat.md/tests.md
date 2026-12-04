@@ -906,6 +906,22 @@ A write that finds the session gone resumes the sandbox and sends the archive ag
 
 A read or write whose response does not arrive within the client's timeout fails promptly with `Error::Timeout`.
 
+### Command-backed file calls run one command each
+
+Each command-backed `Fs` call runs one command under `LC_ALL=C`, with `--` before its paths and a `with_current_dir` directory as `cwd`.
+
+Output is read as metadata, a listing read with `next_entry` in output order, or a size; empty paths are refused unsent; the futures are `Send + 'static`.
+
+### Command-backed file calls resolve cwd per attempt
+
+A command sent before a resume carries the fallback `cwd` when the session's is unknown; the retry after the resume, whose session reports one, sends none, so relative paths follow the new session as reads do.
+
+### File failures are told apart as std reports them
+
+A failed command is `Error::Fs` carrying its stderr and the `io::ErrorKind` that stderr names; a native `file_error` gets a kind from its message too ([[sandbox#Rust Design#File API]]).
+
+A missing path is `is_not_found`; `DirectoryNotEmpty` and `NotADirectory` are told apart; empty stderr is `Other` with the exit status as the message; `try_exists` is `false` only for a missing path, and a session that is not found is an error.
+
 ### File futures are Send and static
 
 `Fs`, `File` and `WriteFiles` are `Send + Sync + 'static`, and every file future runs on `tokio::spawn` after its handle and arguments are dropped.

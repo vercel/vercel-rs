@@ -11,8 +11,8 @@ Rust SDK for Vercel Sandbox: isolated microVMs for running untrusted code.
 > upgrading. Report problems in [GitHub issues](https://github.com/vercel/vercel-rs/issues).
 
 This version manages sandboxes and their sessions, runs commands in them,
-writes their input and reads their output as it is written, and reads and
-writes files. Listing, removing and renaming files is not implemented yet.
+writes their input and reads their output as it is written, and reads,
+writes, lists, inspects, removes, renames and copies files.
 
 ## Manage sandboxes
 
@@ -119,7 +119,9 @@ async fn run(sandbox: Sandbox) -> Result<(), Box<dyn std::error::Error>> {
 ## Read and write files
 
 `sandbox.fs()` has methods named and shaped like `tokio::fs` functions, on
-POSIX paths in the sandbox. Transfers stream in both directions.
+POSIX paths in the sandbox. Transfers stream in both directions. Listing,
+metadata, removing, renaming, copying and permissions each run one command in
+the sandbox.
 
 ```rust,no_run
 use vercel_sandbox::Sandbox;
@@ -138,6 +140,13 @@ async fn run(sandbox: Sandbox) -> Result<(), Box<dyn std::error::Error>> {
     // Or stream one of a known size from any `AsyncRead`.
     let body: &[u8] = b"abc";
     fs.write_from("data.bin", 3, body).await?;
+
+    let mut entries = fs.read_dir("src").await?;
+    while let Some(entry) = entries.next_entry().await? {
+        println!("{} {}", entry.file_name(), entry.file_type().is_dir());
+    }
+    fs.rename("data.bin", "data.old").await?;
+    fs.remove_dir_all("src").await?;
     Ok(())
 }
 ```
