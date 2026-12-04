@@ -284,8 +284,10 @@ impl Fs {
     /// [`Error::Io`]. Missing parent directories are created, and the mode is
     /// `0o644`.
     ///
-    /// The reader cannot be read twice, so a stopped sandbox is resumed before
-    /// the upload starts, but a session lost during it is an error.
+    /// The reader cannot be read twice, so a sandbox is resumed before the
+    /// upload only if its handle already knows it has stopped; a session the
+    /// upload itself finds gone is an error, as
+    /// [`is_session_gone`](Error::is_session_gone) tells.
     /// Waiting on `reader` counts toward the transfer timeout: a reader that
     /// yields nothing for that long fails the write with [`Error::Timeout`].
     pub fn write_from(

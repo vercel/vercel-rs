@@ -41,6 +41,11 @@ enum ProjectIn {
     ListQuery(Option<String>),
 }
 
+/// How fast an upload's receiver is assumed, at worst, to finish with it
+/// after the last byte: an archive written to disk may still be flushing.
+/// Not measured; the rate vercel-blob measured for storing a body.
+const UPLOAD_PROCESSING_RATE: u64 = 8 * 1024 * 1024;
+
 /// Which failed attempts are tried again.
 #[derive(Clone, Copy)]
 pub(crate) enum Retries {
@@ -241,7 +246,9 @@ impl SandboxClient {
 
     /// Sends `call` once with `body`, a stream of `content_type`, and reads
     /// the response. It fails once `idle` passes with no bytes sent and no
-    /// response; a failure of the body's source is returned as is.
+    /// response, plus, after the whole body is sent, a second per
+    /// [`UPLOAD_PROCESSING_RATE`] bytes for the server to finish with it; a
+    /// failure of the body's source is returned as is.
     pub(crate) async fn upload(
         &self,
         call: ApiCall,
@@ -252,7 +259,7 @@ impl SandboxClient {
     ) -> Result<()> {
         let credentials = self.credentials().await?;
         let prepared = self.prepare(&credentials, call.no_timeout())?;
-        let activity = Activity::new();
+        let activity = Activity::new().with_processing_rate(UPLOAD_PROCESSING_RATE);
         let (body, mut failed) = RequestBody::wrap(body, None, activity.clone(), None);
         let request = prepared
             .request_with(&credentials, "application/json", content_type)
