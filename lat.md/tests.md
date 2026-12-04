@@ -666,6 +666,38 @@ A longer time limit extends the running session by the difference before the `PA
 
 A status in the reply beats the remembered session's. The last of `network_id` and `clear_network_id` wins. A session that is ending does not block the save, other failures do; a stopped sandbox is not resumed.
 
+### Network policies are checked as vercel-py checks them
+
+Policies the API would refuse fail as `InvalidInput` before sending.
+
+That covers an empty transform list, a match with no dimension, a response status outside 200 to 599, a body with 204, 205 or 304, a header name repeated in any case (in a response or a transform), a proxy-managed header (`connection`, `content-length`, `keep-alive`, `proxy-connection`, `trailer`, `transfer-encoding`, `upgrade`), a body with an empty content type, a `content-type` header beside a body, and a forward URL that is not `https` or has credentials, a query or a fragment.
+
+### Network policies serialize to the wire shape
+
+Allow-all and deny-all are `{mode}`; a custom policy has no `mode`, only `allow` (a domain map of rules with `match`, `transform`, `forwardURL` or `response`) and `subnets` when set. `Debug` hides injected header values.
+
+### Network policies read back in every reported shape
+
+The redacted shape (`allowedDomains`, rule summaries, CIDR lists) and the authored one echoed back both decode, with vercel-py's alternative spellings; rule domains join the allowed ones.
+
+A `null` spelling falls back to the other, unknown dimensions are `Unknown` and repeats merge; the legacy `default-allow` and `default-deny` read as `AllowAll` and `DenyAll`; other unknown modes and malformed policies are `NetworkPolicyInfo::Unknown`.
+
+### Network policies are sent and read back
+
+Create, fork, get-or-create and update send `networkPolicy`; a sandbox without its own policy reports its session's; an invalid policy sends nothing from any builder.
+
+A policy in a response that this version cannot read is `NetworkPolicyInfo::Unknown`, and the rest of the response still decodes.
+
+### Update applies a network policy to the live session first
+
+The live POST comes after the extension and before the `PATCH`, and its session is kept; stopping, stopped, failed and aborted sessions are skipped.
+
+Any failure saves nothing and never resumes, even a `410` from a session that has ended since it was fetched ([[sandbox#Rust Design#Network Policy]]).
+
+### A session's network policy changes only that session
+
+`Session::update_network_policy` posts the policy to `…/network-policy`, records the returned session and leaves the sandbox's saved policy alone; an invalid policy or a reply about another session fails.
+
 ### Delete keeps orphan snapshots unless asked
 
 `delete` sends no body and `deleteOrphanSnapshots=true` only when asked; the reply replaces what the handle knew, so the session and routes are gone.

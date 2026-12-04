@@ -8,6 +8,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value};
 use vercel_drives::MountMode;
 
+use crate::network_policy::{self, NetworkPolicyInfo};
 use crate::{Error, Result};
 
 /// The lifecycle status of a sandbox or one of its sessions.
@@ -158,6 +159,8 @@ pub struct SessionInfo {
     pub execution_time_limit: Option<Duration>,
     /// The Secure Compute network it is attached to.
     pub network_id: Option<String>,
+    /// Its network policy.
+    pub network_policy: Option<NetworkPolicyInfo>,
     /// When it was requested.
     pub requested_at: Option<SystemTime>,
     /// When it started running.
@@ -183,6 +186,7 @@ impl SessionInfo {
             vcpus: None,
             execution_time_limit: None,
             network_id: None,
+            network_policy: None,
             requested_at: None,
             started_at: None,
             stopped_at: None,
@@ -195,10 +199,10 @@ impl SessionInfo {
 ///
 /// Fields the API did not report are `None` or empty. `status` is the
 /// session's when a response carries both, and `cwd`, `region`, `memory`,
-/// `vcpus`, `execution_time_limit` and `network_id` are the session's
-/// where the sandbox does not report its own. Such a field is not updated
-/// when the session later changes: read [`session`](Self::session) for the
-/// session's current values.
+/// `vcpus`, `execution_time_limit`, `network_id` and `network_policy` are
+/// the session's where the sandbox does not report its own. Such a field is
+/// not updated when the session later changes: read
+/// [`session`](Self::session) for the session's current values.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct SandboxInfo {
@@ -230,6 +234,10 @@ pub struct SandboxInfo {
     pub execution_time_limit: Option<Duration>,
     /// The Secure Compute network it is attached to.
     pub network_id: Option<String>,
+    /// The network policy of its sessions. The API reports only domains and
+    /// subnets here; a session's [`network_policy`](SessionInfo::network_policy)
+    /// also lists its rules.
+    pub network_policy: Option<NetworkPolicyInfo>,
     /// How long before a session's time limit the
     /// `sandbox.session.expiring` webhook fires.
     pub expiry_notification_lead_time: Option<Duration>,
@@ -273,6 +281,7 @@ impl SandboxInfo {
             vcpus: None,
             execution_time_limit: None,
             network_id: None,
+            network_policy: None,
             expiry_notification_lead_time: None,
             status_updated_at: None,
             created_at: None,
@@ -317,6 +326,9 @@ impl SandboxInfo {
         }
         if self.network_id.is_none() {
             self.network_id.clone_from(&session.network_id);
+        }
+        if self.network_policy.is_none() {
+            self.network_policy.clone_from(&session.network_policy);
         }
         self.session = Some(session);
     }
@@ -512,6 +524,8 @@ pub(crate) struct WireSession {
     timeout: Option<u64>,
     #[serde(default)]
     network_id: Option<String>,
+    #[serde(default, deserialize_with = "network_policy::deserialize_info")]
+    network_policy: Option<NetworkPolicyInfo>,
     #[serde(default)]
     requested_at: Option<u64>,
     #[serde(default)]
@@ -535,6 +549,7 @@ impl From<WireSession> for SessionInfo {
             vcpus: wire.vcpus,
             execution_time_limit: wire.timeout.map(Duration::from_millis),
             network_id: wire.network_id,
+            network_policy: wire.network_policy,
             requested_at: wire.requested_at.map(from_millis),
             started_at: wire.started_at.map(from_millis),
             stopped_at: wire.stopped_at.map(from_millis),
@@ -599,6 +614,8 @@ pub(crate) struct WireSandbox {
     timeout: Option<u64>,
     #[serde(default)]
     network_id: Option<String>,
+    #[serde(default, deserialize_with = "network_policy::deserialize_info")]
+    network_policy: Option<NetworkPolicyInfo>,
     #[serde(default)]
     expiry_notification_lead_time: Option<u64>,
     #[serde(default)]
@@ -718,6 +735,7 @@ pub(crate) fn sandbox_info(wire: WireSandbox, project_id: &str) -> Result<Sandbo
         vcpus: wire.vcpus,
         execution_time_limit: wire.timeout.map(Duration::from_millis),
         network_id: wire.network_id,
+        network_policy: wire.network_policy,
         expiry_notification_lead_time: wire
             .expiry_notification_lead_time
             .map(Duration::from_millis),

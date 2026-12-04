@@ -142,6 +142,26 @@ async fn run(sandbox: Sandbox) -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
+## Network policies
+
+```rust,no_run
+use vercel_sandbox::{CustomNetworkPolicy, NetworkPolicy, NetworkRule, SandboxClient};
+
+async fn run(sandboxes: SandboxClient) -> vercel_sandbox::Result<()> {
+    // Only npm and GitHub; GitHub requests get a token the sandbox never sees.
+    let policy = CustomNetworkPolicy::new()
+        .allow("registry.npmjs.org")
+        .rule("api.github.com", NetworkRule::inject_headers([("authorization", "Bearer ghp_...")]));
+    let sandbox = sandboxes.create().network_policy(policy).await?;
+
+    // Saved for later sessions and applied to the running one first.
+    sandbox.update().network_policy(NetworkPolicy::DenyAll).await?;
+    Ok(())
+}
+```
+
+`info().network_policy` reports a policy without its header values.
+
 ## Credentials
 
 Requests use the Vercel OIDC token of the context (`vercel env pull` locally),

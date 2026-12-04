@@ -1,6 +1,6 @@
 # Sandbox
 
-Vercel Sandbox: how vercel-py's SDK is built, the wire protocol it speaks, the Rust design, and the PR plan. vercel-sandbox implements lifecycle and commands so far.
+Vercel Sandbox: how vercel-py's SDK is built, the wire protocol it speaks, the Rust design, and the PR plan. vercel-sandbox implements lifecycle, network policies, commands and native files so far.
 
 Status: [[architecture#Crates#vercel-sandbox]] implements the items marked done in [[sandbox#Plan]]; everything else here is plan. Wire facts were read from source and must be re-verified against the reference SDK before each is implemented. The command facts were also checked against the live API.
 
@@ -100,7 +100,7 @@ Every endpoint the Python client calls. `{s}` is a session id, `{c}` a command i
 | List sessions | `GET v2/sandboxes/sessions?project=&name=&limit=&cursor=&sortOrder=` | |
 | Stop | `POST …/{s}/stop` | body `{}`; returns `{session, sandbox?}` |
 | Extend timeout | `POST …/{s}/extend-timeout` | `{duration}` |
-| Network policy | `POST …/{s}/network-policy` | body is the policy object; live session only |
+| Network policy | `POST …/{s}/network-policy` | body is the policy object; returns `{session}`; changes only that session |
 | Snapshot | `POST …/{s}/snapshot` | `{expiration}` or no body; returns `{snapshot, session}` |
 | List snapshots | `GET v2/sandboxes/snapshots?project=&name=&limit=&cursor=&sortOrder=` | |
 | Get / delete snapshot | `GET` / `DELETE v2/sandboxes/snapshots/{id}` | |
@@ -129,10 +129,20 @@ Create, fork and update share one set of camelCase fields; the client adds no de
 - `mounts` is `{"/abs/path": {drive, mode: "read-write" | "snapshot"}}`. Client checks: at most 4, absolute canonical paths of at most 256 characters, not `/`, `/run/cell` or `/run/vercel/share`, no path an ancestor of another, each Drive once, Drives in the sandbox's project and all in one region equal to an explicit `region`.
 - Fork: the same overrides plus `image`; no `projectId`, `source` or `credentials`.
 - Update: no `name`, `image` or `credentials`; adds `currentSnapshotId`. `networkId` and `keepLastSnapshots` may be explicit `null` to clear; `mounts: {}` removes all mounts. The region fallback from client options does not apply.
-- Update first acts on the live session: a larger timeout extends a `running` session by the difference (a 410 or `sandbox_stopping` is ignored); a network policy is posted to a live session and a failure aborts before the PATCH.
+- Update first acts on the current session: a larger timeout extends a `running` session by the difference (a 410 or `sandbox_stopping` is ignored); then a network policy is posted to the session unless it is `stopping`, `stopped`, `aborted` or `failed` (so also when `pending`, `snapshotting` or without a status), and any failure aborts before the PATCH. The PATCH carries the policy too.
 - Snapshot expiration is 0 or between 1 and 3650 days.
 
-Network policy is `{mode: "allow-all" | "deny-all"}`, or for custom policies `{allow: {domain: [rule]}, subnets?: {allow?, deny?}}` with no `mode`. A rule has exactly one of `transform: [{headers}]`, `forwardURL`, or `response: {statusCode, headers?, body?, contentType?}`, and an optional `match: {path?, method?, queryString?, headers?}` whose matchers are one of `{exact}`, `{startsWith}`, `{regex}`. Policies read back in a different, redacted shape (`allowedDomains`, `injectionRules`, `forwardRules`, `responseRules`, CIDR lists).
+#### Network Policy
+
+The `networkPolicy` body field and the live endpoint's body: a mode, or a domain map of rules. Responses report it in a redacted shape without header or matcher values.
+
+- Sent: `{mode: "allow-all" | "deny-all"}`, or for custom policies `{allow: {domain: [rule]}, subnets?: {allow?: [cidr], deny?: [cidr]}}` with no `mode`. A domain with `[]` is allowed without rules; domains may be wildcards (`*.vercel.com`); denied CIDRs beat everything allowed.
+- A rule has exactly one of `transform: [{headers?: {name: value}}]` (non-empty), `forwardURL` (`https` only, which the API enforces with `400 bad_request`; no credentials, query or fragment), or `response: {statusCode, headers?, body?, contentType?}`, and an optional `match: {path?, method?: [..], queryString?: [kv], headers?: [kv]}`. A `kv` is `{key?, value?}`, at least one set; a matcher is one of `{exact}`, `{startsWith}`, `{regex}`. A domain's rules are tried in order and the first match wins.
+- vercel-py's client checks: one rule kind; a request match with at least one dimension and no empty list; a key or a value per `kv`; status 200 to 599; no body for 204, 205, 304; `contentType` whenever there is a body; response header names unique case-insensitively and none of `connection`, `content-length`, `transfer-encoding`. Domains, CIDRs, URLs and regexes are not checked.
+- Read back (`networkPolicy` on sandboxes and sessions; live, a sandbox reported only domains and CIDRs and its session also the rule summaries): `{mode: "allow-all" | "deny-all"}`, or `{mode: "custom", allowedDomains?, allowedCIDRs?, deniedCIDRs?, injectionRules?: [{domain, headerNames?, matchDimensions?}], forwardRules?: [{domain, forwardURL, matchDimensions?}], responseRules?: [{domain, statusCode, matchDimensions?}]}`. `matchDimensions` are `path`, `method`, `queryString` (or `query`) and `headers`, each once.
+- vercel-py also reads `forwardingRules`, `forwardUrl`, injection `headers` (keys only; not together with `headerNames`), and the authored shape echoed back (any `allow` or `subnets` key; `allow` a domain map or a domain list). Rule domains count as allowed. Any other `mode`, including the API's legacy `default-allow` and `default-deny`, and any malformed field fail the whole response.
+- Observed live (2026-12-03): `POST …/sessions/{id}/network-policy` also saves the policy on the sandbox, and answers with only `session`; on a stopped session it is `410 sandbox_stopped`. A `PATCH` does not change the running session. Rules without a `match` have no `matchDimensions`; a sandbox without a policy reports `null`.
+- Observed live, enforcement: a domain that is not allowed fails at DNS; plain HTTP is reset even for allowed domains under a custom policy; a rule's domain must resolve before it applies. A forward rule appends the request's path and query to the URL's path and adds `Vercel-Forwarded-*` headers and a `Vercel-Sandbox-Oidc-Token`. The API also refuses the forward URLs, empty matches and bodies with 204 that the client does, but accepts `transform: []`.
 
 ### Commands
 
@@ -246,7 +256,7 @@ sbx.stop().await?;
 
 - **`SandboxClient`**: `Clone + Send + Sync`, built from a `Context`; `create`, `fork`, `get`, `get_or_create`, `resume`, `list`, `session(id)`, `sessions`; later `snapshots`, `snapshot(id)`. Builders end in `.send()` and implement `IntoFuture`.
 - **`Sandbox`**: a cheap-clone handle (client, name, project, and the latest `SandboxInfo`, shared by its clones). `info()`, `refresh()`, `update()`, `stop()`, `delete()`, `session()`, `current_session()`, `sessions()`, `extend_execution_time_limit()`.
-- **`Session`**: pinned to one session id; never resumes. `info()`, `refresh()`, `stop()`, `extend_execution_time_limit()`, and the same `command`, `child`, `children` and `fs` surface as `Sandbox`; later `user`.
+- **`Session`**: pinned to one session id; never resumes. `info()`, `refresh()`, `stop()`, `extend_execution_time_limit()`, `update_network_policy()`, and the same `command`, `child`, `children` and `fs` surface as `Sandbox`; later `user`.
 - **One execution core**: `Sandbox` and `Session` each wrap an internal `Target` (resuming or pinned) that `Command` holds, so the surface is written once; `User` will add a user-wrapping target; `Fs` holds one too.
 - **No scope cleanup**: Rust has no async drop and [[runtime#Runtime Compatibility Rules]] forbids hidden spawns, so nothing stops or deletes a sandbox on drop; callers call `stop()` and `delete()`.
 - **Mounts** take [[crates/vercel-drives/src/types.rs#DriveMount]]; regions are vercel-core's `Region`, re-exported as `vercel_sandbox::Region` and shared with vercel-drives. The Drives crate is re-exported as `vercel_sandbox::vercel_drives`, its items and Drive operations are not.
@@ -265,7 +275,21 @@ What vercel-sandbox does today beyond one request per call: waiting for a new sa
 - **Identity checks**: a session response for another id than the one asked for is `Error::UnexpectedResponse`.
 - **Not carried over from vercel-py**: private `__*` parameters and `__includeSystemRoutes`, the per-call project override (handles use their sandbox's project), and the `VERCEL_SANDBOX_TELEMETRY_DISABLED` opt-out (the `User-Agent` comes from vercel-core).
 - **Differs from vercel-py, undecided**: each attempt has the pool's 60 s timeout and a timed-out attempt is retried, where vercel-py has no read timeout; a create or resume slower than that would be sent again. A numeric `Retry-After` replaces the backoff, as in [[drives#Retries]], where vercel-py adds it.
-- **Not yet supported**: network policy, and snapshot source, expiration, retention and `currentSnapshotId` ([[sandbox#Plan]]).
+- **Not yet supported**: snapshot source, expiration, retention and `currentSnapshotId` ([[sandbox#Plan]]).
+
+### Network Policy
+
+Typed policies built from enums and builders, checked when sent, and a separate redacted readback type; built in `network_policy` ([[sandbox#Wire Protocol#Sandbox Bodies#Network Policy]]).
+
+- **Input**: [[crates/vercel-sandbox/src/network_policy.rs#NetworkPolicy]] is `AllowAll`, `DenyAll` or `Custom(CustomNetworkPolicy)`; the builder has `allow(domain)`, `rule(domain, rule)`, `allow_subnet`, `deny_subnet`. Every config builder has `.network_policy(..)`.
+- **Rules**: `NetworkRule::inject_headers`, `transform([HeaderTransform])`, `forward(url)` or `respond(ProxyResponse)`, then `.when(RequestMatch)`. One kind per rule, a key or value per pair and `contentType` with a body (`ProxyResponse::body(content_type, body)`) hold by construction.
+- **Checks at send**: what types cannot hold (an empty transform list, a match with no dimension, the status and header rules (the firewall docs also forbid `keep-alive`, `proxy-connection`, `trailer` and `upgrade`, which vercel-py lets through), header names repeated in any case, a `content-type` header beside a body or an empty content type with one, a forward URL that is not `https` or has credentials, a query or a fragment) is `Error::InvalidInput` before any request. Status is `http::StatusCode` and methods `http::Method`.
+- **Wire format**: requests are built as JSON by hand alongside their checks; an all-optional private `Deserialize` struct reads every reported shape. The public types derive neither, so serde is not part of their API.
+- **Secrets**: injected header values are plain `String`s, like env values and Git passwords; `Debug` prints only header names.
+- **Readback**: `network_policy: Option<NetworkPolicyInfo>` on `SandboxInfo` and `SessionInfo`; `Custom` holds domains, optional subnet lists and rule summaries with `MatchDimension`s. The sandbox takes its current session's policy where it reports none, like the other session fields ([[sandbox#Rust Design#Lifecycle]]). A policy this version cannot read, such as a new mode or a field of the wrong type, is `NetworkPolicyInfo::Unknown` rather than failing the response, unlike vercel-py; an unknown match dimension is `MatchDimension::Unknown`.
+- **Legacy modes**: observed live, the API accepts `default-allow` and `default-deny` and reports them back at sandbox level, while sessions report `allow-all` and `deny-all`; they decode as `AllowAll` and `DenyAll`.
+- **Readback leniency**: `null` lists and fields count as absent, so `null` under one spelling (`forwardRules`, `forwardURL`) falls back to the other; repeated dimensions are merged and `headerNames` wins over `headers`. Rules in an echoed authored shape are checked to be objects but not validated as vercel-py does; echoed domains come back sorted, since JSON objects decode sorted here.
+- **Live**: [[crates/vercel-sandbox/src/handle.rs#Session#update_network_policy]] posts to that session and records it; observed live, the API also saves the policy on the sandbox, so later sessions start with it. `Sandbox::update()` posts to the current session first, under vercel-py's status rules, and keeps the returned session. A live post that fails fails the update before the `PATCH`, as in vercel-py and the TS SDK, even when the session is ending (`410`, or `422 sandbox_stopping`): unlike a missed extension, a missed policy may leave a replacement session running under the old one. If the `PATCH` then fails, the live session keeps the policy. There is no `Sandbox::update_network_policy`: vercel-py deprecated it; use `update()` or `sandbox.session().await?.update_network_policy(..)`. `update()` still needs the `PATCH` as well, since only the live post changes the running session and only the `PATCH` reaches a sandbox without one.
 
 ### Process API
 
@@ -373,13 +397,14 @@ How the native calls in `fs/` send requests and stream bodies, using vercel-core
 
 ### Internal Structure
 
-Modules mirror vercel-drives where the concerns match, with one directory per subsystem. The first four groups exist, `fs/` in part; the rest is planned.
+Modules mirror vercel-drives where the concerns match, with one directory per subsystem. The first four groups and `network_policy` exist, `fs/` in part; the rest is planned.
 
 - `client`, `request` (credentials, scope, retries, decoding, as in vercel-drives; per-call retry modes, no-timeout long calls and the streamed open), `error`, `pages`, `types`, `mounts`.
 - `ops`: request builders for lifecycle calls; `handle`: both handles, the resume lock and the replay-once wrapper.
 - `process/`: `mod` (the `Target` and the `command`/`child`/`children` entry points), `command` (builder and run stream), `child`, `frames` (CBOR Sequence decoding), `types` (`CommandInfo`, `ExitStatus`, `Output`, `Signal`), `stdio` (`Stdio`, the demultiplexer and readers), `logs` (the logs stream, reconnecting by offsets), `stdin` (`ChildStdin` and its offset protocol).
 - `fs/`: `mod` (the `Fs` surface and `WriteFiles`), `archive` (the streaming tar.gz encoder), `file` (`File`); planned `scripts`, `read_dir`, `metadata`.
-- Planned `network_policy`, `snapshot`, `user/`, and `pty/` behind a `pty` feature.
+- `network_policy`: policy input types, their checks and serialization, and readback decoding.
+- Planned `snapshot`, `user/`, and `pty/` behind a `pty` feature.
 
 ### Dependencies
 
@@ -400,7 +425,7 @@ A stack of PRs, each usable and tested against a scripted local server like verc
 | 0a | vercel-core: hoist project credentials (token, team, project, provider, default chain) out of vercel-drives; Drives keeps its names as aliases (done) | |
 | 0b | vercel-core: move Blob's streaming body and idle-timeout plumbing to core as `transfer` (done) | |
 | 1 | Crate, client, request path, errors; `Sandbox`/`Session` types and handles; create, get, get-or-create, resume, list, update, delete, fork; stop, extend timeout; sessions list; wait-for-running; shared resume; mounts via vercel-drives (done) | 0a |
-| 2 | Network policy types, validation, readback; live update ordering | 1 |
+| 2 | Network policy types, validation, readback; live update ordering (done) | 1 |
 | 3 | Commands: frame decoder, `Command`, `output`, `status`, `spawn`, `wait`, `try_wait`, `kill`, `signal`, list and reattach (done) | 1 |
 | 4 | Output streams: logs endpoint, demultiplexer, `ChildStdout`/`ChildStderr`, reconnect by offsets, `wait_with_output` (done) | 3 |
 | 4.5 | Interrupted-run fallback: a run stream that breaks after its first record continues from the logs endpoint and a waiting GET | 4 |

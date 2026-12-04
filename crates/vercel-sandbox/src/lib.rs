@@ -191,6 +191,28 @@
 //! # Ok(()) }
 //! ```
 //!
+//! # Network policies
+//!
+//! A [`NetworkPolicy`] says what a sandbox may reach: everything, nothing,
+//! or listed domains and subnets ([`CustomNetworkPolicy`]). Per-domain
+//! [`NetworkRule`]s add headers to requests (so credentials stay outside the
+//! sandbox), forward them, or answer them from the proxy.
+//!
+//! ```no_run
+//! # async fn run(sandboxes: vercel_sandbox::SandboxClient) -> vercel_sandbox::Result<()> {
+//! use vercel_sandbox::{CustomNetworkPolicy, NetworkPolicy, NetworkRule};
+//!
+//! let github = CustomNetworkPolicy::new()
+//!     .allow("registry.npmjs.org")
+//!     .rule("api.github.com", NetworkRule::inject_headers([("authorization", "Bearer ghp_...")]));
+//! let sandbox = sandboxes.create().network_policy(github).await?;
+//! println!("{:?}", sandbox.info().network_policy); // header values are not reported
+//!
+//! // Saved for later sessions, and applied to the running one first.
+//! sandbox.update().network_policy(NetworkPolicy::DenyAll).await?;
+//! # Ok(()) }
+//! ```
+//!
 //! # Credentials
 //!
 //! Requests use the context's Vercel OIDC token, for the project and team it
@@ -219,6 +241,7 @@ mod error;
 mod fs;
 mod handle;
 mod mounts;
+mod network_policy;
 pub mod ops;
 mod pages;
 mod process;
@@ -229,6 +252,11 @@ pub use client::{SandboxClient, SandboxClientBuilder};
 pub use error::{Error, Result};
 pub use fs::{File, Fs, WriteFiles};
 pub use handle::{GetOrCreateSandbox, Sandbox, Session};
+pub use network_policy::{
+    CustomNetworkPolicy, CustomNetworkPolicyInfo, ForwardRuleInfo, HeaderRuleInfo, HeaderTransform,
+    MatchDimension, Matcher, NetworkPolicy, NetworkPolicyInfo, NetworkRule, ProxyResponse,
+    RequestMatch, ResponseRuleInfo,
+};
 pub use pages::{ListPage, ListPages, ListSandboxes, ListSessions, SessionPage, SessionPages};
 pub use process::{
     Child, ChildStderr, ChildStdin, ChildStdout, Command, CommandInfo, ExitStatus, Output,

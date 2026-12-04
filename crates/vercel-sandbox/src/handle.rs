@@ -10,7 +10,9 @@ use serde_json::{Map, Value};
 use crate::ops::{DeleteRequest, ListSessionsRequest, UpdateRequest};
 use crate::request::{ApiCall, check_name};
 use crate::types::{SandboxResponse, SessionResponse, WireSandbox, to_millis};
-use crate::{Error, Result, SandboxClient, SandboxInfo, SessionInfo, Status};
+use crate::{
+    Error, NetworkPolicy, Result, SandboxClient, SandboxInfo, SessionInfo, Status, network_policy,
+};
 
 /// How often a booting sandbox is polled, as in vercel-py.
 const BOOT_POLL_INTERVAL: Duration = Duration::from_millis(500);
@@ -341,6 +343,16 @@ pub(crate) async fn extend_session(
     Ok(response.into_session(id)?.0)
 }
 
+pub(crate) async fn update_session_policy(
+    client: &SandboxClient,
+    id: &str,
+    policy: Map<String, Value>,
+) -> Result<SessionInfo> {
+    let call = session_call(Method::POST, id, Some("network-policy"))?.body(policy);
+    let response: SessionResponse = client.call(call).await?;
+    Ok(response.into_session(id)?.0)
+}
+
 /// A handle to one session: one boot of a sandbox.
 ///
 /// Cheap to clone; clones share what is known about the session
@@ -410,6 +422,21 @@ impl Session {
     ) -> impl Future<Output = Result<SessionInfo>> + Send + 'static + use<> {
         let this = self.clone();
         async move { Ok(this.updated(extend_session(&this.client, &this.id, by).await?)) }
+    }
+
+    /// Replaces the running session's network policy. The API also saves it
+    /// as the sandbox's policy, so later sessions start with it too.
+    /// [`Sandbox::update`] does the same through a sandbox handle.
+    pub fn update_network_policy<P: Into<NetworkPolicy>>(
+        &self,
+        policy: P,
+    ) -> impl Future<Output = Result<SessionInfo>> + Send + 'static + use<P> {
+        let this = self.clone();
+        let body = network_policy::to_json(&policy.into());
+        async move {
+            let session = update_session_policy(&this.client, &this.id, body?).await?;
+            Ok(this.updated(session))
+        }
     }
 }
 
