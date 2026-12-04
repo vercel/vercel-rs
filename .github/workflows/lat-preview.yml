@@ -1,9 +1,11 @@
 # Renders each PR's lat.md changes (against its merge-base) as a static Lat UI
 # with `lat ui build static --git-diff`, adds the workspace's rustdoc (built as
-# docs.rs would) under /rustdoc/, force-updates a one-commit orphan branch
-# `lat-preview-pr/<PR#>` with it (through the Git API, so GitHub signs the
-# commit), waits for Vercel to deploy that branch, and posts/updates a PR
-# comment linking the deployment and the docs of each crate the PR touches.
+# docs.rs would, and annotated with what changed since the merge-base by
+# .github/scripts/rustdoc_diff) under /rustdoc/, force-updates a one-commit
+# orphan branch `lat-preview-pr/<PR#>` with it (through the Git API, so GitHub
+# signs the commit), waits for Vercel to deploy that branch, and posts/updates a
+# PR comment linking the deployment, the rustdoc change index and the docs of
+# each crate the PR touches.
 # Needs no tokens beyond the built-in GITHUB_TOKEN; access control comes from
 # Vercel's deployment protection.
 #
@@ -83,6 +85,23 @@ jobs:
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         if: steps.nightly.outcome == 'success'
 
+      - name: Build merge-base rustdoc
+        id: rustdoc_base
+        if: steps.nightly.outcome == 'success'
+        # Without it the preview carries the plain docs instead of a diff.
+        continue-on-error: true
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          # Shared with the head build below, so dependencies compile once.
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target
+        run: |
+          base=$(git merge-base "$BASE_SHA" HEAD)
+          git worktree add --detach "$RUNNER_TEMP/base" "$base"
+          cd "$RUNNER_TEMP/base"
+          "$GITHUB_WORKSPACE/.github/scripts/build-rustdoc.sh" "$RUNNER_TEMP/base-metadata.json"
+          mv "$CARGO_TARGET_DIR/doc" "$RUNNER_TEMP/rustdoc-base"
+          echo "sha=$base" >> "$GITHUB_OUTPUT"
+
       - name: Build rustdoc
         id: rustdoc
         if: steps.nightly.outcome == 'success'
@@ -90,28 +109,8 @@ jobs:
         continue-on-error: true
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        # Mirrors docs.rs: nightly, the crate's docs.rs features and
-        # rustdoc-args (`--cfg docsrs` for the feature badges), and
-        # -Zrustdoc-map so dependency links point at docs.rs. One cargo doc per
-        # crate, since each has its own feature set; they share target/doc, so
-        # links between workspace crates stay relative.
         run: |
-          cargo metadata --no-deps --format-version 1 --locked > "$RUNNER_TEMP/metadata.json"
-          # rustdoc detects local dependency docs by directory existence at build
-          # time, so reserve every crate's destination before documenting any.
-          jq -r '.packages[].targets[] | select(.kind | index("lib")) | .name' "$RUNNER_TEMP/metadata.json" |
-          while IFS= read -r lib; do mkdir -p "target/doc/$lib"; done
-          jq -r '.packages[] | (.metadata.docs.rs // {}) as $d | [
-              .name,
-              ([if $d["all-features"] then "--all-features" else "--features=\(($d.features // []) | join(","))" end]
-                + if $d["no-default-features"] then ["--no-default-features"] else [] end | join(" ")),
-              (($d["rustdoc-args"] // []) | join(" "))
-            ] | @tsv' "$RUNNER_TEMP/metadata.json" |
-          while IFS=$'\t' read -r name flags args; do
-            # shellcheck disable=SC2086
-            RUSTDOCFLAGS="$args -Zunstable-options --enable-index-page" \
-              cargo +nightly doc -p "$name" $flags --no-deps --locked -Zrustdoc-map
-          done
+          .github/scripts/build-rustdoc.sh "$RUNNER_TEMP/metadata.json"
           git diff --name-only "$BASE_SHA...HEAD" |
             jq -Rnr --slurpfile meta "$RUNNER_TEMP/metadata.json" '
               [inputs] as $files | $meta[0] as $m | $m.packages[]
@@ -120,15 +119,40 @@ jobs:
               | [.name, (.targets[] | select(.kind | index("lib")) | .name)] | @tsv' \
             > "$RUNNER_TEMP/changed-crates.tsv"
 
+      - name: Diff rustdoc against the merge-base
+        id: rustdoc_diff
+        if: steps.rustdoc.outcome == 'success' && steps.rustdoc_base.outcome == 'success'
+        continue-on-error: true
+        env:
+          BASE: ${{ steps.rustdoc_base.outputs.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PYTHONPATH: .github/scripts
+        # Writes a copy of target/doc with the changes marked in place, plus
+        # rdd-index.html listing them. Its first output line is the summary.
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --quiet --require-hashes \
+            -r .github/scripts/rustdoc_diff/requirements.txt
+          "$RUNNER_TEMP/venv/bin/python" -m rustdoc_diff.cli dirs \
+            "$RUNNER_TEMP/rustdoc-base" target/doc -o "$RUNNER_TEMP/rustdoc-diff" \
+            --old-label "${BASE:0:7}" --new-label "${HEAD_SHA:0:7}" \
+            > "$RUNNER_TEMP/rustdoc-diff.txt"
+          cat "$RUNNER_TEMP/rustdoc-diff.txt"
+
       - name: Render Lat preview
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           RUSTDOC: ${{ steps.rustdoc.outcome }}
+          RUSTDOC_DIFF: ${{ steps.rustdoc_diff.outcome }}
         run: |
           mkdir -p "$RUNNER_TEMP/site/lat.md"
           npx --yes lat.md@0.13.12 ui build static \
             "$RUNNER_TEMP/public" --git-diff "$BASE_SHA"
-          if [ "$RUSTDOC" = success ]; then cp -r target/doc "$RUNNER_TEMP/public/rustdoc"; fi
+          if [ "$RUSTDOC_DIFF" = success ]; then
+            cp -r "$RUNNER_TEMP/rustdoc-diff" "$RUNNER_TEMP/public/rustdoc"
+          elif [ "$RUSTDOC" = success ]; then
+            cp -r target/doc "$RUNNER_TEMP/public/rustdoc"
+          fi
           tar -czf "$RUNNER_TEMP/site/lat.md/site.tar.gz" -C "$RUNNER_TEMP/public" .
           echo '{"git":{"deploymentEnabled":{"lat-preview-pr/**":false}}}' > "$RUNNER_TEMP/site/vercel.json"
           cat > "$RUNNER_TEMP/site/lat.md/vercel.json" <<'EOF'
@@ -198,6 +222,7 @@ jobs:
           URL: ${{ steps.vercel.outputs.url }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           RUSTDOC: ${{ steps.rustdoc.outcome }}
+          RUSTDOC_DIFF: ${{ steps.rustdoc_diff.outcome }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           marker='<!-- lat-preview -->'
@@ -207,6 +232,12 @@ jobs:
               printf '[`%s`](%s/rustdoc/%s/), ' "$name" "$url" "$lib"
             done < "$RUNNER_TEMP/changed-crates.tsv")
             rustdoc="$url/rustdoc/${crates:+ (changed: ${crates%, })}"
+            if [ "$RUSTDOC_DIFF" = success ]; then
+              summary=$(head -n 1 "$RUNNER_TEMP/rustdoc-diff.txt")
+              rustdoc="[$summary]($url/rustdoc/rdd-index.html) in $rustdoc"
+            else
+              rustdoc="$rustdoc, not diffed against the merge-base ([logs]($RUN_URL))"
+            fi
           else
             rustdoc="build failed ([logs]($RUN_URL))"
           fi

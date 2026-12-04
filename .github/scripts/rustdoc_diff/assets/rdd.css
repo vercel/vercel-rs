@@ -1,0 +1,93 @@
+:root {
+	--rdd-add: #2ea043;
+	--rdd-del: #f85149;
+	--rdd-mod: #d29922;
+	--rdd-add-bg: rgba(46, 160, 67, 0.16);
+	--rdd-del-bg: rgba(248, 81, 73, 0.16);
+}
+
+html:not(.rdd-off) .rdd-added { background: var(--rdd-add-bg); box-shadow: -4px 0 0 var(--rdd-add); }
+html:not(.rdd-off) .rdd-removed { background: var(--rdd-del-bg); box-shadow: -4px 0 0 var(--rdd-del); }
+html:not(.rdd-off) .rdd-modified, html:not(.rdd-off) .rdd-changed { box-shadow: -4px 0 0 var(--rdd-mod); }
+html:not(.rdd-off) tr.rdd-added, html:not(.rdd-off) tr.rdd-removed, html:not(.rdd-off) tr.rdd-changed { box-shadow: none; }
+html:not(.rdd-off) tr.rdd-added > :first-child { box-shadow: inset 4px 0 0 var(--rdd-add); }
+html:not(.rdd-off) tr.rdd-removed > :first-child { box-shadow: inset 4px 0 0 var(--rdd-del); }
+html:not(.rdd-off) tr.rdd-changed > :first-child { box-shadow: inset 4px 0 0 var(--rdd-mod); }
+html:not(.rdd-off) .rdd-removed .code-header, html:not(.rdd-off) dt.rdd-removed, html:not(.rdd-off) span.rdd-removed > code { text-decoration: line-through; text-decoration-color: var(--rdd-del); }
+html:not(.rdd-off) ins.rdd { background: rgba(46, 160, 67, 0.38); text-decoration: none; border-radius: 2px; }
+html:not(.rdd-off) del.rdd { background: rgba(248, 81, 73, 0.38); text-decoration: line-through; border-radius: 2px; }
+[data-rdd] { scroll-margin-top: 4rem; }
+.rdd-current { outline: 2px solid var(--rdd-mod); outline-offset: 3px; }
+.rdd-banner { padding: 0.5rem 0.75rem; margin: 0.5rem 0; font-weight: 600; }
+
+a.rdd-link::after {
+	content: attr(data-rdd-badge);
+	display: inline-block; vertical-align: middle; margin-left: 0.6em; padding: 0 0.55em;
+	border-radius: 9px; white-space: nowrap;
+	font: 600 0.72rem/1.6 "Fira Sans", sans-serif; letter-spacing: 0.02em;
+	color: #fff; background: var(--rdd-mod);
+}
+a.rdd-link-added::after { background: var(--rdd-add); }
+a.rdd-link-removed::after { background: var(--rdd-del); }
+.sidebar a.rdd-link::after { margin-left: 0.4em; padding: 0 0.45em; font-size: 0.65rem; }
+.sidebar a.rdd-link { white-space: normal !important; overflow-wrap: anywhere; }
+
+/* "Hide changes": show the new page as rustdoc wrote it. A removed page keeps its banner. */
+.rdd-off .rdd-removed:not(.rdd-banner), .rdd-off del.rdd, .rdd-off .rdd-banner.rdd-added { display: none !important; }
+.rdd-off ins.rdd { text-decoration: none; }
+.rdd-off .rdd-current { outline: none; }
+.rdd-off a.rdd-link::after { display: none; }
+
+#rdd-nav {
+	position: fixed; right: 1rem; bottom: 1rem; z-index: 200;
+	display: flex; align-items: center; gap: 0.5rem;
+	padding: 0.4rem 0.7rem; border-radius: 6px;
+	font: 14px/1.4 "Fira Sans", sans-serif;
+	color: var(--main-color, #000);
+	background: var(--sidebar-background-color, #f5f5f5);
+	border: 1px solid var(--border-color, #ccc);
+	box-shadow: 0 2px 8px rgba(0, 0, 0, 0.25);
+}
+#rdd-nav button {
+	font: inherit; cursor: pointer; padding: 0.1rem 0.5rem; border-radius: 4px;
+	color: inherit; background: var(--main-background-color, #fff);
+	border: 1px solid var(--border-color, #ccc);
+}
+#rdd-nav button:hover:not(:disabled) { border-color: var(--rdd-mod); }
+#rdd-nav button:disabled { opacity: 0.4; cursor: default; }
+#rdd-nav .rdd-range { opacity: 0.7; }
+
+body.rdd-index { display: block; }
+body.rdd-index main { max-width: 960px; margin: 0 auto; padding: 1.5rem 1rem 4rem; }
+body.rdd-index h1 { border: 0; }
+body.rdd-index .rdd-range { font-weight: 400; opacity: 0.7; margin-left: 0.5rem; font-size: 0.7em; }
+body.rdd-index ul { list-style: none; margin: 0; padding-left: 1.4rem; }
+body.rdd-index li { margin: 0.15rem 0; }
+body.rdd-index li code { white-space: pre-wrap; background: none; padding: 0; }
+body.rdd-index del { background: rgba(248, 81, 73, 0.38); }
+body.rdd-index ins { background: rgba(46, 160, 67, 0.38); text-decoration: none; }
+/* Rows hang from a fixed gutter so the disclosure arrow never shifts the text. */
+body.rdd-index .rdd-row { display: block; position: relative; padding-left: 1.1rem; list-style: none; }
+body.rdd-index summary.rdd-row { cursor: pointer; }
+body.rdd-index summary.rdd-row::-webkit-details-marker { display: none; }
+body.rdd-index summary.rdd-row::before {
+	content: "▸"; position: absolute; left: 0; opacity: 0.55; transition: transform 0.1s;
+}
+body.rdd-index details[open] > summary.rdd-row::before { transform: rotate(90deg); }
+body.rdd-index .rdd-page { margin: 1.2rem 0 0; }
+body.rdd-index .rdd-page > .rdd-row, body.rdd-index .rdd-page > details > .rdd-row {
+	font: 600 1.05rem "Fira Sans", sans-serif; margin-bottom: 0.3rem;
+}
+body.rdd-index #rdd-collapse {
+	margin-left: 1rem; font: inherit; font-size: 0.85em; cursor: pointer; padding: 0.1rem 0.6rem; border-radius: 4px;
+	color: inherit; background: var(--main-background-color, #fff); border: 1px solid var(--border-color, #ccc);
+}
+.rdd-badge { display: inline-block; width: 1.1em; font-weight: 700; font-family: monospace; }
+span.rdd-c-added { color: var(--rdd-add); }
+span.rdd-c-removed { color: var(--rdd-del); }
+span.rdd-c-modified { color: var(--rdd-mod); }
+.rdd-kind { opacity: 0.65; font-size: 0.85em; margin-right: 0.2em; }
+.rdd-tag { font-size: 0.75em; margin-left: 0.5em; padding: 0 0.4em; border-radius: 8px; border: 1px solid var(--border-color, #ccc); opacity: 0.8; }
+.rdd-also { font-size: 0.8em; font-weight: 400; opacity: 0.75; margin-left: 0.5em; }
+.rdd-summary label { margin-left: 1.5rem; }
+.rdd-hide-docs .rdd-docs-only { display: none; }
