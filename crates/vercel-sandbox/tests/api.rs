@@ -3519,7 +3519,7 @@ async fn update_applies_a_network_policy_to_the_live_session_first() {
             "POST" => reply(200, json!({ "session": session_json("sbx_1", "running") })),
             _ => reply(
                 200,
-                json!({ "sandbox": { "name": "preview", "currentSessionId": "sbx_1" } }),
+                json!({ "sandbox": { "name": "preview", "currentSessionId": "sbx_1", "status": status } }),
             ),
         })
         .await;
@@ -3561,6 +3561,115 @@ async fn update_applies_a_network_policy_to_the_live_session_first() {
             "{status}"
         );
     }
+}
+
+/// A sandbox remembered with session `sbx_1` in `cached` status, whose
+/// `PATCH` reply names session `current` in `status`. A live policy POST
+/// to `sbx_1` before the `PATCH` succeeds; the one after it is answered
+/// with `post`.
+async fn recheck_api(
+    cached: &'static str,
+    current: &'static str,
+    status: &'static str,
+    post: u16,
+) -> Api {
+    Api::start(move |request, _| match request.method.as_str() {
+        "GET" => reply(200, sandbox_json("sbx_1", cached)),
+        "POST" => {
+            let id = request.path.split('/').nth(4).unwrap().to_owned();
+            if post == 200 || (cached == "running" && id == "sbx_1") {
+                let mut session = session_json(&id, "running");
+                session["networkPolicy"] = json!({ "mode": "deny-all" });
+                reply(200, json!({ "session": session }))
+            } else {
+                reply(post, error_json("policy_failed"))
+            }
+        }
+        _ => reply(
+            200,
+            json!({ "sandbox": { "name": "preview", "currentSessionId": current, "status": status } }),
+        ),
+    })
+    .await
+}
+
+// @lat: [[tests#vercel-sandbox#Update applies a network policy to a session the save missed]]
+#[tokio::test]
+async fn update_applies_a_network_policy_to_a_session_the_save_missed() {
+    // The handle thought the session had stopped, but it is running.
+    let api = recheck_api("stopped", "sbx_1", "running", 200).await;
+    let sandbox = client(&api).get("preview").await.unwrap();
+    let info = sandbox
+        .update()
+        .network_policy(NetworkPolicy::DenyAll)
+        .await
+        .unwrap();
+    assert_eq!(
+        sent_after_get(&api),
+        [
+            "PATCH /v2/sandboxes/preview",
+            "POST /v2/sandboxes/sessions/sbx_1/network-policy",
+        ]
+    );
+    assert_eq!(api.last().body, json!({ "mode": "deny-all" }));
+    assert_eq!(info, sandbox.info());
+    let session = info.session.unwrap();
+    assert_eq!(session.network_policy, Some(NetworkPolicyInfo::DenyAll));
+
+    // Another session started before the save.
+    let api = recheck_api("running", "sbx_2", "running", 200).await;
+    let sandbox = client(&api).get("preview").await.unwrap();
+    let info = sandbox
+        .update()
+        .network_policy(NetworkPolicy::DenyAll)
+        .await
+        .unwrap();
+    assert_eq!(
+        sent_after_get(&api),
+        [
+            "POST /v2/sandboxes/sessions/sbx_1/network-policy",
+            "PATCH /v2/sandboxes/preview",
+            "POST /v2/sandboxes/sessions/sbx_2/network-policy",
+        ]
+    );
+    assert_eq!(info.session.unwrap().id, "sbx_2");
+
+    // A current session that has ended, or ends before the POST, starts
+    // nothing that could miss the saved policy.
+    let api = recheck_api("stopped", "sbx_1", "stopped", 200).await;
+    let sandbox = client(&api).get("preview").await.unwrap();
+    sandbox
+        .update()
+        .network_policy(NetworkPolicy::DenyAll)
+        .await
+        .unwrap();
+    assert_eq!(sent_after_get(&api), ["PATCH /v2/sandboxes/preview"]);
+    let api = recheck_api("stopped", "sbx_1", "running", 410).await;
+    let sandbox = client(&api).get("preview").await.unwrap();
+    sandbox
+        .update()
+        .network_policy(NetworkPolicy::DenyAll)
+        .await
+        .unwrap();
+    assert_eq!(api.requests().len(), 3);
+
+    // Any other failure is returned, though the change was saved.
+    let api = recheck_api("stopped", "sbx_1", "running", 403).await;
+    let sandbox = client(&api).get("preview").await.unwrap();
+    let err = sandbox
+        .update()
+        .network_policy(NetworkPolicy::DenyAll)
+        .await
+        .unwrap_err();
+    assert_eq!(err.code(), Some("policy_failed"));
+    assert_eq!(
+        sent_after_get(&api),
+        [
+            "PATCH /v2/sandboxes/preview",
+            "POST /v2/sandboxes/sessions/sbx_1/network-policy",
+        ]
+    );
+    assert_eq!(sandbox.info().status, Some(Status::Running));
 }
 
 // @lat: [[tests#vercel-sandbox#A session's network policy changes only that session]]

@@ -875,7 +875,11 @@ into_future!(ListSessionsRequest => SessionPage);
 /// changes are made first: if one fails, nothing is saved, unless it is the
 /// extension and it failed only because the session is ending. The saved
 /// change is a separate request, so if it fails the running session keeps
-/// its live changes. A stopped sandbox is not resumed.
+/// its live changes. After saving, the policy is also applied to the
+/// sandbox's current session if that session is still running and did not
+/// get it before the save, for example because it was started concurrently.
+/// If that fails, the error is returned even though the change was saved. A
+/// stopped sandbox is not resumed.
 #[derive(Clone, Debug)]
 #[must_use = "requests do nothing until you call `send` or `.await` them"]
 pub struct UpdateRequest {
@@ -945,17 +949,21 @@ impl UpdateRequest {
         }
 
         // @lat: [[sandbox#Rust Design#Lifecycle]]
-        // A handle from a listing has no session, only the sandbox's status.
+        let policy = match body.get("networkPolicy") {
+            Some(Value::Object(policy)) => Some(policy.clone()),
+            _ => None,
+        };
+        let mut posted = None;
         let info = sandbox.info();
-        if let Some(Value::Object(policy)) = body.get("networkPolicy")
-            && !matches!(
-                info.effective_status(),
-                Some(Status::Stopping | Status::Stopped | Status::Failed | Status::Aborted)
-            )
+        // Handles from `list()` have no session attached, so this falls back
+        // to the sandbox's status.
+        if let Some(policy) = &policy
+            && !is_ending(info.effective_status())
         {
             let session =
                 update_session_policy(&client, &info.current_session_id, policy.clone()).await?;
             sandbox.apply_session(&session);
+            posted = Some(info.current_session_id);
         }
 
         let call = ApiCall::new(Method::PATCH, ["v2", "sandboxes", sandbox.name()])
@@ -963,16 +971,41 @@ impl UpdateRequest {
             .body(body);
         let response: SandboxResponse = client.call(call).await?;
         let info = response.into_update_of(&sandbox.info())?;
-        sandbox.set_info(info.clone());
-        Ok(info)
+        let current = info.current_session_id.clone();
+        let status = info.status;
+        sandbox.set_info(info);
+
+        // The PATCH only affects future sessions. If the current session is
+        // one we didn't post to above (our cached status said it had
+        // stopped, or a concurrent resume started it), it may be running
+        // with the old policy, so post to it now. If it has stopped by then,
+        // that's fine: any session started after the PATCH uses the new
+        // policy.
+        if let Some(policy) = policy
+            && posted.as_ref() != Some(&current)
+            && !is_ending(status)
+        {
+            match update_session_policy(&client, &current, policy).await {
+                Ok(session) => sandbox.apply_session(&session),
+                Err(err) if session_is_going_away(&err) => {}
+                Err(err) => return Err(err),
+            }
+        }
+        Ok(sandbox.info())
     }
+}
+
+fn is_ending(status: Option<Status>) -> bool {
+    matches!(
+        status,
+        Some(Status::Stopping | Status::Stopped | Status::Failed | Status::Aborted)
+    )
 }
 
 into_future!(UpdateRequest => SandboxInfo);
 
-/// An execution-time extension failed only because its session is ending,
-/// which the saved configuration does not depend on: any `410`, or `422
-/// sandbox_stopping`, as in vercel-py.
+/// Whether a live change failed because its session has stopped or is
+/// stopping: any `410`, or `422 sandbox_stopping`, as in vercel-py.
 fn session_is_going_away(err: &Error) -> bool {
     match err.status() {
         Some(StatusCode::GONE) => true,

@@ -692,7 +692,13 @@ A policy in a response that this version cannot read is `NetworkPolicyInfo::Unkn
 
 The live POST comes after the extension and before the `PATCH`, and its session is kept; stopping, stopped, failed and aborted sessions are skipped.
 
-A listed handle, which has no session, posts to its current session unless the sandbox's status rules it out. Any failure saves nothing and never resumes, even a `410` from a session that has ended since it was fetched ([[sandbox#Rust Design#Network Policy]]).
+A handle from `list()` has no session attached, so the sandbox's status decides whether its current session gets the post. If the post fails, nothing is saved and the sandbox isn't resumed, even when the failure is a `410` ([[sandbox#Rust Design#Network Policy]]).
+
+### Update applies a network policy to a session the save missed
+
+After the `PATCH`, the policy is posted to the reply's current session if the first post didn't reach it and it hasn't ended, e.g. the handle wrongly thought it stopped.
+
+Also covered: a session started before the `PATCH` gets the policy; a stopped one gets no post; a `410` on this post still succeeds; any other failure is returned even though the change was saved.
 
 ### A session's network policy changes only that session
 
