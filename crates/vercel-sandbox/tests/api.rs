@@ -3505,6 +3505,43 @@ async fn update_applies_a_network_policy_to_the_live_session_first() {
         assert_eq!(sent_after_get(&api), expected, "{status:?}");
     }
 
+    // A listed handle has no session: the sandbox's status decides, and the
+    // policy goes to its current session.
+    for (status, live) in [("running", true), ("stopped", false)] {
+        let api = Api::start(move |request, _| match request.method.as_str() {
+            "GET" => reply(
+                200,
+                json!({
+                    "sandboxes": [{ "name": "preview", "currentSessionId": "sbx_1", "status": status }],
+                    "pagination": { "count": 1, "next": null },
+                }),
+            ),
+            "POST" => reply(200, json!({ "session": session_json("sbx_1", "running") })),
+            _ => reply(
+                200,
+                json!({ "sandbox": { "name": "preview", "currentSessionId": "sbx_1" } }),
+            ),
+        })
+        .await;
+        let page = client(&api).list().await.unwrap();
+        let sandbox = &page.sandboxes[0];
+        assert!(sandbox.info().session.is_none());
+        sandbox
+            .update()
+            .network_policy(NetworkPolicy::DenyAll)
+            .await
+            .unwrap();
+        let expected: &[&str] = if live {
+            &[
+                "POST /v2/sandboxes/sessions/sbx_1/network-policy",
+                "PATCH /v2/sandboxes/preview",
+            ]
+        } else {
+            &["PATCH /v2/sandboxes/preview"]
+        };
+        assert_eq!(sent_after_get(&api), expected, "{status}");
+    }
+
     // A failed live change saves nothing, even when the session has ended
     // since it was fetched, and the sandbox is not resumed; a transient
     // failure is retried first.

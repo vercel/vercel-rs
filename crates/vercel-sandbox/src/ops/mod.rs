@@ -945,15 +945,16 @@ impl UpdateRequest {
         }
 
         // @lat: [[sandbox#Rust Design#Lifecycle]]
+        // A handle from a listing has no session, only the sandbox's status.
+        let info = sandbox.info();
         if let Some(Value::Object(policy)) = body.get("networkPolicy")
-            && let Some(session) = sandbox.info().session.filter(|session| {
-                !matches!(
-                    session.status,
-                    Some(Status::Stopping | Status::Stopped | Status::Failed | Status::Aborted)
-                )
-            })
+            && !matches!(
+                info.effective_status(),
+                Some(Status::Stopping | Status::Stopped | Status::Failed | Status::Aborted)
+            )
         {
-            let session = update_session_policy(&client, &session.id, policy.clone()).await?;
+            let session =
+                update_session_policy(&client, &info.current_session_id, policy.clone()).await?;
             sandbox.apply_session(&session);
         }
 
