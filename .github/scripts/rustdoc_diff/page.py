@@ -105,12 +105,19 @@ def _split_top(s: str, sep: str) -> list[str]:
     return out
 
 
+def _bound_param(pred: str):
+    """The generic parameter a where-predicate constrains: `T`, `T::Item` or `<T as Trait>::Item`."""
+    m = re.match(r"<\s*('?\w+)\s+as\s", pred) or re.match(r"('?\w+)\s*(?:::\s*\w+\s*)*:(?!:)", pred)
+    return m.group(1) if m else None
+
+
 def _auto_impl_text(sig) -> str:
     """Header of a synthesized auto-trait impl, without bounds on the type's private internals.
 
     Recent nightly rustdoc prints the bounds it derived from private fields
     (`*const ArcInner<Inner> is !null: Freeze`), so they change whenever a field
-    does. Only bounds on the impl's own generic parameters say anything public.
+    does. Only bounds on the impl's own generic parameters, or on their
+    associated types, say anything public.
     """
     where = sig.xpath('.//div[contains(concat(" ", @class, " "), " where ")]')
     if not where:
@@ -131,7 +138,7 @@ def _auto_impl_text(sig) -> str:
                 params = {re.split(r"[:=]", g.strip().removeprefix("const "))[0].strip() for g in _split_top(generics, ",")}
                 break
     preds = [x.strip() for x in _split_top(norm_text(where[0]).removeprefix("where"), ",")]
-    kept = [x for x in preds if x and _split_top(x, ":")[0].strip() in params]
+    kept = [x for x in preds if x and _bound_param(x) in params]
     return head_text + (" where " + ", ".join(kept) if kept else "")
 
 
