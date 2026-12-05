@@ -152,6 +152,11 @@ def run(old_root: Path, new_root: Path, out: Path, old_label=None, new_label=Non
                     pages.append(Page(rel, "modified", changes))
             dest.write_bytes(_inject(new_data, rel))
 
+    # rustdoc's --enable-index-page crate list sits above the crate directories.
+    top = out / "index.html"
+    if top.exists():
+        top.write_bytes(_inject(top.read_bytes(), "index.html"))
+
     assets = resources.files("rustdoc_diff") / "assets"
     for name in ("rdd.css", "rdd.js"):
         (out / name).write_bytes((assets / name).read_bytes())
