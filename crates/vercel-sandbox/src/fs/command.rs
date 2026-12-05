@@ -6,53 +6,23 @@ use std::io::ErrorKind;
 use crate::process::{Command, ResolveCwd, Target};
 use crate::{Error, Result};
 
-/// Lists `$1`: for each entry a type letter and its name, each ended by a
-/// NUL byte. `ls` fails first, with the errno of opening the directory, for
-/// a missing path, a non-directory or one that cannot be read. A pattern
-/// that matched nothing is skipped; an entry `test` cannot look at, as in a
-/// directory without search permission, is listed with type `o`.
-pub(super) const READ_DIR: &str = r#"ls -A -- "$1/" >/dev/null || exit
-for entry in "$1"/* "$1"/.[!.]* "$1"/..?*; do
-  if test -L "$entry"; then kind=l
-  elif test -d "$entry"; then kind=d
-  elif test -f "$entry"; then kind=f
-  elif test -p "$entry"; then kind=p
-  elif test -S "$entry"; then kind=s
-  elif test -b "$entry"; then kind=b
-  elif test -c "$entry"; then kind=c
-  else
-    case $entry in "$1/*" | "$1/.[!.]*" | "$1/..?*") continue ;; esac
-    kind=o
-  fi
-  printf '%s\0%s\0' "$kind" "${entry##*/}"
-done
-"#;
-
-/// Removes `$1` as `std::fs::remove_dir_all` does: a symbolic link itself,
-/// a directory with its contents, and anything else not at all, which
-/// `rmdir` then reports.
-pub(super) const REMOVE_DIR_ALL: &str = r#"if test -L "$1"; then exec rm -- "$1"; fi
-if test -d "$1"; then exec rm -r -- "$1"; fi
-exec rmdir -- "$1"
-"#;
-
-/// Copies `$1` over `$2`, gives the copy `$1`'s permission bits, as
-/// `std::fs::copy` does, and prints how many bytes it copied.
-pub(super) const COPY: &str = r#"cp -T -- "$1" "$2" || exit
-info=$(stat -L -c '%a %s' -- "$1") || exit
-chmod -- "${info% *}" "$2" || exit
-printf '%s' "${info#* }"
-"#;
+/// The calls that take more than one system call, `read_dir`,
+/// `remove_dir_all` and `copy`, as a Python program run with the call's name
+/// and paths. It works through file descriptors, so a path that changes
+/// while it runs cannot make it act on something it did not check, as a
+/// shell script testing a path and then using it could.
+const OPS: &str = include_str!("ops.py");
 
 /// What failed, by the message the command printed. Each tool prints the
 /// `strerror` text of the call that failed (under `LC_ALL=C`), or for some
-/// uutils tools the Rust `io::Error` text; `cp` and `mv` word a type clash
-/// themselves.
+/// uutils tools the Rust `io::Error` text; `mv` words a type clash itself,
+/// and [`OPS`] its refusals to copy.
 pub(crate) fn classify(message: &str) -> ErrorKind {
     const KINDS: &[(&str, ErrorKind)] = &[
         ("cannot overwrite non-directory", ErrorKind::NotADirectory),
         ("cannot overwrite directory", ErrorKind::IsADirectory),
-        ("omitting directory", ErrorKind::InvalidInput),
+        ("neither a regular file", ErrorKind::InvalidInput),
+        ("are the same file", ErrorKind::InvalidInput),
         ("no such file or directory", ErrorKind::NotFound),
         ("not a directory", ErrorKind::NotADirectory),
         ("is a directory", ErrorKind::IsADirectory),
@@ -67,6 +37,7 @@ pub(crate) fn classify(message: &str) -> ErrorKind {
         ("invalid cross-device link", ErrorKind::CrossesDevices),
         ("file name too long", ErrorKind::InvalidFilename),
         ("device or resource busy", ErrorKind::ResourceBusy),
+        ("invalid argument", ErrorKind::InvalidInput),
     ];
     let line = message.trim().lines().last().unwrap_or_default();
     let reason = line.rsplit(": ").next().unwrap_or_default().to_lowercase();
@@ -103,28 +74,29 @@ pub(super) async fn run(
     })
 }
 
-/// [`run`] of `sh -c script` with `args` as `$1` onward.
-pub(super) async fn script(
+/// [`run`] of [`OPS`] for `op` on `paths`. `-I` keeps the working
+/// directory and `PYTHON*` variables from changing what it imports, and
+/// `-S` skips `site`, which it does not need.
+pub(super) async fn python(
     target: Target,
     cwd: ResolveCwd,
     op: &'static str,
-    script: &str,
-    args: Vec<String>,
+    paths: Vec<String>,
 ) -> Result<Vec<u8>> {
-    let args = ["-c", script, "sh"]
+    let args = ["-I", "-S", "-c", OPS, op]
         .into_iter()
         .map(str::to_owned)
-        .chain(args)
+        .chain(paths)
         .collect();
-    run(target, cwd, op, "sh", args).await
+    run(target, cwd, op, "python3", args).await
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    // Messages seen live on the default image (GNU rm, rmdir, stat, cp, mv;
-    // uutils mkdir and ln) and from the native endpoints.
+    // Messages seen live on the default image (GNU rm, rmdir, stat, mv;
+    // uutils mkdir and ln), from `OPS` and from the native endpoints.
     #[test]
     fn failures_are_told_apart_by_their_message() {
         for (message, kind) in [
@@ -157,8 +129,16 @@ mod tests {
                 ErrorKind::NotADirectory,
             ),
             (
-                "cp: -r not specified; omitting directory 'd'",
+                "copy: /dev/zero: the source path is neither a regular file nor a symlink to a regular file",
                 ErrorKind::InvalidInput,
+            ),
+            (
+                "copy: f: the source and destination are the same file",
+                ErrorKind::InvalidInput,
+            ),
+            (
+                "remove_dir_all: d/x: Permission denied",
+                ErrorKind::PermissionDenied,
             ),
             ("mkdir: d: File exists", ErrorKind::AlreadyExists),
             (

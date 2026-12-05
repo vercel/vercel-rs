@@ -3742,25 +3742,26 @@ fn last_command(api: &Api) -> (String, Vec<String>) {
     (body["command"].as_str().unwrap().to_owned(), args)
 }
 
-/// For a script, `sh -c <script> sh` and then its arguments.
-fn script_args(api: &Api) -> Vec<String> {
+/// For the Python helper, `python3 -I -S -c <program>` and then the call's
+/// name and paths.
+fn python_args(api: &Api) -> Vec<String> {
     let (program, args) = last_command(api);
     assert_eq!(
-        (program.as_str(), args[0].as_str(), args[2].as_str()),
-        ("sh", "-c", "sh")
+        (program.as_str(), &args[..3]),
+        ("python3", &["-I", "-S", "-c"].map(String::from)[..])
     );
-    args[3..].to_vec()
+    args[4..].to_vec()
 }
 
 // @lat: [[tests#vercel-sandbox#Command-backed file calls run one command each]]
 #[tokio::test]
 async fn command_backed_file_calls_run_one_command_each() {
     let (api, sandbox) = sandbox_api(|request, _| {
-        let script = request.body["args"][1].as_str().unwrap_or_default();
+        let op = request.body["args"][4].as_str().unwrap_or_default();
         match request.body["command"].as_str().unwrap() {
             "stat" => ran(b"41ed 4096 1000 1001 10 20\n", b"", 0),
-            "sh" if script.starts_with("ls") => ran(b"f\0b\0d\0a\0l\0.hidden\0", b"", 0),
-            "sh" if script.starts_with("cp") => ran(b"12", b"", 0),
+            "python3" if op == "read_dir" => ran(b"f\0b\0d\0a\0l\0.hidden\0", b"", 0),
+            "python3" if op == "copy" => ran(b"12", b"", 0),
             _ => ran(b"", b"", 0),
         }
     })
@@ -3790,6 +3791,8 @@ async fn command_backed_file_calls_run_one_command_each() {
         ("stat".to_owned(), stat.map(String::from).to_vec())
     );
     assert!(fs.try_exists("d").await.unwrap());
+    fs.metadata("-").await.unwrap();
+    assert_eq!(last_command(&api).1.last().unwrap(), "./-");
 
     let mut list = fs.read_dir("dir").await.unwrap();
     let mut entries = Vec::new();
@@ -3802,7 +3805,7 @@ async fn command_backed_file_calls_run_one_command_each() {
         [("b", "dir/b"), ("a", "dir/a"), (".hidden", "dir/.hidden")]
     );
     assert!(entries[1].file_type().is_dir() && entries[2].file_type().is_symlink());
-    assert_eq!(script_args(&api), ["dir"]);
+    assert_eq!(python_args(&api), ["read_dir", "dir"]);
 
     let ran = |program: &str, args: &[&str]| {
         assert_eq!(
@@ -3824,9 +3827,9 @@ async fn command_backed_file_calls_run_one_command_each() {
     ran("chmod", &["--", "04755", "x"]);
 
     fs.remove_dir_all("x").await.unwrap();
-    assert_eq!(script_args(&api), ["x"]);
+    assert_eq!(python_args(&api), ["remove_dir_all", "x"]);
     assert_eq!(fs.copy("a", "b").await.unwrap(), 12);
-    assert_eq!(script_args(&api), ["a", "b"]);
+    assert_eq!(python_args(&api), ["copy", "a", "b"]);
 
     // A `with_current_dir` directory is where the command runs.
     fs.with_current_dir("/work").remove_file("x").await.unwrap();
