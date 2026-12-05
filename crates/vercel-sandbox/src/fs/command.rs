@@ -13,6 +13,11 @@ use crate::{Error, Result};
 /// shell script testing a path and then using it could.
 const OPS: &str = include_str!("ops.py");
 
+/// The most output a call keeps, stdout and stderr together, so a huge
+/// [`read_dir`](crate::Fs::read_dir) listing fails rather than growing
+/// without bound.
+const MAX_OUTPUT: usize = 64 * 1024 * 1024;
+
 /// What failed, by the message the command printed. Each tool prints the
 /// `strerror` text of the call that failed (under `LC_ALL=C`), or for some
 /// uutils tools the Rust `io::Error` text; `mv` words a type clash itself,
@@ -48,7 +53,8 @@ pub(crate) fn classify(message: &str) -> ErrorKind {
 }
 
 /// Runs `program` with `args` under `LC_ALL=C` and returns its stdout; a
-/// non-zero exit is [`Error::Fs`], classified by its stderr.
+/// non-zero exit is [`Error::Fs`], classified by its stderr, and more than
+/// [`MAX_OUTPUT`] is [`Error::ResponseTooLarge`].
 pub(super) async fn run(
     target: Target,
     cwd: ResolveCwd,
@@ -57,7 +63,11 @@ pub(super) async fn run(
     args: Vec<String>,
 ) -> Result<Vec<u8>> {
     let mut command = Command::new(target, program.to_owned());
-    command.args(args).env("LC_ALL", "C").resolve_cwd(cwd);
+    command
+        .args(args)
+        .env("LC_ALL", "C")
+        .resolve_cwd(cwd)
+        .output_limit(MAX_OUTPUT);
     let output = command.output().await?;
     if output.status.success() {
         return Ok(output.stdout);
