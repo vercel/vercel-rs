@@ -21,10 +21,12 @@ use tokio::net::TcpListener;
 use vercel_core::credentials::ProjectCredentials;
 use vercel_core::{Context, RetryPolicy};
 use vercel_drives::{Drive, DriveMount, MountMode};
+use vercel_sandbox::network_policy::{
+    CustomNetworkPolicy, CustomNetworkPolicyInfo, Matcher, NetworkRule, ProxyResponse, RequestMatch,
+};
 use vercel_sandbox::{
-    CustomNetworkPolicy, CustomNetworkPolicyInfo, Error, ExitStatus, GitSource, Matcher,
-    NetworkPolicy, NetworkPolicyInfo, NetworkRule, ProxyResponse, Region, RequestMatch,
-    SandboxClient, Signal, SortBy, SortOrder, Status, Stdio, StopReason,
+    Error, ExitStatus, GitSource, NetworkPolicy, NetworkPolicyInfo, Region, SandboxClient, Signal,
+    SortBy, SortOrder, Status, Stdio, StopReason,
 };
 
 #[derive(Clone, Debug)]

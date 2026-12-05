@@ -281,6 +281,7 @@ What vercel-sandbox does today beyond one request per call: waiting for a new sa
 
 Typed policies built from enums and builders, checked when sent, and a separate redacted readback type; built in `network_policy` ([[sandbox#Wire Protocol#Sandbox Bodies#Network Policy]]).
 
+- **Module**: `network_policy` is public; only `NetworkPolicy` and `NetworkPolicyInfo`, which appear in builder and info signatures, are re-exported at the crate root. The rest is used only to write or inspect a custom policy, so it stays out of the root namespace.
 - **Input**: [[crates/vercel-sandbox/src/network_policy.rs#NetworkPolicy]] is `AllowAll`, `DenyAll` or `Custom(CustomNetworkPolicy)`; the builder has `allow(domain)`, `rule(domain, rule)`, `allow_subnet`, `deny_subnet`. Every config builder has `.network_policy(..)`.
 - **Rules**: `NetworkRule::inject_headers`, `transform([HeaderTransform])`, `forward(url)` or `respond(ProxyResponse)`, then `.when(RequestMatch)`. One kind per rule, a key or value per pair and `contentType` with a body (`ProxyResponse::body(content_type, body)`) hold by construction.
 - **Checks at send**: what types cannot hold (an empty transform list, a match with no dimension, the status and header rules (the firewall docs also forbid `keep-alive`, `proxy-connection`, `trailer` and `upgrade`, which vercel-py lets through), header names repeated in any case, a `content-type` header beside a body or an empty content type with one, a forward URL that is not `https` or has credentials, a query or a fragment) is `Error::InvalidInput` before any request. Status is `http::StatusCode` and methods `http::Method`.
@@ -409,7 +410,7 @@ Modules mirror vercel-drives where the concerns match, with one directory per su
 - `ops`: request builders for lifecycle calls; `handle`: both handles, the resume lock and the replay-once wrapper.
 - `process/`: `mod` (the `Target` and the `command`/`child`/`children` entry points), `command` (builder and run stream), `child`, `frames` (CBOR Sequence decoding), `types` (`CommandInfo`, `ExitStatus`, `Output`, `Signal`), `stdio` (`Stdio`, the demultiplexer and readers), `logs` (the logs stream, reconnecting by offsets), `stdin` (`ChildStdin` and its offset protocol).
 - `fs/`: `mod` (the `Fs` surface and `WriteFiles`), `archive` (the streaming tar.gz encoder), `file` (`File`); planned `scripts`, `read_dir`, `metadata`.
-- `network_policy`: policy input types, their checks and serialization, and readback decoding.
+- `network_policy` (public): policy input types, their checks and serialization, and readback decoding.
 - Planned `snapshot`, `user/`, and `pty/` behind a `pty` feature.
 
 ### Dependencies

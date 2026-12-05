@@ -194,13 +194,14 @@
 //! # Network policies
 //!
 //! A [`NetworkPolicy`] says what a sandbox may reach: everything, nothing,
-//! or listed domains and subnets ([`CustomNetworkPolicy`]). Per-domain
-//! [`NetworkRule`]s add headers to requests (so credentials stay outside the
+//! or listed domains and subnets ([`CustomNetworkPolicy`](network_policy::CustomNetworkPolicy)).
+//! Per-domain [`NetworkRule`](network_policy::NetworkRule)s add headers to requests (so credentials stay outside the
 //! sandbox), forward them, or answer them from the proxy.
 //!
 //! ```no_run
 //! # async fn run(sandboxes: vercel_sandbox::SandboxClient) -> vercel_sandbox::Result<()> {
-//! use vercel_sandbox::{CustomNetworkPolicy, NetworkPolicy, NetworkRule};
+//! use vercel_sandbox::NetworkPolicy;
+//! use vercel_sandbox::network_policy::{CustomNetworkPolicy, NetworkRule};
 //!
 //! let github = CustomNetworkPolicy::new()
 //!     .allow("registry.npmjs.org")
@@ -241,7 +242,7 @@ mod error;
 mod fs;
 mod handle;
 mod mounts;
-mod network_policy;
+pub mod network_policy;
 pub mod ops;
 mod pages;
 mod process;
@@ -252,11 +253,7 @@ pub use client::{SandboxClient, SandboxClientBuilder};
 pub use error::{Error, Result};
 pub use fs::{File, Fs, WriteFiles};
 pub use handle::{GetOrCreateSandbox, Sandbox, Session};
-pub use network_policy::{
-    CustomNetworkPolicy, CustomNetworkPolicyInfo, ForwardRuleInfo, HeaderRuleInfo, HeaderTransform,
-    MatchDimension, Matcher, NetworkPolicy, NetworkPolicyInfo, NetworkRule, ProxyResponse,
-    RequestMatch, ResponseRuleInfo,
-};
+pub use network_policy::{NetworkPolicy, NetworkPolicyInfo};
 pub use pages::{ListPage, ListPages, ListSandboxes, ListSessions, SessionPage, SessionPages};
 pub use process::{
     Child, ChildStderr, ChildStdin, ChildStdout, Command, CommandInfo, ExitStatus, Output,

@@ -145,7 +145,8 @@ async fn run(sandbox: Sandbox) -> Result<(), Box<dyn std::error::Error>> {
 ## Network policies
 
 ```rust,no_run
-use vercel_sandbox::{CustomNetworkPolicy, NetworkPolicy, NetworkRule, SandboxClient};
+use vercel_sandbox::network_policy::{CustomNetworkPolicy, NetworkRule};
+use vercel_sandbox::{NetworkPolicy, SandboxClient};
 
 async fn run(sandboxes: SandboxClient) -> vercel_sandbox::Result<()> {
     // Only npm and GitHub; GitHub requests get a token the sandbox never sees.

@@ -21,8 +21,9 @@ use crate::{Error, Result};
 ///
 /// ```
 /// use http::{Method, StatusCode};
-/// use vercel_sandbox::{
-///     CustomNetworkPolicy, Matcher, NetworkPolicy, NetworkRule, ProxyResponse, RequestMatch,
+/// use vercel_sandbox::NetworkPolicy;
+/// use vercel_sandbox::network_policy::{
+///     CustomNetworkPolicy, Matcher, NetworkRule, ProxyResponse, RequestMatch,
 /// };
 ///
 /// let policy: NetworkPolicy = CustomNetworkPolicy::new()
@@ -121,7 +122,7 @@ impl CustomNetworkPolicy {
 ///
 /// ```
 /// use http::Method;
-/// use vercel_sandbox::{Matcher, NetworkRule, RequestMatch};
+/// use vercel_sandbox::network_policy::{Matcher, NetworkRule, RequestMatch};
 ///
 /// let rule = NetworkRule::forward("https://proxy.internal/ingress/")
 ///     .when(RequestMatch::new().method(Method::POST).header_key(Matcher::exact("x-trace")));
