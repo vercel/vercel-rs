@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from collections import defaultdict
+from copy import deepcopy
 from dataclasses import dataclass, field
 
 from lxml import html
@@ -89,6 +90,51 @@ def _impl_trait(key: str):
     return re.split(r"[<\s]", m.group(1).lstrip("!"))[0]
 
 
+def _split_top(s: str, sep: str) -> list[str]:
+    """Split on sep outside any brackets."""
+    out, depth, start = [], 0, 0
+    for i, ch in enumerate(s):
+        if ch in "<([":
+            depth += 1
+        elif ch in ")]" or (ch == ">" and s[i - 1 : i] != "-"):
+            depth -= 1
+        elif ch == sep and depth == 0:
+            out.append(s[start:i])
+            start = i + 1
+    out.append(s[start:])
+    return out
+
+
+def _auto_impl_text(sig) -> str:
+    """Header of a synthesized auto-trait impl, without bounds on the type's private internals.
+
+    Recent nightly rustdoc prints the bounds it derived from private fields
+    (`*const ArcInner<Inner> is !null: Freeze`), so they change whenever a field
+    does. Only bounds on the impl's own generic parameters say anything public.
+    """
+    where = sig.xpath('.//div[contains(concat(" ", @class, " "), " where ")]')
+    if not where:
+        return norm_text(sig)
+    head = deepcopy(sig)
+    for w in head.xpath('.//div[contains(concat(" ", @class, " "), " where ")]'):
+        w.drop_tree()
+    head_text = norm_text(head)
+    m = re.match(r"impl\s*<", head_text)
+    params = set()
+    if m:
+        depth = 0
+        for i in range(m.end() - 1, len(head_text)):
+            depth += head_text[i] == "<"
+            depth -= head_text[i] == ">" and head_text[i - 1] != "-"
+            if depth == 0:
+                generics = head_text[m.end() : i]
+                params = {re.split(r"[:=]", g.strip().removeprefix("const "))[0].strip() for g in _split_top(generics, ",")}
+                break
+    preds = [x.strip() for x in _split_top(norm_text(where[0]).removeprefix("where"), ",")]
+    kept = [x for x in preds if x and _split_top(x, ":")[0].strip() in params]
+    return head_text + (" where " + ", ".join(kept) if kept else "")
+
+
 def _make_entry(el) -> Entry:
     eid = el.get("id")
     parent = el.getparent()
@@ -115,6 +161,8 @@ def _make_entry(el) -> Entry:
         sig = hdr[0] if hdr else (el.find("code") if el.find("code") is not None else el)
     text = norm_text(sig)
     if eid.startswith("impl-"):
+        if el.xpath('ancestor::*[@id="synthetic-implementations-list"]'):
+            text = _auto_impl_text(sig)
         kind, key = "impl", "impl:" + text
     elif el.tag == "dt":
         kind, key = "item", eid
@@ -289,7 +337,7 @@ class PageDiff:
     def _diff_entry(self, o: Entry, n: Entry):
         flags = []
         header = False
-        if o.sig is not None and n.sig is not None and diff_inline(o.sig, n.sig):
+        if o.text != n.text and diff_inline(o.sig, n.sig):
             flags.append("sig")
             header = True
         od, nd = _docs_of(o), _docs_of(n)
