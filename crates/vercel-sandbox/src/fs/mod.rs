@@ -428,19 +428,14 @@ impl Fs {
         })
     }
 
-    fn script(
-        &self,
-        op: &'static str,
-        script: &'static str,
-        paths: &[&str],
-    ) -> BoxFuture<'static, Result<Vec<u8>>> {
+    fn python(&self, op: &'static str, paths: &[&str]) -> BoxFuture<'static, Result<Vec<u8>>> {
         let target = self.target.clone();
         let cwd = self.resolve_cwd();
         let checked = paths.iter().try_for_each(|path| check_path(path));
         let paths: Vec<String> = paths.iter().map(|&path| path.to_owned()).collect();
         Box::pin(async move {
             checked?;
-            command::script(target, cwd, op, script, paths).await
+            command::python(target, cwd, op, paths).await
         })
     }
 
@@ -482,6 +477,8 @@ impl Fs {
             .copied()
             .chain(["-c", Metadata::FORMAT])
             .collect();
+        // `stat` reads `-` as its stdin, even after `--`.
+        let path = if path == "-" { "./-" } else { path };
         let run = self.run(op, "stat", &flags, &[path]);
         Box::pin(async move { Metadata::parse(&run.await?) })
     }
@@ -489,7 +486,7 @@ impl Fs {
     /// The entries of the directory `path`, following a symbolic link to it.
     pub fn read_dir(&self, path: impl AsRef<str>) -> BoxFuture<'static, Result<ReadDir>> {
         let path = path.as_ref().to_owned();
-        let list = self.script("read_dir", command::READ_DIR, &[&path]);
+        let list = self.python("read_dir", &[&path]);
         Box::pin(async move { ReadDir::parse(&path, &list.await?) })
     }
 
@@ -508,9 +505,11 @@ impl Fs {
 
     /// Removes the directory `path` and everything in it. A symbolic link
     /// is removed itself, not followed; anything else that is not a
-    /// directory is an error.
+    /// directory is an error. As in `std`, a link named with a trailing
+    /// slash names its target: the target's contents are removed, then the
+    /// call fails with [`NotADirectory`](std::io::ErrorKind::NotADirectory).
     pub fn remove_dir_all(&self, path: impl AsRef<str>) -> BoxFuture<'static, Result<()>> {
-        let run = self.script("remove_dir_all", command::REMOVE_DIR_ALL, &[path.as_ref()]);
+        let run = self.python("remove_dir_all", &[path.as_ref()]);
         Box::pin(async move { run.await.map(drop) })
     }
 
@@ -527,13 +526,15 @@ impl Fs {
     }
 
     /// Copies the file `from` over `to`, with `from`'s permission bits, and
-    /// returns the bytes copied. A directory at either end is an error.
+    /// returns the bytes copied. A source that is not a regular file, such
+    /// as a directory or a device, a directory at `to`, and `to` naming the
+    /// source are errors.
     pub fn copy(
         &self,
         from: impl AsRef<str>,
         to: impl AsRef<str>,
     ) -> BoxFuture<'static, Result<u64>> {
-        let run = self.script("copy", command::COPY, &[from.as_ref(), to.as_ref()]);
+        let run = self.python("copy", &[from.as_ref(), to.as_ref()]);
         Box::pin(async move {
             let output = run.await?;
             let size = std::str::from_utf8(&output)

@@ -211,7 +211,7 @@ impl Metadata {
 pub struct ReadDir(VecDeque<DirEntry>);
 
 impl ReadDir {
-    /// Reads the listing script's output: a type letter and a name for each
+    /// Reads the listing's output: a type letter and a name for each
     /// entry, each ended by a NUL byte.
     pub(crate) fn parse(dir: &str, output: &[u8]) -> Result<Self> {
         let base = match dir.ends_with('/') {
