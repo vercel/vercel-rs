@@ -46,6 +46,7 @@ pub struct Command {
     cwd: Option<String>,
     sudo: bool,
     kill_after: Option<Duration>,
+    output_limit: Option<usize>,
 }
 
 /// Environment values are often secrets: only their names are printed.
@@ -59,6 +60,7 @@ impl fmt::Debug for Command {
             .field("cwd", &self.cwd)
             .field("sudo", &self.sudo)
             .field("kill_after", &self.kill_after)
+            .field("output_limit", &self.output_limit)
             .finish()
     }
 }
@@ -73,7 +75,16 @@ impl Command {
             cwd: None,
             sudo: false,
             kill_after: None,
+            output_limit: None,
         }
+    }
+
+    /// Has [`output`](Self::output) fail with [`Error::ResponseTooLarge`]
+    /// once stdout and stderr together pass `limit` bytes.
+    #[expect(dead_code, reason = "the command-backed file calls will set it")]
+    pub(crate) fn output_limit(&mut self, limit: usize) -> &mut Self {
+        self.output_limit = Some(limit);
+        self
     }
 
     /// Adds an argument.
@@ -182,11 +193,12 @@ impl Command {
     {
         let target = self.target.clone();
         let body = self.body(true);
+        let limit = self.output_limit;
         async move {
             let body = body?;
             let client = target.client().clone();
             target
-                .with_session(|session| run(client.clone(), session, body.clone(), capture))
+                .with_session(|session| run(client.clone(), session, body.clone(), capture, limit))
                 .await
         }
     }
@@ -248,6 +260,7 @@ async fn run(
     session: String,
     body: Map<String, Value>,
     capture: bool,
+    limit: Option<usize>,
 ) -> Result<(CommandInfo, Vec<u8>, Vec<u8>)> {
     let call = command_call(Method::POST, &session, &[])?
         .query("wait", "true")
@@ -268,6 +281,7 @@ async fn run(
 
     let mut run = Run {
         capture,
+        limit,
         ..Run::default()
     };
     let mut decoder = FrameDecoder::default();
@@ -303,6 +317,7 @@ async fn run(
 #[derive(Default)]
 struct Run {
     capture: bool,
+    limit: Option<usize>,
     initial: Option<CommandInfo>,
     last: Option<CommandInfo>,
     stdout: Vec<u8>,
@@ -340,20 +355,28 @@ impl Run {
             Frame::Stdout(_) | Frame::Stderr(_) if self.initial.is_none() => {
                 return malformed("output before the command record");
             }
-            Frame::Stdout(data) => {
-                if self.capture {
-                    self.stdout.extend_from_slice(&data);
-                }
+            Frame::Stdout(data) if self.capture => {
+                self.check_limit(data.len())?;
+                self.stdout.extend_from_slice(&data);
             }
-            Frame::Stderr(data) => {
-                if self.capture {
-                    self.stderr.extend_from_slice(&data);
-                }
+            Frame::Stderr(data) if self.capture => {
+                self.check_limit(data.len())?;
+                self.stderr.extend_from_slice(&data);
             }
+            Frame::Stdout(_) | Frame::Stderr(_) => {}
             Frame::Error { code, message } => return Err(Error::Stream { code, message }),
             Frame::Other => return malformed("an item of an unknown type"),
         }
         Ok(())
+    }
+
+    fn check_limit(&self, more: usize) -> Result<()> {
+        match self.limit {
+            Some(limit) if self.stdout.len() + self.stderr.len() + more > limit => {
+                Err(Error::ResponseTooLarge { limit })
+            }
+            _ => Ok(()),
+        }
     }
 
     fn finished(&self) -> Result<()> {
@@ -373,5 +396,38 @@ impl Run {
             .last
             .ok_or_else(|| Error::unexpected("the command stream has no final record"))?;
         Ok((last, self.stdout, self.stderr))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::SystemTime;
+
+    use bytes::Bytes;
+
+    use super::*;
+
+    #[test]
+    fn output_past_the_limit_is_too_large() {
+        let mut run = Run {
+            capture: true,
+            limit: Some(4),
+            initial: Some(CommandInfo {
+                id: "cmd".into(),
+                name: "ls".into(),
+                args: Vec::new(),
+                cwd: "/".into(),
+                session_id: "s".into(),
+                started_at: SystemTime::UNIX_EPOCH,
+                exit_code: None,
+            }),
+            ..Run::default()
+        };
+        run.frame(Frame::Stdout(Bytes::from_static(b"ab"))).unwrap();
+        run.frame(Frame::Stderr(Bytes::from_static(b"cd"))).unwrap();
+        let err = run
+            .frame(Frame::Stdout(Bytes::from_static(b"e")))
+            .unwrap_err();
+        assert!(matches!(err, Error::ResponseTooLarge { limit: 4 }), "{err}");
     }
 }
