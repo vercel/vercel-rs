@@ -194,9 +194,9 @@
 //! # Network policies
 //!
 //! A [`NetworkPolicy`] says what a sandbox may reach: everything, nothing,
-//! or listed domains and subnets ([`CustomNetworkPolicy`](network_policy::CustomNetworkPolicy)).
-//! Per-domain [`NetworkRule`](network_policy::NetworkRule)s add headers to requests (so credentials stay outside the
-//! sandbox), forward them, or answer them from the proxy.
+//! or listed domains and subnets. Per-domain rules add headers to requests
+//! (so credentials stay outside the sandbox), forward them, or answer them
+//! from the proxy. The [`network_policy`] module has the details.
 //!
 //! ```no_run
 //! # async fn run(sandboxes: vercel_sandbox::SandboxClient) -> vercel_sandbox::Result<()> {

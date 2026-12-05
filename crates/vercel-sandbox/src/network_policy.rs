@@ -1,5 +1,59 @@
 //! Network policies: which destinations a sandbox may reach, and how the
 //! proxy rewrites, forwards or answers its requests.
+//!
+//! A [`NetworkPolicy`] allows everything, nothing, or only what a
+//! [`CustomNetworkPolicy`] lists: domains (wildcards allowed) and subnets.
+//! Each allowed domain can carry [`NetworkRule`]s, each doing one thing:
+//! inject or transform headers, so credentials stay outside the sandbox;
+//! forward to a proxy; or answer with a [`ProxyResponse`]. A rule limited
+//! with [`.when(RequestMatch)`](NetworkRule::when) applies only to requests
+//! whose path, method, query or headers fit its [`Matcher`]s. A domain's
+//! rules are tried in order and the first that fits applies.
+//!
+//! ```
+//! use http::StatusCode;
+//! use vercel_sandbox::NetworkPolicy;
+//! use vercel_sandbox::network_policy::{
+//!     CustomNetworkPolicy, Matcher, NetworkRule, ProxyResponse, RequestMatch,
+//! };
+//!
+//! let policy: NetworkPolicy = CustomNetworkPolicy::new()
+//!     .allow("registry.npmjs.org")
+//!     .rule(
+//!         "api.openai.com",
+//!         NetworkRule::inject_headers([("authorization", "Bearer sk-...")])
+//!             .when(RequestMatch::new().path(Matcher::starts_with("/v1/"))),
+//!     )
+//!     .rule(
+//!         "api.openai.com",
+//!         NetworkRule::respond(
+//!             ProxyResponse::new(StatusCode::FORBIDDEN).body("text/plain", "blocked"),
+//!         ),
+//!     )
+//!     .deny_subnet("10.0.0.0/8")
+//!     .into();
+//! # drop(policy);
+//! ```
+//!
+//! # Applying a policy
+//!
+//! `.network_policy(..)` on create, fork, get-or-create and update sets the
+//! sandbox's saved policy, which later sessions start with;
+//! [`Sandbox::update`](crate::Sandbox::update) also applies it to the running
+//! session. [`Session::update_network_policy`](crate::Session::update_network_policy)
+//! changes one running session, and the API saves that policy too.
+//!
+//! Most policies the API refuses cannot be built. The rest, such as a
+//! non-HTTPS forward URL or a repeated header name, fail as
+//! [`Error::InvalidInput`] when sent, before any request.
+//!
+//! # Reading a policy back
+//!
+//! [`SandboxInfo`](crate::SandboxInfo) and [`SessionInfo`](crate::SessionInfo)
+//! report a [`NetworkPolicyInfo`], a separate type because the API never
+//! returns header or matcher values: it lists domains, subnets and what each
+//! rule does and matches on. A policy in a shape this version cannot read is
+//! [`NetworkPolicyInfo::Unknown`] rather than an error.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -15,33 +69,15 @@ use crate::{Error, Result};
 /// Set it with `network_policy(..)` when creating, forking or updating a
 /// sandbox, or change a running session's with
 /// [`Session::update_network_policy`](crate::Session::update_network_policy),
-/// which also saves it for later sessions.
-/// A policy is checked when it is sent: an invalid one fails as
-/// [`Error::InvalidInput`] before any request.
+/// which also saves it for later sessions. See the [module docs](self) to
+/// build a custom policy, and how invalid ones fail.
 ///
-/// ```
-/// use http::{Method, StatusCode};
+/// ```no_run
+/// # async fn run(sandbox: vercel_sandbox::Sandbox) -> vercel_sandbox::Result<()> {
 /// use vercel_sandbox::NetworkPolicy;
-/// use vercel_sandbox::network_policy::{
-///     CustomNetworkPolicy, Matcher, NetworkRule, ProxyResponse, RequestMatch,
-/// };
 ///
-/// let policy: NetworkPolicy = CustomNetworkPolicy::new()
-///     .allow("registry.npmjs.org")
-///     .rule(
-///         "api.openai.com",
-///         NetworkRule::inject_headers([("authorization", "Bearer sk-...")])
-///             .when(RequestMatch::new().path(Matcher::starts_with("/v1/"))),
-///     )
-///     .rule(
-///         "api.openai.com",
-///         NetworkRule::respond(
-///             ProxyResponse::new(StatusCode::FORBIDDEN).body("text/plain", "blocked"),
-///         ),
-///     )
-///     .deny_subnet("10.0.0.0/8")
-///     .into();
-/// # drop(policy);
+/// sandbox.update().network_policy(NetworkPolicy::DenyAll).await?;
+/// # Ok(()) }
 /// ```
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
