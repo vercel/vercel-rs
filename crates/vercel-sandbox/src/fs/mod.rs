@@ -406,7 +406,7 @@ impl Fs {
     }
 }
 
-/// The command-backed calls: each runs one command in the session.
+/// Filesystem operations backed by running remote commands.
 impl Fs {
     /// Runs `program` with `flags`, `--`, then `operands`, which are paths
     /// apart from `chmod`'s mode and must not be empty.
