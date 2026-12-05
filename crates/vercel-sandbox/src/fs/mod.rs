@@ -484,6 +484,7 @@ impl Fs {
     }
 
     /// The entries of the directory `path`, following a symbolic link to it.
+    /// A listing of more than 64 MiB is [`Error::ResponseTooLarge`].
     pub fn read_dir(&self, path: impl AsRef<str>) -> BoxFuture<'static, Result<ReadDir>> {
         let path = path.as_ref().to_owned();
         let list = self.python("read_dir", &[&path]);
