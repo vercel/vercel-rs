@@ -50,6 +50,7 @@ It owns the [[portability#TLS]] decisions so every service crate inherits the sa
 - `credentials`: [[architecture#Crates#vercel-core#Project Credentials]], a token with the team and project it is for, shared by the project-scoped services.
 - `context`: [[architecture#Crates#vercel-core#Context]], what every SDK client is configured from.
 - `env`: [[crates/vercel-core/src/env.rs#token]] and [[crates/vercel-core/src/env.rs#is_set]] read the environment without leaving secret copies; [[crates/vercel-core/src/env.rs#Env]] is the shared snapshot ([[architecture#Crates#vercel-core#Environment Snapshot]]).
+- `region`: [[crates/vercel-core/src/region.rs#Region]], where a service places a new resource (a Drive, a sandbox); `resolve` turns `Region::Current` into `VERCEL_REGION` from the context's environment.
 - `agent`: [[crates/vercel-core/src/agent.rs#detect_agent_name]] mirrors `@vercel/detect-agent`, reading values only of non-secret variables.
 
 vercel-core holds no global state: there is no process-wide pool. Blocking clients share the pool of a [[architecture#Crates#vercel-core#Blocking Context]], built on that context's runtime, so pooled connections never outlive the runtime that drives them.
@@ -191,7 +192,7 @@ The Vercel Drives SDK, behaviour in [[drives]]. It lives in `crates/vercel-drive
 - `client`: [[crates/vercel-drives/src/client.rs#DriveClient]] and its builder (API URL, credentials, timeout, retry, default region).
 - `request`: the one path every call takes: credentials once per operation, team and project scope, retries through [[crates/vercel-core/src/retry.rs#RetryPolicy#run]], bounded body reads (1 MiB), JSON decoding.
 - `ops`: one request builder per operation (`get`, `get_or_create`, `fork`, `delete`, `list`), each with `send()` and `IntoFuture`; `pages` has the `ListPages` and `ListDrives` streams (built with `try_unfold`).
-- `credentials`: `DriveCredentials` and their providers, aliases and re-exports of core's [[architecture#Crates#vercel-core#Project Credentials]] ([[drives#Authentication]]). `types`: `Drive`, `GetOrCreateDrive`, `ListPage`, `Region`, `SortBy`/`SortOrder`, `DriveMount`/`MountMode`. `error`: one `Error` enum.
+- `credentials`: `DriveCredentials` and their providers, aliases and re-exports of core's [[architecture#Crates#vercel-core#Project Credentials]] ([[drives#Authentication]]). `types`: `Drive`, `GetOrCreateDrive`, `ListPage`, `SortBy`/`SortOrder`, `DriveMount`/`MountMode`; core's `Region` is re-exported. `error`: one `Error` enum.
 - `blocking` (feature `blocking`): the synchronous mirror.
 
 It is a crate of its own, not part of a future sandbox crate, as in vercel-py and TypeScript: Drives are managed without a sandbox, and the sandbox crate will depend on it for mounts. Examples: `manage` and `manage_blocking` (named apart from Blob's, since workspace examples share one output directory). It has `publish = false` until the crates.io token covers its name.

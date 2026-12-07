@@ -112,37 +112,6 @@ impl ListPage {
     }
 }
 
-/// Where a new Drive stores its data.
-///
-/// `&str` and `String` convert into [`Region::Id`].
-#[derive(Clone, Debug, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum Region {
-    /// A region id, such as `"sfo1"`.
-    Id(String),
-    /// The region of the current Vercel Function (`VERCEL_REGION` in the
-    /// client's context), when it runs on Vercel; otherwise no region is
-    /// sent and the API places the Drive.
-    Current,
-}
-
-impl Region {
-    /// The environment variable [`Region::Current`] reads.
-    pub const ENV_VAR: &'static str = "VERCEL_REGION";
-}
-
-impl From<&str> for Region {
-    fn from(id: &str) -> Self {
-        Self::Id(id.to_owned())
-    }
-}
-
-impl From<String> for Region {
-    fn from(id: String) -> Self {
-        Self::Id(id)
-    }
-}
-
 /// How [`DriveClient::list`](crate::DriveClient::list) orders Drives.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]

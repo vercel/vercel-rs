@@ -94,10 +94,9 @@ mod types;
 pub use client::{DriveClient, DriveClientBuilder};
 pub use error::{Error, Result};
 pub use pages::{ListDrives, ListPages};
-pub use types::{
-    Drive, DriveMount, GetOrCreateDrive, ListPage, MountMode, Region, SortBy, SortOrder,
-};
+pub use types::{Drive, DriveMount, GetOrCreateDrive, ListPage, MountMode, SortBy, SortOrder};
 pub use vercel_core;
+pub use vercel_core::Region;
 
 /// The README's examples compile.
 #[cfg(doctest)]

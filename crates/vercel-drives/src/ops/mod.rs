@@ -98,11 +98,11 @@ impl GetOrCreateRequest {
     pub async fn send(self) -> Result<GetOrCreateDrive> {
         check_name(&self.name, "name")?;
         let client = self.client;
-        let region = match self.region.or_else(|| client.inner.region.clone()) {
-            Some(Region::Id(id)) => Some(id),
-            Some(Region::Current) => client.context.env().get(Region::ENV_VAR).map(Into::into),
-            None => None,
-        };
+        let region = self
+            .region
+            .as_ref()
+            .or(client.inner.region.as_ref())
+            .and_then(|region| region.resolve(client.context.env()));
         let mut body = Map::new();
         if let Some(max_size_bytes) = self.max_size_bytes {
             body.insert("maxSizeBytes".into(), max_size_bytes.into());

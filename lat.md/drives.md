@@ -38,7 +38,7 @@ They are core's [[architecture#Crates#vercel-core#Project Credentials]]: `Defaul
 
 A new Drive's region is sent only when asked for; otherwise the API places it.
 
-The call's `.region(..)` wins over the client's `DriveClientBuilder::region`. `Region::Current` reads `VERCEL_REGION` from the context's environment when the request is sent, and sends nothing if it is unset, even if the client default names a region ([[tests#vercel-drives#Regions are sent only when requested]]). An existing Drive must already be in the requested region; the API enforces that.
+The call's `.region(..)` wins over the client's `DriveClientBuilder::region`. [[crates/vercel-core/src/region.rs#Region]] is core's, re-exported. `Region::Current` reads `VERCEL_REGION` from the context's environment when the request is sent, and sends nothing if it is unset, even if the client default names a region ([[tests#vercel-drives#Regions are sent only when requested]]). An existing Drive must already be in the requested region; the API enforces that.
 
 ## Retries
 

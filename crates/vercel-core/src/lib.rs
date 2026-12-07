@@ -61,12 +61,14 @@ pub mod credentials;
 pub mod env;
 pub mod error;
 pub mod http;
+pub mod region;
 pub mod retry;
 pub mod tls;
 pub mod token;
 
 pub use context::Context;
 pub use error::{ApiError, Error, Result};
+pub use region::Region;
 pub use retry::{RetryDecision, RetryPolicy};
 pub use tls::TlsConfig;
 pub use token::{Token, TokenProvider};
