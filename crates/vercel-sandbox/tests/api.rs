@@ -3800,6 +3800,10 @@ async fn command_backed_file_calls_run_one_command_each() {
         entries.push(entry);
     }
     let listed: Vec<_> = entries.iter().map(|e| (e.file_name(), e.path())).collect();
+    let listed: Vec<_> = listed
+        .iter()
+        .map(|(name, path)| (*name, path.as_str()))
+        .collect();
     assert_eq!(
         listed,
         [("b", "dir/b"), ("a", "dir/a"), (".hidden", "dir/.hidden")]
