@@ -208,7 +208,7 @@ The Vercel Sandbox SDK, behaviour and plan in [[sandbox]]. It lives in `crates/v
 - `ops`: request builders (`create`, `fork`, `get`, `resume`, `get_or_create`, `list`, `session`, `sessions`, `update`, `delete`), each with `send()` and `IntoFuture`; `pages` names the page and item streams for both listings, aliases of core's.
 - `mounts`: validates and serializes Drive mounts. `types`: `SandboxInfo`, `SessionInfo`, `Status`, `StopReason`, `Route`, `Mount`, `Source`/`GitSource`, `SortBy`/`SortOrder`. `error`: one `Error` enum.
 
-It depends on vercel-drives for [[crates/vercel-drives/src/types.rs#DriveMount]] and `Region`, and re-exports that crate as `vercel_sandbox::vercel_drives` rather than its items. `request`'s retry classifier and bounded read duplicate vercel-drives'; they move to core when a third crate needs them. There is no blocking mirror yet, and it has `publish = false`.
+It takes vercel-core's [[crates/vercel-core/src/region.rs#Region]], re-exported as `vercel_sandbox::Region`. It depends on vercel-drives for [[crates/vercel-drives/src/types.rs#DriveMount]], and re-exports that crate as `vercel_sandbox::vercel_drives` rather than its items. `request`'s retry classifier and bounded read duplicate vercel-drives'; they move to core when a third crate needs them. There is no blocking mirror yet, and it has `publish = false`.
 
 ### vercel-oidc
 

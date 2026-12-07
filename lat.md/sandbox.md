@@ -243,7 +243,7 @@ sbx.stop().await?;
 - **`Session`**: pinned to one session id; never resumes. `info()`, `refresh()`, `stop()`, `extend_execution_time_limit()`; later the same `command`, `fs`, `user` surface as `Sandbox`.
 - **One execution core** (planned): `Sandbox`, `Session` and `User` each wrap an internal target (resuming, pinned, or user-wrapping) that `Command` and `Fs` are generic over at runtime, so the surface is written once.
 - **No scope cleanup**: Rust has no async drop and [[runtime#Runtime Compatibility Rules]] forbids hidden spawns, so nothing stops or deletes a sandbox on drop; callers call `stop()` and `delete()`.
-- **Mounts** take [[crates/vercel-drives/src/types.rs#DriveMount]] and regions `vercel_drives::Region`; the crate is re-exported as `vercel_sandbox::vercel_drives`, its items and Drive operations are not.
+- **Mounts** take [[crates/vercel-drives/src/types.rs#DriveMount]]; regions are vercel-core's `Region`, re-exported as `vercel_sandbox::Region` and shared with vercel-drives. The Drives crate is re-exported as `vercel_sandbox::vercel_drives`, its items and Drive operations are not.
 - **Errors**: one `#[non_exhaustive]` `Error` with `is_not_found()`, `is_session_gone()`, `code()`, `status()`; later `is_broken_pipe()` and an in-band stream error variant. `AsyncRead`/`AsyncWrite` impls will wrap it in `io::Error`, recoverable by downcast.
 
 ### Lifecycle
@@ -368,7 +368,6 @@ PRs 2, 3, 6, 8 and 9 are independent of each other once 1 lands. Out of scope un
 
 Decisions to settle before or during the PRs they affect; each changes the public API or observable behaviour.
 
-- Region: `vercel_drives::Region` is also the sandbox region type. Hoist it to vercel-core, as vercel-py keeps it in its core package?
 - Create (1, built): it waits for `running` as Python does. Add an opt-out matching TypeScript?
 - Detached start (3): Python retries the POST on transport errors and `5xx`, which can start a command twice. Proposed: retry only failures known to precede the request, plus `429`.
 - Paths (6): `AsRef<str>` as proposed, or `AsRef<Path>` for a closer tokio match?

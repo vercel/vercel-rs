@@ -85,8 +85,8 @@
 //! A sandbox mounts [Drives](vercel_drives) by name:
 //! `create().mount("/data", "cache")`. Manage them with
 //! [`vercel_drives::DriveClient`]; a [`Drive`](vercel_drives::Drive) or
-//! [`DriveMount`](vercel_drives::DriveMount) can be mounted directly, and
-//! [`Region`](vercel_drives::Region) is the region type both crates use.
+//! [`DriveMount`](vercel_drives::DriveMount) can be mounted directly. Both
+//! crates take vercel-core's [`Region`].
 //!
 //! # Features
 //!
@@ -112,7 +112,7 @@ pub use types::{
     GitSource, Mount, Route, SandboxInfo, SessionInfo, SortBy, SortOrder, Source, Status,
     StopReason,
 };
-pub use vercel_core;
+pub use vercel_core::{self, Region};
 pub use vercel_drives;
 
 /// The README's examples compile.

@@ -4,12 +4,12 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::Region;
 use http::HeaderValue;
 use vercel_core::credentials::{
     DefaultCredentials, ProjectCredentials, ProjectCredentialsProvider,
 };
 use vercel_core::{Context, RetryPolicy};
-use vercel_drives::Region;
 
 use crate::Result;
 use crate::ops::{

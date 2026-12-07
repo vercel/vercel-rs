@@ -17,15 +17,15 @@ use serde::{Serialize, Serializer};
 use serde_json::{Map, Value};
 use vercel_core::credentials::ProjectCredentials;
 use vercel_core::token::BoxFuture;
-use vercel_drives::{DriveMount, Region};
+use vercel_drives::DriveMount;
 
 use crate::handle::{extend_session, fetch_session};
 use crate::request::{ApiCall, ProjectIn, check_name};
 use crate::types::{SandboxResponse, SandboxesResponse, SessionsResponse, sandbox_info, to_millis};
 use crate::{
-    Error, GetOrCreateSandbox, ListPage, ListPages, ListSandboxes, ListSessions, Result, Sandbox,
-    SandboxClient, SandboxInfo, Session, SessionPage, SessionPages, SortBy, SortOrder, Source,
-    Status, mounts,
+    Error, GetOrCreateSandbox, ListPage, ListPages, ListSandboxes, ListSessions, Region, Result,
+    Sandbox, SandboxClient, SandboxInfo, Session, SessionPage, SessionPages, SortBy, SortOrder,
+    Source, Status, mounts,
 };
 
 /// `IntoFuture` through the builder's `send()`, boxed so it is nameable.
@@ -166,12 +166,11 @@ impl Config {
     /// applies) the client's. [`Region::Current`] is the function's region
     /// or nothing.
     fn region(&self, client: &SandboxClient, client_default: bool) -> Option<String> {
-        let fallback = || client.inner.region.clone().filter(|_| client_default);
-        match self.region.clone().or_else(fallback)? {
-            Region::Id(id) => Some(id),
-            Region::Current => client.context.env().get(Region::ENV_VAR).map(Into::into),
-            _ => None,
-        }
+        let fallback = || client.inner.region.as_ref().filter(|_| client_default);
+        self.region
+            .as_ref()
+            .or_else(fallback)?
+            .resolve(client.context.env())
     }
 }
 
