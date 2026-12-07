@@ -3772,7 +3772,10 @@ async fn command_backed_file_calls_run_one_command_each() {
     assert!(meta.is_dir() && !meta.is_file());
     assert_eq!((meta.len(), meta.uid(), meta.gid()), (4096, 1000, 1001));
     assert_eq!(meta.permissions().mode(), 0o755);
-    assert_eq!(meta.modified(), UNIX_EPOCH + Duration::from_secs(20));
+    assert_eq!(
+        meta.modified().unwrap(),
+        UNIX_EPOCH + Duration::from_secs(20)
+    );
     assert_eq!(
         api.last().body,
         json!({
