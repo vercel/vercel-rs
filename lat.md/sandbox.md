@@ -391,7 +391,7 @@ How the existing calls in `process/` send requests, decode the run stream and tr
 | `File::open` + `AsyncRead` | `fs.open(path)` → `File: AsyncRead` | `fs/read`, streamed |
 | `File::create` + `AsyncWrite` | `fs.write_from(path, len, reader)`, pulling from any `AsyncRead` | `fs/write`, one tar entry; the size is required up front because the tar header precedes the data |
 | `try_exists` | same | `stat -L`; only the command's not-found is `false`, so a missing session is an error |
-| `metadata`, `symlink_metadata` | same → `Metadata` (`file_type`, `len`, `permissions`, `mode`, `accessed`, `modified`, `uid`, `gid`; times in whole seconds, returned directly) | `stat [-L] -c` (new; Python has `is_file`/`is_dir` only) |
+| `metadata`, `symlink_metadata` | same → `Metadata` (`file_type`, `len`, `permissions`, `mode`, `accessed`, `modified`, `uid`, `gid`; times in whole seconds; `accessed`/`modified` return `io::Result<SystemTime>` as std's do, failing for a time the platform cannot hold (before 1601 on Windows), and `atime`/`mtime` give the raw seconds as `MetadataExt`'s do) | `stat [-L] -c` (new; Python has `is_file`/`is_dir` only) |
 | `read_dir` → `ReadDir::next_entry` | same, async, in no promised order; `DirEntry::file_type()` is free; `path()` returns an owned `String`, joined on each call as std's `PathBuf` is; names are lossy UTF-8, not `OsString`, which would claim a local encoding for a remote Linux name | Python helper: `scandir` |
 | `remove_file`, `remove_dir`, `remove_dir_all` | same | `rm`, `rmdir`, Python helper (unlink a link, remove a directory through descriptors) |
 | `rename` | same | `mv -T` |

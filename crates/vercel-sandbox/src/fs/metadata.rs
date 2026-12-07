@@ -2,9 +2,9 @@
 //! [`Permissions`], and [`ReadDir`] of [`DirEntry`]s, shaped like their
 //! `std::fs` namesakes.
 
-use std::fmt;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::{fmt, io};
 
 use crate::{Error, Result};
 
@@ -107,8 +107,8 @@ pub struct Metadata {
     len: u64,
     uid: u32,
     gid: u32,
-    accessed: SystemTime,
-    modified: SystemTime,
+    atime: i64,
+    mtime: i64,
 }
 
 impl Metadata {
@@ -123,21 +123,14 @@ impl Metadata {
         let [mode, len, uid, gid, accessed, modified] = fields[..] else {
             return Err(bad());
         };
-        let time = |secs: &str| {
-            let secs: i64 = secs.parse().map_err(|_| bad())?;
-            let offset = Duration::from_secs(secs.unsigned_abs());
-            Ok::<_, Error>(match secs >= 0 {
-                true => UNIX_EPOCH + offset,
-                false => UNIX_EPOCH - offset,
-            })
-        };
+        let time = |secs: &str| secs.parse::<i64>().map_err(|_| bad());
         Ok(Self {
             mode: u32::from_str_radix(mode, 16).map_err(|_| bad())?,
             len: len.parse().map_err(|_| bad())?,
             uid: uid.parse().map_err(|_| bad())?,
             gid: gid.parse().map_err(|_| bad())?,
-            accessed: time(accessed)?,
-            modified: time(modified)?,
+            atime: time(accessed)?,
+            mtime: time(modified)?,
         })
     }
 
@@ -192,15 +185,44 @@ impl Metadata {
         self.gid
     }
 
-    /// When the file was last accessed.
-    pub fn accessed(&self) -> SystemTime {
-        self.accessed
+    /// When the file was last accessed. As in `std`, this fails if the time
+    /// cannot be held in a [`SystemTime`] here, as one before 1601 cannot
+    /// on Windows; [`atime`](Self::atime) always has it.
+    pub fn accessed(&self) -> io::Result<SystemTime> {
+        system_time(self.atime)
     }
 
-    /// When the file's contents last changed.
-    pub fn modified(&self) -> SystemTime {
-        self.modified
+    /// When the file's contents last changed; see
+    /// [`accessed`](Self::accessed) for when this fails.
+    pub fn modified(&self) -> io::Result<SystemTime> {
+        system_time(self.mtime)
     }
+
+    /// When the file was last accessed, in seconds since the Unix epoch.
+    pub fn atime(&self) -> i64 {
+        self.atime
+    }
+
+    /// When the file's contents last changed, in seconds since the Unix
+    /// epoch.
+    pub fn mtime(&self) -> i64 {
+        self.mtime
+    }
+}
+
+/// `secs` after the Unix epoch, or before it if negative.
+fn system_time(secs: i64) -> io::Result<SystemTime> {
+    let offset = Duration::from_secs(secs.unsigned_abs());
+    match secs >= 0 {
+        true => UNIX_EPOCH.checked_add(offset),
+        false => UNIX_EPOCH.checked_sub(offset),
+    }
+    .ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("a time {secs} seconds from the Unix epoch is out of range here"),
+        )
+    })
 }
 
 /// The entries of a directory, from [`Fs::read_dir`](crate::Fs::read_dir),
@@ -321,8 +343,15 @@ mod tests {
         assert_eq!((meta.len(), meta.uid(), meta.gid()), (12, 1000, 1001));
         assert_eq!(meta.permissions().mode(), 0o644);
         assert_eq!(meta.mode(), 0o100_644);
-        assert_eq!(meta.accessed(), UNIX_EPOCH + Duration::from_secs(5));
-        assert_eq!(meta.modified(), UNIX_EPOCH - Duration::from_secs(7));
+        assert_eq!(
+            meta.accessed().unwrap(),
+            UNIX_EPOCH + Duration::from_secs(5)
+        );
+        assert_eq!(
+            meta.modified().unwrap(),
+            UNIX_EPOCH - Duration::from_secs(7)
+        );
+        assert_eq!((meta.atime(), meta.mtime()), (5, -7));
         assert!(Metadata::parse(b"a1ff 4 0 0 1 1").unwrap().is_symlink());
         let fifo = Metadata::parse(b"11a4 0 0 0 1 1").unwrap();
         assert!(fifo.file_type().is_fifo());
@@ -333,6 +362,20 @@ mod tests {
             b"81a4 1 2 3 4 5 6",
         ] {
             assert!(Metadata::parse(bad).is_err());
+        }
+    }
+
+    // Linux holds any i64 seconds, but Windows nothing before 1601: a time
+    // the platform cannot hold is an error from the accessor, not a panic,
+    // and the raw seconds are still there.
+    #[test]
+    fn out_of_range_times_are_errors() {
+        let meta = Metadata::parse(b"81a4 0 0 0 -12000000000 9223372036854775807").unwrap();
+        assert_eq!((meta.atime(), meta.mtime()), (-12_000_000_000, i64::MAX));
+        let (accessed, modified) = (meta.accessed(), meta.modified());
+        if cfg!(windows) {
+            assert_eq!(accessed.unwrap_err().kind(), io::ErrorKind::InvalidData);
+            assert!(modified.is_err());
         }
     }
 
