@@ -758,7 +758,9 @@ Once the record with the exit code arrives the stream is not read further, so a 
 
 ### A started command is never posted again
 
-A run stream that breaks after its first record (cut, ended, truncated or `sandbox_stream_closed`) is `Interrupted` with the command and session ids. Each case sends one `POST`.
+A run stream that breaks after its first record (cut, ended, truncated or `sandbox_stream_closed`) is never posted again: `output()` reads the rest from the logs, then waits; `status()` only waits.
+
+The logs' replay of what the stream delivered is dropped, and the output cap counts the logs' bytes too. A follow-up that fails is `Interrupted` with the command and session ids and the cause's code and status.
 
 An in-band `sandbox_stopped` is a `Stream` error that does not resume; failures before the first record are returned as is.
 
@@ -783,6 +785,12 @@ A signal response sent while the command still ran, arriving after a concurrent 
 ### Waiting retries broken reads
 
 `wait` retries `502`, a cut body, `410 sandbox_stream_closed` and `429` up to the client's two retries, gives up after three `504`s, and returns a `404` at once.
+
+### Waits and logs outlast silence cuts
+
+A wait and a logs body each held open past `SILENCE_CUT` and then broken are sent again even with `RetryPolicy::none()`, so a silent command is followed however many cuts it sees.
+
+Quicker breaks still count, as above, and so does an error response, however late: a `504` after the same wait fails at once.
 
 ### Commands are listed and reattached
 

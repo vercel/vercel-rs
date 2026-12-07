@@ -45,8 +45,9 @@ struct Reply {
     /// `content-type` defaults to JSON.
     headers: Vec<(&'static str, &'static str)>,
     body: Vec<u8>,
-    /// Breaks the connection after sending `body`, without ending it.
-    cut: bool,
+    /// Breaks the connection this long after sending `body`, without
+    /// ending it.
+    cut: Option<Duration>,
     /// Awaited before the reply is sent.
     wait: Option<Pin<Box<dyn Future<Output = ()> + Send>>>,
 }
@@ -65,7 +66,7 @@ fn reply(status: u16, body: Value) -> Reply {
         status,
         headers: Vec::new(),
         body: body.to_string().into_bytes(),
-        cut: false,
+        cut: None,
         wait: None,
     }
 }
@@ -78,14 +79,18 @@ fn stream(items: &[Vec<u8>]) -> Reply {
         status: 200,
         headers: vec![("content-type", COMMAND_STREAM)],
         body: items.concat(),
-        cut: false,
+        cut: None,
         wait: None,
     }
 }
 
 impl Reply {
-    fn cut(mut self) -> Self {
-        self.cut = true;
+    fn cut(self) -> Self {
+        self.cut_after(Duration::from_millis(50))
+    }
+
+    fn cut_after(mut self, after: Duration) -> Self {
+        self.cut = Some(after);
         self
     }
 }
@@ -94,14 +99,14 @@ type ReplyBody = http_body_util::combinators::BoxBody<Bytes, std::io::Error>;
 
 fn reply_body(reply: Reply) -> ReplyBody {
     let data = Bytes::from(reply.body);
-    if !reply.cut {
+    let Some(after) = reply.cut else {
         return Full::new(data).map_err(|never| match never {}).boxed();
-    }
+    };
     use futures_util::StreamExt;
     // The error waits, so the head and data are sent before the cut.
     let frames = futures_util::stream::once(async { Ok(hyper::body::Frame::data(data)) }).chain(
-        futures_util::stream::once(async {
-            tokio::time::sleep(Duration::from_millis(50)).await;
+        futures_util::stream::once(async move {
+            tokio::time::sleep(after).await;
             Err(std::io::Error::other("cut short"))
         }),
     );
@@ -1355,7 +1360,7 @@ async fn transient_sandbox_failures_are_retried_twice() {
         status: 429,
         headers: vec![("retry-after", "21")],
         body: error_json("rate_limited").to_string().into_bytes(),
-        cut: false,
+        cut: None,
         wait: None,
     })
     .await;
@@ -1665,41 +1670,90 @@ async fn a_run_ends_at_its_final_record() {
 // @lat: [[tests#vercel-sandbox#A started command is never posted again]]
 #[tokio::test]
 async fn a_started_command_is_never_posted_again() {
-    // Broken after the command started: interrupted, carrying its id.
-    let half_item = stdout(b"half");
-    let broken = [
-        stream(&[record(None), stdout(b"half")]).cut(),
-        stream(&[record(None), stdout(b"half")]),
-        stream(&[record(None), half_item[..4].to_vec()]),
-        stream(&[record(None), stream_error("sandbox_stream_closed")]),
-    ];
-    for (i, broken) in broken.into_iter().enumerate() {
+    // Broken after the command started: the rest of the output comes from
+    // the logs, from where the stream stopped, and the exit from a wait.
+    let half_item = stdout(b"cd");
+    let broken = || {
+        [
+            stream(&[record(None), stdout(b"ab")]).cut(),
+            stream(&[record(None), stdout(b"ab")]),
+            stream(&[record(None), stdout(b"ab"), half_item[..4].to_vec()]),
+            stream(&[
+                record(None),
+                stdout(b"ab"),
+                stream_error("sandbox_stream_closed"),
+            ]),
+        ]
+    };
+    let followed = |broken: Reply| {
         let broken = Mutex::new(Some(broken));
+        sandbox_api(
+            move |request, _| match (request.method.as_str(), request.path.as_str()) {
+                ("POST", _) => broken.lock().unwrap().take().unwrap(),
+                ("GET", LOGS) => stream(&[stdout(b"abcd"), stderr(b"x")]),
+                _ => command_reply(Some(4)),
+            },
+        )
+    };
+    for (i, broken) in broken().into_iter().enumerate() {
+        let (api, sandbox) = followed(broken).await;
+        let output = sandbox.command("sh").output().await.unwrap();
+        assert_eq!(
+            (output.status.code(), &output.stdout[..], &output.stderr[..]),
+            (4, &b"abcd"[..], &b"x"[..]),
+            "{i}"
+        );
+        assert_eq!(sent(&api), [post(CMD), get(LOGS), get(CMD_1)], "{i}");
+        assert_eq!(
+            api.last().query,
+            query(&[("teamId", "team_123"), ("wait", "true")])
+        );
+    }
+
+    // `status` only waits; the cap on output covers what the logs add.
+    for (i, broken) in broken().into_iter().enumerate() {
+        let (api, sandbox) = followed(broken).await;
+        assert_eq!(sandbox.command("sh").status().await.unwrap().code(), 4);
+        assert_eq!(sent(&api), [post(CMD), get(CMD_1)], "{i}");
+    }
+    let (api, sandbox) = followed(broken().into_iter().next().unwrap()).await;
+    let err = sandbox
+        .command("sh")
+        .output_limit(4)
+        .output()
+        .await
+        .unwrap_err();
+    assert!(matches!(err, Error::ResponseTooLarge { limit: 4 }), "{err}");
+    assert_eq!(sent(&api), [post(CMD), get(LOGS)]);
+
+    // If following it fails too, the run is interrupted, carrying its id.
+    for (path, fails) in [(LOGS, true), (CMD_1, false)] {
         let (api, sandbox) = sandbox_api(move |request, _| match request.method.as_str() {
-            "POST" => broken.lock().unwrap().take().unwrap(),
-            _ => reply(200, sandbox_json("sbx_2", "running")),
+            "POST" => stream(&[record(None), stdout(b"ab")]).cut(),
+            _ if request.path == path => reply(404, error_json("not_found")),
+            _ => stream(&[stdout(b"ab")]),
         })
         .await;
-        let err = sandbox.command("sh").output().await.unwrap_err();
+        let err = match fails {
+            true => sandbox.command("sh").output().await.unwrap_err(),
+            false => sandbox.command("sh").status().await.unwrap_err(),
+        };
         let Error::Interrupted {
             command_id,
             session_id,
             source,
         } = &err
         else {
-            panic!("{i}: {err}");
+            panic!("{path}: {err}");
         };
         assert_eq!(
             (command_id.as_str(), session_id.as_str()),
             ("cmd_1", "sbx_1")
         );
-        match i {
-            0 => assert!(matches!(**source, Error::Http(_)), "{source}"),
-            1 | 2 => assert!(matches!(**source, Error::Truncated(_)), "{source}"),
-            _ => assert_eq!(err.code(), Some("sandbox_stream_closed")),
-        }
+        assert_eq!(source.code(), Some("not_found"));
+        assert_eq!(err.status().map(|s| s.as_u16()), Some(404));
         assert!(err.to_string().contains("may still be running"), "{err}");
-        assert_eq!(sent(&api), [post(CMD)], "{i}");
+        assert_eq!(sent(&api), [post(CMD), get(path)], "{path}");
     }
 
     // The session stopping while the command ran is reported, not replayed.
@@ -2013,6 +2067,69 @@ async fn waiting_retries_broken_reads() {
         }
         assert_eq!(api.requests().len() - 2, waits, "{error:?}");
     }
+}
+
+// @lat: [[tests#vercel-sandbox#Waits and logs outlast silence cuts]]
+#[tokio::test]
+async fn waits_and_logs_outlast_silence_cuts() {
+    // The first wait and logs request are each held open past the silence
+    // cut and then broken. With no retries, they can be followed only
+    // because a cut like that is not counted.
+    let silence = Duration::from_millis(5_200);
+    let (waits, logs) = (AtomicUsize::new(0), AtomicUsize::new(0));
+    let api =
+        Api::start(
+            move |request, n| match (request.method.as_str(), request.path.as_str()) {
+                _ if n == 0 => reply(200, sandbox_json("sbx_1", "running")),
+                ("POST", CMD) => command_reply(None),
+                ("GET", LOGS) => match logs.fetch_add(1, Ordering::SeqCst) {
+                    0 => stream(&[stdout(b"a")]).cut_after(silence),
+                    _ => stream(&[stdout(b"ab")]),
+                },
+                _ => match waits.fetch_add(1, Ordering::SeqCst) {
+                    0 => command_reply(None).cut().after(tokio::time::sleep(silence)),
+                    _ => command_reply(Some(0)),
+                },
+            },
+        )
+        .await;
+    // An error response is no cut, however long it took.
+    let slow_error = Api::start(move |request, n| match request.method.as_str() {
+        _ if n == 0 => reply(200, sandbox_json("sbx_1", "running")),
+        "POST" => command_reply(None),
+        _ => reply(504, error_json("gateway_timeout")).after(tokio::time::sleep(silence)),
+    })
+    .await;
+    let followed = async {
+        let client = builder(&api, &context(&[]))
+            .retry(RetryPolicy::none())
+            .build()
+            .unwrap();
+        let sandbox = client.get("preview").await.unwrap();
+        let mut child = sandbox.command("sh").spawn().await.unwrap();
+        let stdout = child.stdout.take().unwrap();
+        let (status, output) = tokio::join!(child.wait(), read_all(stdout));
+        assert_eq!(status.unwrap().code(), 0);
+        assert_eq!(output.unwrap(), b"ab");
+    };
+    let failed = async {
+        let client = builder(&slow_error, &context(&[]))
+            .retry(RetryPolicy::none())
+            .build()
+            .unwrap();
+        let sandbox = client.get("preview").await.unwrap();
+        let mut child = sandbox.command("sh").spawn().await.unwrap();
+        let err = child.wait().await.unwrap_err();
+        assert_eq!(err.status().map(|s| s.as_u16()), Some(504), "{err}");
+    };
+    tokio::join!(followed, failed);
+    assert_eq!(sent(&slow_error), [post(CMD), get(CMD_1)]);
+    let mut sent = sent(&api);
+    sent.sort();
+    assert_eq!(
+        sent,
+        [get(CMD_1), get(CMD_1), get(LOGS), get(LOGS), post(CMD)]
+    );
 }
 
 // @lat: [[tests#vercel-sandbox#Commands are listed and reattached]]
@@ -2834,7 +2951,7 @@ fn file_reply(data: &[u8]) -> Reply {
         status: 200,
         headers: vec![("content-type", "application/octet-stream")],
         body: data.to_vec(),
-        cut: false,
+        cut: None,
         wait: None,
     }
 }
