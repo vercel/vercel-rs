@@ -1698,10 +1698,11 @@ async fn partial_downloads_stay_owner_only() {
 async fn concurrent_saves_never_corrupt_the_target() {
     let slow = vec![b'a'; 200_000];
     let fast = vec![b'b'; 100_000];
+    let gate = std::sync::Arc::new(tokio::sync::Notify::new());
     let server = MockServer::start([
-        Reply::Delayed {
+        Reply::Gated {
             first: slow[..10].to_vec(),
-            pause: Duration::from_millis(300),
+            gate: gate.clone(),
             rest: slow[10..].to_vec(),
         },
         Reply::body(200, "application/octet-stream", fast.clone()),
@@ -1712,7 +1713,7 @@ async fn concurrent_saves_never_corrupt_the_target() {
     std::fs::create_dir_all(&dir).unwrap();
     let target = dir.join("same.bin");
 
-    // A starts writing, B completes and renames while A is mid-download,
+    // A starts writing, B completes and renames while A is held mid-download,
     // then A finishes: each must rename its own complete file.
     let a = client
         .get(server.blob_url("public", "same.bin"))
@@ -1723,7 +1724,15 @@ async fn concurrent_saves_never_corrupt_the_target() {
         let target = target.clone();
         async move { a.save_to(&target).await }
     });
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    // B starts once A's temporary file exists.
+    while !std::fs::read_dir(&dir).unwrap().any(|e| {
+        e.unwrap()
+            .path()
+            .extension()
+            .is_some_and(|ext| ext == "part")
+    }) {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
     let b = client
         .get(server.blob_url("public", "same.bin"))
         .send()
@@ -1734,6 +1743,7 @@ async fn concurrent_saves_never_corrupt_the_target() {
         std::fs::read(&target).unwrap() == fast,
         "B renamed a complete file"
     );
+    gate.notify_one();
     assert_eq!(a.await.unwrap().unwrap(), slow.len() as u64);
 
     let saved = std::fs::read(&target).unwrap();
