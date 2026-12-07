@@ -79,14 +79,6 @@ impl Command {
         }
     }
 
-    /// Has [`output`](Self::output) fail with [`Error::ResponseTooLarge`]
-    /// once stdout and stderr together pass `limit` bytes.
-    #[expect(dead_code, reason = "the command-backed file calls will set it")]
-    pub(crate) fn output_limit(&mut self, limit: usize) -> &mut Self {
-        self.output_limit = Some(limit);
-        self
-    }
-
     /// Adds an argument.
     pub fn arg(&mut self, arg: impl Into<String>) -> &mut Self {
         self.args.push(arg.into());
@@ -143,11 +135,22 @@ impl Command {
         self
     }
 
+    /// Caps what [`output`](Self::output) keeps: once stdout and stderr
+    /// together pass `limit` bytes, it stops reading and fails with
+    /// [`Error::ResponseTooLarge`]. The command is not killed; pair this
+    /// with [`kill_after`](Self::kill_after) to bound how long it runs.
+    /// Output read through [`spawn`](Self::spawn) is not capped.
+    pub fn output_limit(&mut self, limit: usize) -> &mut Self {
+        self.output_limit = Some(limit);
+        self
+    }
+
     /// Runs the command, waits for it to exit and collects everything it
     /// writes to stdout and stderr, exactly as written.
     ///
-    /// All of the output is kept in memory, with no limit: for a command
-    /// that may write a lot, use [`status`](Self::status), or redirect its
+    /// All of the output is kept in memory, with no limit unless one is set
+    /// with [`output_limit`](Self::output_limit): for a command that may
+    /// write a lot, set one, use [`status`](Self::status), or redirect its
     /// output to a file in the sandbox.
     ///
     /// This is one request, which streams the output as it is written. If
