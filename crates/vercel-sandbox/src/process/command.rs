@@ -9,10 +9,13 @@ use http::Method;
 use serde_json::{Map, Value};
 
 use super::frames::{Frame, FrameDecoder};
+use super::logs::{Logs, Pipe};
 use super::stdin::Attach;
 use super::stdio::Stdio;
 use super::types::{CommandResponse, SUDO_WRAPPER};
-use super::{Child, CommandInfo, ExitStatus, Output, Target, command_call, is_broken_stream};
+use super::{
+    Child, CommandInfo, ExitStatus, Output, Target, child, command_call, is_broken_stream,
+};
 use crate::request::Retries;
 use crate::{Error, Result, SandboxClient};
 
@@ -223,10 +226,12 @@ impl Command {
     /// write a lot, set one, use [`status`](Self::status), or redirect its
     /// output to a file in the sandbox.
     ///
-    /// This is one request, which streams the output as it is written. If
-    /// it breaks after the command started, the command is not started
-    /// again: the error is [`Error::Interrupted`], and the command may still
-    /// be running.
+    /// This is usually one request, which streams the output as it is
+    /// written. If it breaks after the command started, the command is not
+    /// started again: the rest of the output is read from the command's
+    /// logs, and a second request waits for it to exit. If that fails too,
+    /// the error is [`Error::Interrupted`], and the command may still be
+    /// running.
     pub fn output(&self) -> impl Future<Output = Result<Output>> + Send + 'static + use<> {
         let run = self.run(true);
         async move {
@@ -236,7 +241,8 @@ impl Command {
     }
 
     /// Runs the command and waits for it to exit, discarding its output.
-    /// Otherwise the same as [`output`](Self::output).
+    /// Otherwise the same as [`output`](Self::output); if the stream breaks,
+    /// only the wait follows.
     pub fn status(&self) -> impl Future<Output = Result<ExitStatus>> + Send + 'static + use<> {
         let run = self.run(false);
         async move { status_of(&run.await?.0) }
@@ -353,7 +359,9 @@ async fn start(
     response.into_info()
 }
 
-/// Runs a command over the streamed `POST …/cmd?wait=true&logs=true`.
+/// Runs a command over the streamed `POST …/cmd?wait=true&logs=true`. A
+/// stream that breaks after the command started is followed up by the
+/// command's logs and a waiting `GET`.
 async fn run(
     client: SandboxClient,
     session: String,
@@ -387,17 +395,21 @@ async fn run(
         decoder.finish()
     }
     .await;
-    match result.and_then(|()| run.finished()) {
-        Ok(()) => run.into_result(),
-        Err(err) => match run.running() {
-            Some(started) if is_broken_stream(&err) => Err(Error::Interrupted {
-                command_id: started.id.clone(),
-                session_id: started.session_id.clone(),
+    if let Err(err) = result.and_then(|()| run.finished()) {
+        let Some(started) = run.running().cloned().filter(|_| is_broken_stream(&err)) else {
+            return Err(err);
+        };
+        drop(response);
+        return run.follow(client, &started).await.map_err(|err| match err {
+            Error::ResponseTooLarge { .. } => err,
+            err => Error::Interrupted {
+                command_id: started.id,
+                session_id: started.session_id,
                 source: Box::new(err),
-            }),
-            _ => Err(err),
-        },
+            },
+        });
     }
+    run.into_result()
 }
 
 /// The state of a run stream: its command record, the output, then the
@@ -419,6 +431,24 @@ impl Run {
         self.initial.as_ref().filter(|_| self.last.is_none())
     }
 
+    /// Records the command record that starts the run, or then the one that
+    /// ends it.
+    fn record(&mut self, info: CommandInfo) -> Result<()> {
+        match &self.initial {
+            None => self.initial = Some(info),
+            Some(initial) => {
+                if (&info.id, &info.session_id) != (&initial.id, &initial.session_id) {
+                    return Err(Error::unexpected(format!(
+                        "the command stream for {:?} ended with a record for {:?}",
+                        initial.id, info.id
+                    )));
+                }
+                self.last = Some(info);
+            }
+        }
+        Ok(())
+    }
+
     fn frame(&mut self, frame: Frame) -> Result<()> {
         let malformed = |what: &str| {
             Err(Error::unexpected(format!(
@@ -426,21 +456,7 @@ impl Run {
             )))
         };
         match frame {
-            Frame::Command(record) => {
-                let info = record.decode()?;
-                match &self.initial {
-                    None => self.initial = Some(info),
-                    Some(initial) => {
-                        if (&info.id, &info.session_id) != (&initial.id, &initial.session_id) {
-                            return Err(Error::unexpected(format!(
-                                "the command stream for {:?} ended with a record for {:?}",
-                                initial.id, info.id
-                            )));
-                        }
-                        self.last = Some(info);
-                    }
-                }
-            }
+            Frame::Command(record) => self.record(record.decode()?)?,
             Frame::Stdout(_) | Frame::Stderr(_) if self.initial.is_none() => {
                 return malformed("output before the command record");
             }
@@ -457,6 +473,29 @@ impl Run {
             Frame::Other => return malformed("an item of an unknown type"),
         }
         Ok(())
+    }
+
+    /// Finishes a run whose stream broke after `started`: the rest of the
+    /// output from the logs, from where the stream stopped, then the exit
+    /// from a waiting `GET`.
+    async fn follow(
+        mut self,
+        client: SandboxClient,
+        started: &CommandInfo,
+    ) -> Result<(CommandInfo, Vec<u8>, Vec<u8>)> {
+        let (session, id) = (started.session_id.clone(), started.id.clone());
+        if self.capture {
+            let delivered = [self.stdout.len() as u64, self.stderr.len() as u64];
+            let mut logs = Logs::after(client.clone(), session.clone(), id.clone(), delivered);
+            while let Some((pipe, data)) = logs.next().await? {
+                self.frame(match pipe {
+                    Pipe::Stdout => Frame::Stdout(data),
+                    Pipe::Stderr => Frame::Stderr(data),
+                })?;
+            }
+        }
+        self.record(child::fetch(client, session, id, true).await?)?;
+        self.into_result()
     }
 
     fn check_limit(&self, more: usize) -> Result<()> {

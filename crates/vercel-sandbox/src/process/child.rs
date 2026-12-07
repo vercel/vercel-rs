@@ -119,7 +119,8 @@ impl Child {
     /// elsewhere is left open.
     ///
     /// The request waits as long as the command runs; a broken connection
-    /// is retried.
+    /// is retried, and one cut after a long silence is sent again however
+    /// many times it happens.
     ///
     /// Unlike [`tokio::process::Child::wait`], this also waits for the
     /// command's output to be closed: a command is not reported as exited
@@ -154,8 +155,7 @@ impl Child {
     /// the [`Output`]. Like `wait`, it does not return while a process the
     /// command started holds its output open.
     ///
-    /// The output is kept in memory, with no limit. Unlike
-    /// [`Command::output`](crate::Command::output), a broken connection is
+    /// The output is kept in memory, with no limit. A broken connection is
     /// reopened and the output continues where it stopped.
     pub async fn wait_with_output(mut self) -> Result<Output> {
         drop(self.stdin.take());
@@ -291,19 +291,20 @@ impl Shared {
 }
 
 /// `GET …/cmd/{id}`, waiting for an exit or not. Broken connections and the
-/// API losing the sandbox's stream are retried, as for any read.
+/// API losing the sandbox's stream are retried, as for any read; a wait is
+/// sent again after each cut for silence, however many there are.
 pub(super) async fn fetch(
     client: SandboxClient,
     session: String,
     id: String,
     wait: bool,
 ) -> Result<CommandInfo> {
-    let mut call = command_call(Method::GET, &session, &[id.as_str()])?
+    let call = command_call(Method::GET, &session, &[id.as_str()])?
         .query("wait", if wait { "true" } else { "false" })
         .retries(Retries::Read);
-    if wait {
-        call = call.no_timeout();
-    }
-    let response: CommandResponse = client.call(call).await?;
+    let response: CommandResponse = match wait {
+        true => client.call_waiting(call).await?,
+        false => client.call(call).await?,
+    };
     response.into_info()
 }
