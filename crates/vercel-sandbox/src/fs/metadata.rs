@@ -3,6 +3,7 @@
 //! `std::fs` namesakes.
 
 use std::fmt;
+use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::{Error, Result};
@@ -208,7 +209,7 @@ impl Metadata {
 /// Entries never include `.` or `..`, and come in no promised order, as in
 /// `std`.
 pub struct ReadDir {
-    base: String,
+    base: Arc<str>,
     output: Vec<u8>,
     pos: usize,
 }
@@ -226,12 +227,11 @@ impl fmt::Debug for ReadDir {
 impl ReadDir {
     /// Checks the listing's output: a type letter and a name for each
     /// entry, each ended by a NUL byte. It is kept as it is and each entry
-    /// built only when it is read, so an entry's path, which repeats the
-    /// directory, costs nothing until then.
+    /// built only when it is read.
     pub(crate) fn parse(dir: &str, output: Vec<u8>) -> Result<Self> {
         let base = match dir.ends_with('/') {
-            true => dir.to_owned(),
-            false => format!("{dir}/"),
+            true => Arc::from(dir),
+            false => Arc::from(format!("{dir}/")),
         };
         let mut pos = 0;
         while split_entry(&output, &mut pos)?.is_some() {}
@@ -257,10 +257,9 @@ impl ReadDir {
             b"c" => S_IFCHR,
             _ => 0,
         };
-        let name = String::from_utf8_lossy(name).into_owned();
         Ok(Some(DirEntry {
-            path: format!("{}{name}", self.base),
-            name,
+            dir: Arc::clone(&self.base),
+            name: String::from_utf8_lossy(name).into(),
             file_type: FileType::from_mode(mode),
         }))
     }
@@ -282,11 +281,12 @@ fn split_entry<'a>(output: &'a [u8], pos: &mut usize) -> Result<Option<(&'a [u8]
     Ok(Some((kind, name)))
 }
 
-/// One entry of a [`ReadDir`].
+/// One entry of a [`ReadDir`]. Entries of one listing share its directory,
+/// as in `std`, so each costs about its name.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DirEntry {
-    name: String,
-    path: String,
+    dir: Arc<str>,
+    name: Box<str>,
     file_type: FileType,
 }
 
@@ -299,8 +299,8 @@ impl DirEntry {
 
     /// The directory as passed to [`Fs::read_dir`](crate::Fs::read_dir),
     /// joined with the entry's name.
-    pub fn path(&self) -> &str {
-        &self.path
+    pub fn path(&self) -> String {
+        format!("{}{}", self.dir, self.name)
     }
 
     /// The entry's type, not following a symbolic link. It came with the
