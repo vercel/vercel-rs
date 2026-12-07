@@ -488,7 +488,7 @@ impl Fs {
     pub fn read_dir(&self, path: impl AsRef<str>) -> BoxFuture<'static, Result<ReadDir>> {
         let path = path.as_ref().to_owned();
         let list = self.python("read_dir", &[&path]);
-        Box::pin(async move { ReadDir::parse(&path, &list.await?) })
+        Box::pin(async move { ReadDir::parse(&path, list.await?) })
     }
 
     /// Removes the file `path`, or a symbolic link itself. A directory is

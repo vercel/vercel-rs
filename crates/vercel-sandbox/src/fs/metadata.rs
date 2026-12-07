@@ -2,7 +2,7 @@
 //! [`Permissions`], and [`ReadDir`] of [`DirEntry`]s, shaped like their
 //! `std::fs` namesakes.
 
-use std::collections::VecDeque;
+use std::fmt;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::{Error, Result};
@@ -207,51 +207,79 @@ impl Metadata {
 ///
 /// Entries never include `.` or `..`, and come in no promised order, as in
 /// `std`.
-#[derive(Debug)]
-pub struct ReadDir(VecDeque<DirEntry>);
+pub struct ReadDir {
+    base: String,
+    output: Vec<u8>,
+    pos: usize,
+}
+
+/// The listing is kept as the command printed it, so it is not printed.
+impl fmt::Debug for ReadDir {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ReadDir")
+            .field("base", &self.base)
+            .field("unread_bytes", &(self.output.len() - self.pos))
+            .finish()
+    }
+}
 
 impl ReadDir {
-    /// Reads the listing's output: a type letter and a name for each
-    /// entry, each ended by a NUL byte.
-    pub(crate) fn parse(dir: &str, output: &[u8]) -> Result<Self> {
+    /// Checks the listing's output: a type letter and a name for each
+    /// entry, each ended by a NUL byte. It is kept as it is and each entry
+    /// built only when it is read, so an entry's path, which repeats the
+    /// directory, costs nothing until then.
+    pub(crate) fn parse(dir: &str, output: Vec<u8>) -> Result<Self> {
         let base = match dir.ends_with('/') {
             true => dir.to_owned(),
             false => format!("{dir}/"),
         };
-        let mut fields = output.split(|&b| b == 0);
-        let mut entries = VecDeque::new();
-        while let Some(kind) = fields.next() {
-            if kind.is_empty() {
-                break;
-            }
-            let name = fields
-                .next()
-                .filter(|name| !name.is_empty())
-                .ok_or_else(|| Error::unexpected("a directory entry without a name"))?;
-            let mode = match kind {
-                b"f" => S_IFREG,
-                b"d" => S_IFDIR,
-                b"l" => S_IFLNK,
-                b"p" => S_IFIFO,
-                b"s" => S_IFSOCK,
-                b"b" => S_IFBLK,
-                b"c" => S_IFCHR,
-                _ => 0,
-            };
-            let name = String::from_utf8_lossy(name).into_owned();
-            entries.push_back(DirEntry {
-                path: format!("{base}{name}"),
-                name,
-                file_type: FileType::from_mode(mode),
-            });
-        }
-        Ok(Self(entries))
+        let mut pos = 0;
+        while split_entry(&output, &mut pos)?.is_some() {}
+        Ok(Self {
+            base,
+            output,
+            pos: 0,
+        })
     }
 
     /// The next entry, or `None` once there are no more.
     pub async fn next_entry(&mut self) -> Result<Option<DirEntry>> {
-        Ok(self.0.pop_front())
+        let Some((kind, name)) = split_entry(&self.output, &mut self.pos)? else {
+            return Ok(None);
+        };
+        let mode = match kind {
+            b"f" => S_IFREG,
+            b"d" => S_IFDIR,
+            b"l" => S_IFLNK,
+            b"p" => S_IFIFO,
+            b"s" => S_IFSOCK,
+            b"b" => S_IFBLK,
+            b"c" => S_IFCHR,
+            _ => 0,
+        };
+        let name = String::from_utf8_lossy(name).into_owned();
+        Ok(Some(DirEntry {
+            path: format!("{}{name}", self.base),
+            name,
+            file_type: FileType::from_mode(mode),
+        }))
     }
+}
+
+/// The type letter and name of the entry at `pos`, moving `pos` past it.
+fn split_entry<'a>(output: &'a [u8], pos: &mut usize) -> Result<Option<(&'a [u8], &'a [u8])>> {
+    let mut fields = output[*pos..].splitn(3, |&b| b == 0);
+    let kind = fields.next().unwrap_or_default();
+    if kind.is_empty() {
+        *pos = output.len();
+        return Ok(None);
+    }
+    let name = fields
+        .next()
+        .filter(|name| !name.is_empty())
+        .ok_or_else(|| Error::unexpected("a directory entry without a name"))?;
+    *pos = (*pos + kind.len() + name.len() + 2).min(output.len());
+    Ok(Some((kind, name)))
 }
 
 /// One entry of a [`ReadDir`].
@@ -309,7 +337,7 @@ mod tests {
     }
 
     fn read_all(dir: &str, output: &[u8]) -> Vec<DirEntry> {
-        let mut list = ReadDir::parse(dir, output).unwrap();
+        let mut list = ReadDir::parse(dir, output.to_vec()).unwrap();
         let mut entries = Vec::new();
         let poll = |list: &mut ReadDir| {
             let mut next = std::pin::pin!(list.next_entry());
@@ -341,7 +369,8 @@ mod tests {
         assert!(!other.is_file() && !other.is_dir() && !other.is_symlink());
         assert!(read_all("d", b"").is_empty());
         assert_eq!(read_all("d", b"f\0x\0")[0].path(), "d/x");
-        assert!(ReadDir::parse("d", b"f\0").is_err());
+        assert_eq!(read_all("d", b"f\0x\0d\0y").len(), 2);
+        assert!(ReadDir::parse("d", b"f\0".to_vec()).is_err());
     }
 
     #[test]
