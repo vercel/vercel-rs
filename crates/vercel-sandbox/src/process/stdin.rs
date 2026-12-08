@@ -33,6 +33,8 @@ const MAX_STALLED_TIMEOUTS: u32 = 2;
 /// The `400` code for a command without stdin, or no longer reading it.
 const UNAVAILABLE: &str = "command_stdin_unavailable";
 
+const NOT_READING: &str = "the command is no longer reading stdin";
+
 /// Whether a command has stdin.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Attach {
@@ -51,29 +53,33 @@ pub(super) struct Stdin {
     client: SandboxClient,
     session: String,
     id: String,
-    attached: bool,
     /// Held for the length of each operation, so they never overlap.
-    state: tokio::sync::Mutex<State>,
+    inner: tokio::sync::Mutex<Inner>,
     /// Set when the [`ChildStdin`] is dropped.
     abandoned: AtomicBool,
 }
 
-#[derive(Default)]
-struct State {
-    /// Bytes the API has confirmed, or `None` until it is asked.
-    offset: Option<u64>,
-    /// The command is known to have stdin: it was started with it here, or
-    /// a request succeeded.
-    verified: bool,
-    written: bool,
-    /// Why the command takes no more input, once it exited or stopped
-    /// reading.
-    broken: Option<String>,
-    /// Why the offset is unknown after a write that may have partly
-    /// applied. Set before each write and cleared once its outcome is known,
-    /// so a cancelled write leaves it set too.
-    failed: Option<String>,
-    closed: bool,
+struct Inner {
+    state: State,
+    /// `wait()` closes it if dropped: started here with stdin, or written to.
+    ours: bool,
+}
+
+/// What this handle knows about the command's stdin.
+enum State {
+    /// Found by id; no request has shown it has stdin, so
+    /// `command_stdin_unavailable` means "never had any", not a broken pipe.
+    Unverified,
+    /// Has stdin. `offset` is what the API last confirmed, `None` until
+    /// probed.
+    Open { offset: Option<u64> },
+    /// A write may have partly applied, or was cancelled mid-request: writes
+    /// are refused, but `close` can still probe and close.
+    Poisoned { reason: String },
+    /// The command exited or stopped reading; nothing left to close.
+    Broken,
+    /// Closed by `shutdown` or `wait`.
+    Closed,
 }
 
 /// A request that failed, and whether it may have been applied.
@@ -121,40 +127,43 @@ impl Stdin {
             client,
             session,
             id,
-            attached,
-            state: tokio::sync::Mutex::new(State {
-                verified: attached,
-                ..State::default()
+            inner: tokio::sync::Mutex::new(Inner {
+                state: match attached {
+                    true => State::Open { offset: None },
+                    false => State::Unverified,
+                },
+                ours: attached,
             }),
             abandoned: AtomicBool::new(false),
         }
     }
 
     async fn write(self: Arc<Self>, data: Bytes) -> Result<()> {
-        let mut state = self.state.lock().await;
-        if state.closed {
-            return Err(broken_pipe("stdin is closed"));
-        }
-        if let Some(why) = &state.broken {
-            return Err(broken_pipe(why.clone()));
-        }
-        if let Some(why) = &state.failed {
-            return Err(broken_pipe(format!(
-                "stdin is in an unknown state after a write failed: {why}"
-            )));
+        let mut inner = self.inner.lock().await;
+        match &inner.state {
+            State::Unverified | State::Open { .. } => {}
+            State::Poisoned { reason, .. } => {
+                return Err(broken_pipe(format!(
+                    "stdin is in an unknown state after a write failed: {reason}"
+                )));
+            }
+            State::Broken => return Err(broken_pipe(NOT_READING)),
+            State::Closed => return Err(broken_pipe("stdin is closed")),
         }
         if data.is_empty() {
             return Ok(());
         }
-        state.written = true;
-        self.resolve_offset(&mut state).await?;
-        let offset = state.offset.unwrap_or_default();
-        state.offset = None;
-        state.failed = Some("a write was cancelled before its outcome was known".into());
+        inner.ours = true;
+        let state = &mut inner.state;
+        let offset = self.resolve_offset(state).await?;
+        *state = State::Poisoned {
+            reason: "a write was cancelled before its outcome was known".into(),
+        };
         match self.request(Some(&data), Some(offset), false).await {
             Ok(written) => {
-                state.offset = Some(written.unwrap_or(offset + data.len() as u64));
-                state.failed = None;
+                *state = State::Open {
+                    offset: Some(written.unwrap_or(offset + data.len() as u64)),
+                };
                 Ok(())
             }
             Err(failure) if is_not_accepted(&failure.error) => Err(state.break_with(failure.error)),
@@ -163,12 +172,14 @@ impl Stdin {
                 maybe_applied,
             }) => {
                 let rejected = error.status().is_some_and(|s| s.is_client_error());
-                if rejected && !maybe_applied {
-                    state.offset = Some(offset);
-                    state.failed = None;
-                } else {
-                    state.failed = Some(error.to_string());
-                }
+                *state = match rejected && !maybe_applied {
+                    true => State::Open {
+                        offset: Some(offset),
+                    },
+                    false => State::Poisoned {
+                        reason: error.to_string(),
+                    },
+                };
                 Err(error)
             }
         }
@@ -177,25 +188,24 @@ impl Stdin {
     /// Closes stdin: the command reads end of file after what was written.
     /// A command that exited, or never had stdin, has nothing to close.
     async fn close(self: Arc<Self>) -> Result<()> {
-        let mut state = self.state.lock().await;
-        if state.closed {
+        let state = &mut self.inner.lock().await.state;
+        if matches!(state, State::Closed | State::Broken) {
+            *state = State::Closed;
             return Ok(());
         }
-        if state.broken.is_none() {
-            match self.resolve_offset(&mut state).await {
-                Ok(()) => {}
-                Err(err) if err.is_broken_pipe() || is_unavailable(&err) => {}
-                Err(err) => return Err(err),
-            }
-        }
-        if let (None, Some(offset)) = (&state.broken, state.offset) {
+        let offset = match self.resolve_offset(state).await {
+            Ok(offset) => Some(offset),
+            Err(err) if err.is_broken_pipe() || is_unavailable(&err) => None,
+            Err(err) => return Err(err),
+        };
+        if let Some(offset) = offset {
             match self.request(None, Some(offset), true).await {
                 Ok(_) => {}
                 Err(failure) if is_not_accepted(&failure.error) => {}
                 Err(failure) => return Err(failure.error),
             }
         }
-        state.closed = true;
+        *state = State::Closed;
         Ok(())
     }
 
@@ -207,33 +217,37 @@ impl Stdin {
             return Ok(());
         }
         {
-            let state = self.state.lock().await;
-            if state.closed || !(self.attached || state.written) {
+            let inner = self.inner.lock().await;
+            if matches!(inner.state, State::Closed) || !inner.ours {
                 return Ok(());
             }
         }
         self.close().await
     }
 
-    async fn resolve_offset(&self, state: &mut State) -> Result<()> {
-        if state.offset.is_some() {
-            return Ok(());
+    /// The confirmed offset, probed for if unknown, as it always is once
+    /// poisoned. Not called once broken or closed.
+    async fn resolve_offset(&self, state: &mut State) -> Result<u64> {
+        if let State::Open {
+            offset: Some(offset),
+        } = *state
+        {
+            return Ok(offset);
         }
         match self.request(None, None, false).await {
-            Ok(Some(written)) => {
-                state.verified = true;
-                state.offset = Some(written);
-                Ok(())
+            Ok(written) => {
+                if !matches!(state, State::Poisoned { .. }) {
+                    *state = State::Open { offset: written };
+                }
+                written.ok_or_else(|| {
+                    Error::unexpected("the stdin offset probe did not report the bytes written")
+                })
             }
-            Ok(None) => {
-                state.verified = true;
-                Err(Error::unexpected(
-                    "the stdin offset probe did not report the bytes written",
-                ))
+            Err(failure)
+                if matches!(state, State::Unverified) && is_unavailable(&failure.error) =>
+            {
+                Err(failure.error)
             }
-            // Never verified: the command may never have had stdin, so this
-            // is not a reader going away.
-            Err(failure) if !state.verified && is_unavailable(&failure.error) => Err(failure.error),
             Err(failure) if is_not_accepted(&failure.error) => Err(state.break_with(failure.error)),
             Err(failure) => Err(failure.error),
         }
@@ -343,11 +357,9 @@ impl Stdin {
 impl State {
     /// Records that the command takes no more input, as `error` showed.
     fn break_with(&mut self, error: Error) -> Error {
-        let message = "the command is no longer reading stdin";
-        self.broken = Some(message.into());
-        self.failed = None;
+        *self = State::Broken;
         Error::BrokenPipe {
-            message: message.into(),
+            message: NOT_READING.into(),
             source: Some(Box::new(error)),
         }
     }
