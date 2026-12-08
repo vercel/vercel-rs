@@ -10,9 +10,9 @@ Rust SDK for Vercel Sandbox: isolated microVMs for running untrusted code.
 > [release notes](https://github.com/vercel/vercel-rs/releases) before
 > upgrading. Report problems in [GitHub issues](https://github.com/vercel/vercel-rs/issues).
 
-This version manages sandboxes and their sessions, runs commands in them and
-reads their output as it is written. Writing to stdin, and reading and writing
-files, are not implemented yet.
+This version manages sandboxes and their sessions, runs commands in them,
+writes their input and reads their output as it is written. Reading and
+writing files is not implemented yet.
 
 ## Manage sandboxes
 

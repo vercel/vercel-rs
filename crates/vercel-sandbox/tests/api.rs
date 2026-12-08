@@ -15,7 +15,7 @@ use http_body_util::{BodyExt, Full};
 use hyper::{Request, Response, server::conn::http1, service::service_fn};
 use hyper_util::rt::TokioIo;
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use vercel_core::credentials::ProjectCredentials;
 use vercel_core::{Context, RetryPolicy};
@@ -2344,6 +2344,7 @@ async fn command_futures_are_send_and_static() {
 
     fn shared<T: Send + Sync + 'static>() {}
     shared::<vercel_sandbox::Child>();
+    shared::<vercel_sandbox::ChildStdin>();
     shared::<vercel_sandbox::ChildStdout>();
     shared::<vercel_sandbox::ChildStderr>();
     shared::<vercel_sandbox::OutputStream>();
@@ -2371,4 +2372,420 @@ async fn command_futures_are_send_and_static() {
     tokio::spawn(wait).await.unwrap().unwrap();
     tokio::spawn(chunk).await.unwrap().unwrap();
     tokio::spawn(wait_with_output).await.unwrap().unwrap();
+}
+
+const CMD_1: &str = "/v2/sandboxes/sessions/sbx_1/cmd/cmd_1";
+const STDIN: &str = "/v2/sandboxes/sessions/sbx_1/cmd/cmd_1/stdin";
+
+/// A sandbox whose commands run until waited for, then exit with 0, and
+/// whose stdin requests `stdin` answers, given the body and how many came
+/// before it.
+async fn stdin_api(
+    stdin: impl Fn(&Value, usize) -> Reply + Send + Sync + 'static,
+) -> (Api, vercel_sandbox::Sandbox) {
+    stdin_api_with(fast_retry(), stdin).await
+}
+
+/// [`stdin_api`] with the client's retry policy.
+async fn stdin_api_with(
+    retry: RetryPolicy,
+    stdin: impl Fn(&Value, usize) -> Reply + Send + Sync + 'static,
+) -> (Api, vercel_sandbox::Sandbox) {
+    let count = AtomicUsize::new(0);
+    let api = Api::start(move |request, n| {
+        let waiting = request
+            .query
+            .iter()
+            .any(|(k, v)| k == "wait" && v == "true");
+        match (request.method.as_str(), request.path.as_str()) {
+            _ if n == 0 => reply(200, sandbox_json("sbx_1", "running")),
+            ("POST", STDIN) => stdin(&request.body, count.fetch_add(1, Ordering::SeqCst)),
+            ("POST", CMD) => command_reply(None),
+            ("POST", _) => command_reply(Some(137)),
+            ("GET", LOGS) => stream(&[stdout(b"out")]),
+            _ if waiting => command_reply(Some(0)),
+            _ => command_reply(None),
+        }
+    })
+    .await;
+    let client = builder(&api, &context(&[])).retry(retry).build().unwrap();
+    let sandbox = client.get("preview").await.unwrap();
+    (api, sandbox)
+}
+
+/// Confirms every write in full; a probe finds nothing written.
+fn confirm(body: &Value, _: usize) -> Reply {
+    use base64::Engine as _;
+    let offset = body["offset"].as_u64().unwrap_or(0);
+    let written = body["data"].as_str().map_or(0, |data| {
+        base64::engine::general_purpose::STANDARD
+            .decode(data)
+            .unwrap()
+            .len() as u64
+    });
+    reply(200, json!({ "bytesWritten": offset + written }))
+}
+
+fn b64(data: &[u8]) -> String {
+    use base64::Engine as _;
+    base64::engine::general_purpose::STANDARD.encode(data)
+}
+
+fn stdin_bodies(api: &Api) -> Vec<Value> {
+    api.requests()
+        .into_iter()
+        .filter(|request| request.path == STDIN)
+        .map(|request| request.body)
+        .collect()
+}
+
+async fn piped(sandbox: &vercel_sandbox::Sandbox) -> vercel_sandbox::Child {
+    sandbox
+        .command("cat")
+        .stdin(Stdio::piped())
+        .spawn()
+        .await
+        .unwrap()
+}
+
+/// The `Error` an `io::Error` from `ChildStdin` wraps.
+fn stdin_error(err: std::io::Error) -> Error {
+    *err.into_inner().unwrap().downcast::<Error>().unwrap()
+}
+
+// @lat: [[tests#vercel-sandbox#Stdin writes carry the confirmed offset]]
+#[tokio::test]
+async fn stdin_writes_carry_the_confirmed_offset() {
+    let (api, sandbox) = stdin_api(|body, n| match n {
+        // No count: the offset advances by what was sent.
+        2 => reply(200, json!({})),
+        _ => confirm(body, n),
+    })
+    .await;
+    let child = sandbox.command("cat").spawn().await.unwrap();
+    assert!(child.stdin.is_none());
+    assert!(api.last().body.get("attachStdin").is_none());
+
+    let mut child = piped(&sandbox).await;
+    assert_eq!(api.last().body["attachStdin"], true);
+    let mut stdin = child.stdin.take().unwrap();
+    stdin.write_all(b"hello").await.unwrap();
+    assert_eq!(api.last().query, query(&TEAM));
+    stdin.write_all(b"\xff\n").await.unwrap();
+    let big = vec![b'x'; 600 * 1024];
+    stdin.write_all(&big).await.unwrap();
+    stdin.flush().await.unwrap();
+    stdin.shutdown().await.unwrap();
+    stdin.shutdown().await.unwrap();
+    let late = stdin.write_all(b"late").await.unwrap_err();
+    assert_eq!(late.kind(), std::io::ErrorKind::BrokenPipe);
+    assert!(stdin_error(late).is_broken_pipe());
+
+    let chunk = 512 * 1024;
+    assert_eq!(
+        stdin_bodies(&api),
+        [
+            json!({}),
+            json!({ "data": b64(b"hello"), "offset": 0 }),
+            json!({ "data": b64(b"\xff\n"), "offset": 5 }),
+            json!({ "data": b64(&big[..chunk]), "offset": 7 }),
+            json!({ "data": b64(&big[chunk..]), "offset": 7 + chunk }),
+            json!({ "offset": 7 + big.len(), "close": true }),
+        ]
+    );
+    // Closed already: waiting sends nothing for it.
+    drop(stdin);
+    child.wait().await.unwrap();
+    assert_eq!(sent(&api).last().unwrap(), &get(CMD_1));
+}
+
+fn timeout_json(written: u64) -> Value {
+    json!({ "error": { "code": "timeout", "message": "slow", "bytesWritten": written } })
+}
+
+// @lat: [[tests#vercel-sandbox#Stdin resends a write while that is safe]]
+#[tokio::test]
+async fn stdin_resends_a_write_while_that_is_safe() {
+    let (api, sandbox) = stdin_api(|body, n| match n {
+        0 => Reply {
+            headers: vec![("retry-after", "0")],
+            ..reply(429, error_json("rate_limited"))
+        },
+        2 => reply(502, error_json("bad_gateway")),
+        // A slow reader: resent past the retry limit while it gains.
+        3..=5 => reply(504, timeout_json(n as u64 - 2)),
+        // Then twice without progress.
+        7 | 8 => reply(504, timeout_json(4)),
+        9 => reply(200, json!({ "bytesWritten": 6 })),
+        _ => confirm(body, n),
+    })
+    .await;
+    let mut child = piped(&sandbox).await;
+    let mut stdin = child.stdin.take().unwrap();
+    stdin.write_all(b"data").await.unwrap();
+    let err = stdin_error(stdin.write_all(b"more").await.unwrap_err());
+    assert_eq!(err.status(), Some(http::StatusCode::GATEWAY_TIMEOUT));
+    assert!(!err.is_broken_pipe());
+    // It may have been partly written: no more writes, but it still closes.
+    let refused = stdin.write_all(b"again").await.unwrap_err();
+    assert_eq!(refused.kind(), std::io::ErrorKind::BrokenPipe);
+    stdin.shutdown().await.unwrap();
+
+    let data = json!({ "data": b64(b"data"), "offset": 0 });
+    let more = json!({ "data": b64(b"more"), "offset": 4 });
+    assert_eq!(
+        stdin_bodies(&api),
+        [
+            json!({}),
+            json!({}),
+            data.clone(),
+            data.clone(),
+            data.clone(),
+            data.clone(),
+            data,
+            more.clone(),
+            more,
+            json!({}),
+            json!({ "offset": 6, "close": true }),
+        ]
+    );
+
+    // Progress is not a failure: resent even with retries off.
+    let (api, sandbox) = stdin_api_with(RetryPolicy::none(), |body, n| match n {
+        1 | 2 => reply(504, timeout_json(n as u64)),
+        _ => confirm(body, n),
+    })
+    .await;
+    let mut stdin = piped(&sandbox).await.stdin.take().unwrap();
+    stdin.write_all(b"data").await.unwrap();
+    assert_eq!(stdin_bodies(&api).len(), 4);
+
+    // Timeouts without progress count only in a row.
+    let retry = fast_retry().with_max_retries(5);
+    let (api, sandbox) = stdin_api_with(retry, |body, n| match n {
+        1 | 3 => reply(504, timeout_json(0)),
+        2 => reply(503, error_json("unavailable")),
+        _ => confirm(body, n),
+    })
+    .await;
+    let mut stdin = piped(&sandbox).await.stdin.take().unwrap();
+    stdin.write_all(b"data").await.unwrap();
+    assert_eq!(stdin_bodies(&api).len(), 5);
+}
+
+// @lat: [[tests#vercel-sandbox#A command that stops reading breaks the pipe]]
+#[tokio::test]
+async fn a_command_that_stops_reading_breaks_the_pipe() {
+    let (api, sandbox) = stdin_api(|body, n| match n {
+        1 => reply(404, error_json("command_not_found")),
+        _ => confirm(body, n),
+    })
+    .await;
+    let mut stdin = piped(&sandbox).await.stdin.take().unwrap();
+    let err = stdin.write_all(b"a").await.unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::BrokenPipe);
+    let err = stdin_error(err);
+    let source = std::error::Error::source(&err).unwrap();
+    let source = source.downcast_ref::<Box<Error>>().unwrap();
+    assert_eq!(source.status(), Some(http::StatusCode::NOT_FOUND));
+    // Nothing more is sent, and there is nothing to close.
+    let again = stdin.write_all(b"b").await.unwrap_err();
+    assert_eq!(again.kind(), std::io::ErrorKind::BrokenPipe);
+    stdin.shutdown().await.unwrap();
+    assert_eq!(stdin_bodies(&api).len(), 2);
+
+    // A command started with stdin that no longer has it.
+    let (_api, sandbox) =
+        stdin_api(|_, _| reply(400, error_json("command_stdin_unavailable"))).await;
+    let mut stdin = piped(&sandbox).await.stdin.take().unwrap();
+    let err = stdin.write_all(b"a").await.unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::BrokenPipe);
+
+    // A session that stopped took the command with it.
+    let (api, sandbox) = stdin_api(|body, n| match n {
+        1 => reply(410, error_json("sandbox_stopped")),
+        _ => confirm(body, n),
+    })
+    .await;
+    let mut stdin = piped(&sandbox).await.stdin.take().unwrap();
+    let err = stdin.write_all(b"a").await.unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::BrokenPipe);
+    stdin.shutdown().await.unwrap();
+    assert_eq!(stdin_bodies(&api).len(), 2);
+
+    // A close whose response was lost, then the command exited.
+    let (api, sandbox) = stdin_api(|body, n| match n {
+        1 => reply(200, json!({ "bytesWritten": 0 })).cut(),
+        2 => reply(404, error_json("command_not_found")),
+        _ => confirm(body, n),
+    })
+    .await;
+    let mut stdin = piped(&sandbox).await.stdin.take().unwrap();
+    stdin.shutdown().await.unwrap();
+    assert_eq!(stdin_bodies(&api).len(), 3);
+
+    // A write rejected before it was applied leaves stdin usable.
+    let (api, sandbox) = stdin_api(|body, n| match n {
+        1 => reply(400, error_json("bad_request")),
+        _ => confirm(body, n),
+    })
+    .await;
+    let mut stdin = piped(&sandbox).await.stdin.take().unwrap();
+    let err = stdin_error(stdin.write_all(b"a").await.unwrap_err());
+    assert_eq!(err.code(), Some("bad_request"));
+    stdin.write_all(b"a").await.unwrap();
+    let write = json!({ "data": b64(b"a"), "offset": 0 });
+    assert_eq!(stdin_bodies(&api), [json!({}), write.clone(), write]);
+}
+
+// @lat: [[tests#vercel-sandbox#Waiting closes stdin left open]]
+#[tokio::test]
+async fn waiting_closes_stdin_left_open() {
+    let (api, sandbox) = stdin_api(confirm).await;
+    let since = |before: usize| sent(&api)[before..].to_vec();
+    let closed = [post(STDIN), post(STDIN), get(CMD_1)];
+
+    // Still in the child, or dropped: closed first, as tokio's wait does.
+    let mut child = piped(&sandbox).await;
+    let before = sent(&api).len();
+    child.wait().await.unwrap();
+    assert_eq!(since(before), closed);
+    let mut child = piped(&sandbox).await;
+    drop(child.stdin.take());
+    let before = sent(&api).len();
+    child.wait().await.unwrap();
+    assert_eq!(since(before), closed);
+    assert_eq!(
+        stdin_bodies(&api)[2..],
+        [json!({}), json!({ "offset": 0, "close": true })]
+    );
+
+    // Held elsewhere, or shut down already: left alone.
+    let mut child = piped(&sandbox).await;
+    let held = child.stdin.take();
+    let before = sent(&api).len();
+    child.wait().await.unwrap();
+    assert_eq!(since(before), [get(CMD_1)]);
+    drop(held);
+    let mut child = piped(&sandbox).await;
+    let mut stdin = child.stdin.take().unwrap();
+    stdin.shutdown().await.unwrap();
+    drop(stdin);
+    let before = sent(&api).len();
+    child.wait().await.unwrap();
+    assert_eq!(since(before), [get(CMD_1)]);
+
+    // Killing does not close it.
+    let mut child = piped(&sandbox).await;
+    let before = sent(&api).len();
+    child.kill().await.unwrap();
+    assert_eq!(since(before), [post(&format!("{CMD_1}/kill"))]);
+
+    // Waiting for output closes it before reading, or `cat` would not end.
+    let child = piped(&sandbox).await;
+    let before = sent(&api).len();
+    let output = child.wait_with_output().await.unwrap();
+    assert_eq!(output.stdout, b"out");
+    assert_eq!(
+        since(before),
+        [post(STDIN), post(STDIN), get(LOGS), get(CMD_1)]
+    );
+
+    // A command found by id is not this handle's to close unless written to.
+    let mut child = sandbox.child("cmd_1").await.unwrap();
+    assert!(child.stdin.is_some());
+    let before = sent(&api).len();
+    child.wait().await.unwrap();
+    assert_eq!(since(before), [get(CMD_1)]);
+    let mut child = sandbox.child("cmd_1").await.unwrap();
+    child.stdin.as_mut().unwrap().write_all(b"x").await.unwrap();
+    let before = sent(&api).len();
+    child.wait().await.unwrap();
+    // The write found the offset, so the close needs no probe.
+    assert_eq!(since(before), [post(STDIN), get(CMD_1)]);
+}
+
+// @lat: [[tests#vercel-sandbox#Stdin of a command found by id may not exist]]
+#[tokio::test]
+async fn stdin_of_a_command_found_by_id_may_not_exist() {
+    let (api, sandbox) =
+        stdin_api(|_, _| reply(400, error_json("command_stdin_unavailable"))).await;
+    let mut child = sandbox.child("cmd_1").await.unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    // Not a pipe that broke: it never had stdin, so input was not lost.
+    let err = stdin.write_all(b"x").await.unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::Other);
+    let err = stdin_error(err);
+    assert!(!err.is_broken_pipe());
+    assert_eq!(err.code(), Some("command_stdin_unavailable"));
+    // Nothing to close.
+    stdin.shutdown().await.unwrap();
+    assert_eq!(stdin_bodies(&api), [json!({}), json!({})]);
+}
+
+// @lat: [[tests#vercel-sandbox#A cancelled write still completes]]
+#[tokio::test]
+async fn a_cancelled_write_still_completes() {
+    let (api, sandbox) = stdin_api(|body, n| match n {
+        1 => confirm(body, n).after(tokio::time::sleep(DELAY)),
+        _ => confirm(body, n),
+    })
+    .await;
+    let mut stdin = piped(&sandbox).await.stdin.take().unwrap();
+    let cancelled = tokio::time::timeout(DELAY / 4, stdin.write_all(b"abc")).await;
+    assert!(cancelled.is_err());
+    // The next write finishes the one in flight, then sends its own.
+    stdin.write_all(b"def").await.unwrap();
+    assert_eq!(
+        stdin_bodies(&api),
+        [
+            json!({}),
+            json!({ "data": b64(b"abc"), "offset": 0 }),
+            json!({ "data": b64(b"def"), "offset": 3 }),
+        ]
+    );
+
+    // Dropped with a write in flight, its outcome is unknown: the close asks.
+    let (api, sandbox) = stdin_api(|body, n| match n {
+        1 => confirm(body, n).after(tokio::time::sleep(DELAY)),
+        2 => reply(200, json!({ "bytesWritten": 3 })),
+        _ => confirm(body, n),
+    })
+    .await;
+    let mut child = piped(&sandbox).await;
+    let mut stdin = child.stdin.take().unwrap();
+    let cancelled = tokio::time::timeout(DELAY / 4, stdin.write_all(b"abc")).await;
+    assert!(cancelled.is_err());
+    drop(stdin);
+    child.wait().await.unwrap();
+    assert_eq!(
+        stdin_bodies(&api),
+        [
+            json!({}),
+            json!({ "data": b64(b"abc"), "offset": 0 }),
+            json!({}),
+            json!({ "offset": 3, "close": true }),
+        ]
+    );
+    // An abandoned write that fails is reported by the next call, here the
+    // close, which a second call then sends.
+    let (api, sandbox) = stdin_api(|body, n| match n {
+        1 => reply(400, error_json("bad_request")).after(tokio::time::sleep(DELAY)),
+        _ => confirm(body, n),
+    })
+    .await;
+    let mut stdin = piped(&sandbox).await.stdin.take().unwrap();
+    let cancelled = tokio::time::timeout(DELAY / 4, stdin.write_all(b"abc")).await;
+    assert!(cancelled.is_err());
+    let err = stdin_error(stdin.shutdown().await.unwrap_err());
+    assert_eq!(err.code(), Some("bad_request"));
+    stdin.shutdown().await.unwrap();
+    assert_eq!(
+        stdin_bodies(&api),
+        [
+            json!({}),
+            json!({ "data": b64(b"abc"), "offset": 0 }),
+            json!({ "offset": 0, "close": true }),
+        ]
+    );
 }

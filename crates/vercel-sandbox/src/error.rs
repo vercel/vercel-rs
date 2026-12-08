@@ -92,6 +92,22 @@ pub enum Error {
         source: Box<Error>,
     },
 
+    /// A command's standard input accepts no more input: the command exited
+    /// or stopped reading it, it was closed, or an earlier write failed in a
+    /// way that may have delivered part of its data.
+    /// [`ChildStdin`](crate::ChildStdin) reports it as an [`io::Error`] of
+    /// kind [`BrokenPipe`](std::io::ErrorKind::BrokenPipe).
+    ///
+    /// [`io::Error`]: std::io::Error
+    #[error("broken pipe: {message}")]
+    BrokenPipe {
+        /// What happened.
+        message: Cow<'static, str>,
+        /// The response that showed it, the first time.
+        #[source]
+        source: Option<Box<Error>>,
+    },
+
     /// A response body exceeded the size the client is willing to buffer.
     #[error("response body exceeds {limit} bytes")]
     ResponseTooLarge {
@@ -168,6 +184,12 @@ impl Error {
             Some("sandbox_stopped" | "sandbox_stopping" | "sandbox_snapshotting") => true,
             _ => api.status == StatusCode::GONE,
         }
+    }
+
+    /// `true` if a command's standard input accepts no more input
+    /// ([`Error::BrokenPipe`]).
+    pub fn is_broken_pipe(&self) -> bool {
+        matches!(self, Self::BrokenPipe { .. })
     }
 
     /// `true` if the request timed out.

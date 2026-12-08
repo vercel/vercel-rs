@@ -130,3 +130,6 @@ Intentional interface differences from other-language Vercel SDKs, so future wor
 | vercel-py `create_command(stdout=PIPE, ..)` readers with `read`, `readline`, `receive` | `child.stdout` / `child.stderr`: `AsyncRead + AsyncBufRead`, `chunk()`, `into_stream()` | tokio's `ChildStdout`; `lines()` and `read_to_end` come from `tokio::io` ([[sandbox#Rust Design#Process API#Output readers]]) |
 | vercel-py `stderr=STDOUT` merging both outputs into one reader | Not offered | Two pipes, as `tokio::process` has; a merged stream can be added if asked for |
 | vercel-py reconnects a logs stream twice at 200 ms × 2ⁿ | The client's `RetryPolicy` decides the count and delays | One setting governs every retry; `RetryPolicy::none()` turns reconnects off |
+| vercel-py `create_command(stdin=PIPE)` with an anyio `ByteSendStream`, `send` and `aclose` | `.stdin(Stdio::piped())` and `child.stdin`: `AsyncWrite`, closed by `shutdown()` | tokio's `ChildStdin`; each write returns once delivered, as a pipe write does ([[sandbox#Rust Design#Process API#Stdin]]) |
+| vercel-py `run_command(.., input=b"..")` | `spawn()`, write `child.stdin`, `wait_with_output()` | tokio's `output()` takes no input; the spawned form costs a logs request and a waiting GET |
+| vercel-py retries stdin writes five times at 400 ms × 2ⁿ | The client's `RetryPolicy` | One setting governs every retry |

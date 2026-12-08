@@ -7,6 +7,7 @@ use http::Method;
 use serde_json::{Map, Value};
 
 use super::logs::Logs;
+use super::stdin::{Attach, ChildStdin, Stdin};
 use super::stdio::{self, ChildStderr, ChildStdout, Stdio};
 use super::types::CommandResponse;
 use super::{CommandInfo, ExitStatus, Output, Signal, command_call, lock};
@@ -36,6 +37,10 @@ use crate::{Error, Result, SandboxClient};
 ///
 /// [`tokio::process::Child`]: https://docs.rs/tokio/latest/tokio/process/struct.Child.html
 pub struct Child {
+    /// The command's standard input, if it was
+    /// [piped](crate::Command::stdin) or the command was found by id. Take
+    /// it out to write to it: `child.stdin.take()`.
+    pub stdin: Option<ChildStdin>,
     /// The command's standard output, unless it was set to
     /// [`Stdio::null`]. Take it out to read it:
     /// `child.stdout.take()`.
@@ -51,6 +56,7 @@ struct Shared {
     id: String,
     session_id: String,
     info: Mutex<CommandInfo>,
+    stdin: Option<Arc<Stdin>>,
 }
 
 impl fmt::Debug for Child {
@@ -63,15 +69,22 @@ impl fmt::Debug for Child {
 }
 
 impl Child {
-    pub(crate) fn new(
+    pub(super) fn new(
         client: SandboxClient,
         info: CommandInfo,
+        stdin: Attach,
         stdout: Stdio,
         stderr: Stdio,
     ) -> Self {
-        let logs = Logs::new(client.clone(), info.session_id.clone(), info.id.clone());
+        let (session, id) = (info.session_id.clone(), info.id.clone());
+        let logs = Logs::new(client.clone(), session.clone(), id.clone());
         let (stdout, stderr) = stdio::readers(logs, stdout, stderr);
+        let stdin = (stdin != Attach::No).then(|| {
+            let attached = stdin == Attach::Yes;
+            Arc::new(Stdin::new(client.clone(), session, id, attached))
+        });
         Self {
+            stdin: stdin.clone().map(ChildStdin::new),
             stdout,
             stderr,
             shared: Arc::new(Shared {
@@ -79,6 +92,7 @@ impl Child {
                 id: info.id.clone(),
                 session_id: info.session_id.clone(),
                 info: Mutex::new(info),
+                stdin,
             }),
         }
     }
@@ -98,6 +112,12 @@ impl Child {
     /// Waits for the command to exit. Returns at once, sending nothing, if
     /// it is already known to have exited.
     ///
+    /// Like [`tokio::process::Child::wait`], it closes the command's stdin
+    /// first, so a command reading it to the end can exit: the
+    /// [`stdin`](Self::stdin) still in the `Child`, or one taken and
+    /// dropped without being shut down. A [`ChildStdin`] still held
+    /// elsewhere is left open.
+    ///
     /// The request waits as long as the command runs; a broken connection
     /// is retried.
     ///
@@ -110,15 +130,8 @@ impl Child {
     ///
     /// [`tokio::process::Child::wait`]: https://docs.rs/tokio/latest/tokio/process/struct.Child.html#method.wait
     pub fn wait(&mut self) -> impl Future<Output = Result<ExitStatus>> + Send + 'static + use<> {
-        let shared = Arc::clone(&self.shared);
-        async move {
-            if let Some(status) = lock(&shared.info).status() {
-                return Ok(status);
-            }
-            let info = shared.refresh(true).await?;
-            info.status()
-                .ok_or_else(|| Error::unexpected("waiting for a command returned no exit code"))
-        }
+        drop(self.stdin.take());
+        Arc::clone(&self.shared).wait(true)
     }
 
     /// Whether the command has exited, without waiting: `None` while it runs.
@@ -135,16 +148,18 @@ impl Child {
         }
     }
 
-    /// Collects what is left of the command's output, then waits for it to
-    /// exit. A stream that was taken from the [`Child`], or set to
-    /// [`Stdio::null`], is empty in the [`Output`]. Like
-    /// [`wait`](Self::wait), it does not return while a process the command
-    /// started holds its output open.
+    /// Closes the command's stdin as [`wait`](Self::wait) does, collects
+    /// what is left of its output, then waits for it to exit. A stream that
+    /// was taken from the [`Child`], or set to [`Stdio::null`], is empty in
+    /// the [`Output`]. Like `wait`, it does not return while a process the
+    /// command started holds its output open.
     ///
     /// The output is kept in memory, with no limit. Unlike
     /// [`Command::output`](crate::Command::output), a broken connection is
     /// reopened and the output continues where it stopped.
     pub async fn wait_with_output(mut self) -> Result<Output> {
+        drop(self.stdin.take());
+        self.shared.close_stdin().await?;
         let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
         // Reading one stream queues the other, so one after the other loses
         // nothing.
@@ -170,9 +185,11 @@ impl Child {
     /// share its output, this does not return until they exit too: use
     /// [`start_kill`](Self::start_kill), which does not wait, when that
     /// may be the case.
+    ///
+    /// The command's stdin is not closed first, as there is no need.
     pub fn kill(&mut self) -> impl Future<Output = Result<()>> + Send + 'static + use<> {
         let kill = self.start_kill();
-        let wait = self.wait();
+        let wait = Arc::clone(&self.shared).wait(false);
         async move {
             kill.await?;
             wait.await.map(drop)
@@ -222,6 +239,29 @@ impl Child {
 const EXITED: &str = "command_not_found_or_exited";
 
 impl Shared {
+    async fn wait(self: Arc<Self>, close_stdin: bool) -> Result<ExitStatus> {
+        if let Some(status) = lock(&self.info).status() {
+            return Ok(status);
+        }
+        if close_stdin {
+            self.close_stdin().await?;
+        }
+        let info = self.refresh(true).await?;
+        info.status()
+            .ok_or_else(|| Error::unexpected("waiting for a command returned no exit code"))
+    }
+
+    /// Closes stdin left open by a dropped [`ChildStdin`], unless the
+    /// command is known to have exited.
+    async fn close_stdin(&self) -> Result<()> {
+        match &self.stdin {
+            Some(stdin) if lock(&self.info).exit_code.is_none() => {
+                Arc::clone(stdin).close_abandoned().await
+            }
+            _ => Ok(()),
+        }
+    }
+
     async fn refresh(&self, wait: bool) -> Result<CommandInfo> {
         let info = fetch(
             self.client.clone(),
