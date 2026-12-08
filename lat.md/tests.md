@@ -770,6 +770,36 @@ A signal response sent while the command still ran, arriving after a concurrent 
 
 `children()` sends `GET …/cmd` and returns a `Child` per command; `child(id)` percent-encodes the id and sends `wait=false`; `Session` does the same without resuming.
 
+### Output readers split one logs stream
+
+`child.stdout` and `child.stderr` read one `GET …/cmd/{id}/logs`, sent by the first read with the CBOR accept type and `connection: close`. Each gets its own bytes exactly, by `read_line`, `read_to_end`, short reads, `chunk()` and `into_stream()`.
+
+Command records and empty items are skipped, and a `Child` found by id reads from the first byte ([[sandbox#Rust Design#Process API#Output readers]]).
+
+### A null or dropped output stream is discarded
+
+`Stdio::null()` leaves the `Child` field `None`; with nothing piped or nothing read the logs are never requested; dropping one reader leaves the other readable.
+
+### Logs reconnect by byte offsets
+
+A logs body that is cut, truncated mid-item or reports `sandbox_stream_closed` is requested again and the replayed bytes are dropped per pipe, however they are chunked, so every byte is read once.
+
+A `502` or `410 sandbox_stream_closed` on opening is retried.
+
+### A failed logs stream fails both readers
+
+After two reconnects without new output the failure is final: the reader that hits it gets the queued bytes and then the error, recoverable from the `io::Error`; the other, and later reads, get `Truncated`, and an `OutputStream` then ends.
+
+In-band `sandbox_stopped`, `410 sandbox_stopped`, `404`, another content type and malformed items are returned after one request.
+
+### An idle reader does not strand the other
+
+With stdout polled last and then left alone while its task goes on, output arriving for stderr still wakes the task reading stderr; the stream is polled with a waker for both readers.
+
+### Wait with output drains both streams
+
+`wait_with_output` reads both pipes over one logs request, then sends the waiting `GET`, returning exact output and the exit status; a pipe taken beforehand is empty in the result and still readable by its owner.
+
 ### Command futures are Send and 'static
 
-`output`, `status`, `spawn`, `child`, `children`, `try_wait`, `signal`, `kill` and `wait` futures can be `tokio::spawn`ed after their handles are dropped ([[api-design#Rust Idioms]]).
+`output`, `status`, `spawn`, `child`, `children`, `try_wait`, `signal`, `kill`, `wait`, `wait_with_output` and a reader's `chunk` futures can be `tokio::spawn`ed after their handles are dropped, and `Child` and the readers are `Send + Sync` ([[api-design#Rust Idioms]]).

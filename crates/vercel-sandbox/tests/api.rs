@@ -1,6 +1,7 @@
 //! The Sandbox client against a scripted local Sandbox API.
 #![allow(clippy::unwrap_used)] // test helpers: panicking is the point
 
+use std::collections::VecDeque;
 use std::convert::Infallible;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -14,12 +15,13 @@ use http_body_util::{BodyExt, Full};
 use hyper::{Request, Response, server::conn::http1, service::service_fn};
 use hyper_util::rt::TokioIo;
 use serde_json::{Value, json};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt};
 use tokio::net::TcpListener;
 use vercel_core::credentials::ProjectCredentials;
 use vercel_core::{Context, RetryPolicy};
 use vercel_drives::{Drive, DriveMount, MountMode};
 use vercel_sandbox::{
-    Error, ExitStatus, GitSource, Region, SandboxClient, Signal, SortBy, SortOrder, Status,
+    Error, ExitStatus, GitSource, Region, SandboxClient, Signal, SortBy, SortOrder, Status, Stdio,
     StopReason,
 };
 
@@ -2046,6 +2048,276 @@ async fn commands_are_listed_and_reattached() {
     assert_eq!(api.requests().len(), requests + 2);
 }
 
+// --- output readers -----------------------------------------------------------
+
+const LOGS: &str = "/v2/sandboxes/sessions/sbx_1/cmd/cmd_1/logs";
+
+fn get(path: &str) -> (String, String) {
+    ("GET".to_owned(), path.to_owned())
+}
+
+/// A sandbox that starts a command and answers each request for its logs
+/// with the next of `logs`. Other requests find the command exited with 3.
+async fn logs_api(logs: Vec<Reply>) -> (Api, vercel_sandbox::Sandbox) {
+    let logs = Mutex::new(VecDeque::from(logs));
+    sandbox_api(
+        move |request, _| match (request.method.as_str(), request.path.as_str()) {
+            ("POST", CMD) => command_reply(None),
+            ("GET", LOGS) => logs
+                .lock()
+                .unwrap()
+                .pop_front()
+                .unwrap_or_else(|| reply(404, error_json("not_found"))),
+            _ => command_reply(Some(3)),
+        },
+    )
+    .await
+}
+
+async fn read_all(mut reader: impl AsyncRead + Unpin) -> std::io::Result<Vec<u8>> {
+    let mut data = Vec::new();
+    reader.read_to_end(&mut data).await.map(|_| data)
+}
+
+// @lat: [[tests#vercel-sandbox#Output readers split one logs stream]]
+#[tokio::test]
+async fn output_readers_split_one_logs_stream() {
+    let (api, sandbox) = logs_api(vec![stream(&[
+        record(None),
+        stdout(b"one\n"),
+        stderr(b"warn \xff"),
+        stdout(b""),
+        stdout(b"two\nthr"),
+        stderr(b"\n"),
+        stdout(b"ee"),
+        stdout(b"!"),
+        record(Some(0)),
+    ])])
+    .await;
+    let mut child = sandbox.command("sh").spawn().await.unwrap();
+    let mut out = child.stdout.take().unwrap();
+    let err = child.stderr.take().unwrap();
+    // Piped output costs nothing until it is read.
+    assert_eq!(sent(&api), [post(CMD)]);
+
+    let mut line = String::new();
+    out.read_line(&mut line).await.unwrap();
+    assert_eq!(line, "one\n");
+    let logs = api.last();
+    assert_eq!(logs.query, query(&TEAM));
+    assert_eq!(logs.headers["accept"], COMMAND_STREAM);
+    assert_eq!(logs.headers["connection"], "close");
+
+    // Stderr arrives through stdout's reads and its own, byte for byte.
+    assert_eq!(read_all(err).await.unwrap(), b"warn \xff\n");
+
+    // A read smaller than a chunk leaves the rest for the next read.
+    let mut small = [0; 3];
+    assert_eq!(out.read(&mut small).await.unwrap(), 3);
+    assert_eq!(&small, b"two");
+    assert_eq!(out.chunk().await.unwrap().unwrap(), &b"\nthr"[..]);
+    let rest: Vec<Bytes> = out.into_stream().try_collect().await.unwrap();
+    assert_eq!(rest, ["ee", "!"]);
+    assert_eq!(sent(&api), [post(CMD), get(LOGS)]);
+
+    // A command found by id is read from its first byte.
+    let (_api, sandbox) = logs_api(vec![stream(&[stdout(b"old"), stderr(b"er")])]).await;
+    let mut child = sandbox.child("cmd_1").await.unwrap();
+    assert_eq!(read_all(child.stderr.take().unwrap()).await.unwrap(), b"er");
+    assert_eq!(
+        read_all(child.stdout.take().unwrap()).await.unwrap(),
+        b"old"
+    );
+}
+
+// @lat: [[tests#vercel-sandbox#A null or dropped output stream is discarded]]
+#[tokio::test]
+async fn a_null_or_dropped_output_stream_is_discarded() {
+    let logs = || stream(&[stdout(b"out"), stderr(b"warn"), stdout(b"put")]);
+
+    let (_api, sandbox) = logs_api(vec![logs()]).await;
+    let mut command = sandbox.command("sh");
+    let mut child = command.stdout(Stdio::null()).spawn().await.unwrap();
+    assert!(child.stdout.is_none());
+    assert_eq!(
+        read_all(child.stderr.take().unwrap()).await.unwrap(),
+        b"warn"
+    );
+
+    // With nothing piped, or nothing read, the logs are never requested.
+    let (api, sandbox) = logs_api(vec![logs()]).await;
+    let child = command.stderr(Stdio::null()).spawn().await.unwrap();
+    assert!(child.stdout.is_none() && child.stderr.is_none());
+    drop(sandbox.command("sh").spawn().await.unwrap());
+    assert_eq!(api.requests().len(), 2);
+
+    // Dropping one stream leaves the other readable.
+    let mut child = sandbox.command("sh").spawn().await.unwrap();
+    let mut out = child.stdout.take().unwrap();
+    assert_eq!(out.chunk().await.unwrap().unwrap(), "out");
+    drop(child.stderr.take());
+    assert_eq!(read_all(out).await.unwrap(), b"put");
+}
+
+// @lat: [[tests#vercel-sandbox#Logs reconnect by byte offsets]]
+#[tokio::test]
+async fn logs_reconnect_by_byte_offsets() {
+    let half_item = stdout(b"lost");
+    let (api, sandbox) = logs_api(vec![
+        stream(&[stdout(b"ab"), stderr(b"x"), stdout(b"cd")]).cut(),
+        // Replayed in other chunks, then cut mid-item with nothing new.
+        stream(&[stdout(b"abc"), half_item[..3].to_vec()]),
+        stream(&[
+            stdout(b"abcdef"),
+            stderr(b"xy"),
+            stream_error("sandbox_stream_closed"),
+        ]),
+        stream(&[stdout(b"abcdefg"), stderr(b"xyz")]),
+    ])
+    .await;
+    let mut child = sandbox.command("sh").spawn().await.unwrap();
+    let (out, err) = (child.stdout.take().unwrap(), child.stderr.take().unwrap());
+    assert_eq!(read_all(out).await.unwrap(), b"abcdefg");
+    assert_eq!(read_all(err).await.unwrap(), b"xyz");
+    assert_eq!(
+        sent(&api)[1..],
+        [get(LOGS), get(LOGS), get(LOGS), get(LOGS)]
+    );
+
+    // Opening is retried like any read of a command.
+    let (api, sandbox) = logs_api(vec![
+        reply(502, error_json("bad_gateway")),
+        reply(410, error_json("sandbox_stream_closed")),
+        stream(&[stdout(b"ok")]),
+    ])
+    .await;
+    let mut child = sandbox.command("sh").spawn().await.unwrap();
+    assert_eq!(read_all(child.stdout.take().unwrap()).await.unwrap(), b"ok");
+    assert_eq!(sent(&api).len(), 4);
+}
+
+// @lat: [[tests#vercel-sandbox#A failed logs stream fails both readers]]
+#[tokio::test]
+async fn a_failed_logs_stream_fails_both_readers() {
+    // Two reconnects without new output, then the failure is final.
+    let (api, sandbox) = logs_api(vec![
+        stream(&[stdout(b"a"), stderr(b"x")]).cut(),
+        stream(&[stdout(b"a")]).cut(),
+        stream(&[]).cut(),
+    ])
+    .await;
+    let mut child = sandbox.command("sh").spawn().await.unwrap();
+    let (mut out, mut err) = (child.stdout.take().unwrap(), child.stderr.take().unwrap());
+    let mut data = Vec::new();
+    let failure = out.read_to_end(&mut data).await.unwrap_err();
+    assert_eq!(data, b"a");
+    let failure = failure.downcast::<Error>().unwrap();
+    assert!(matches!(failure, Error::Http(_)), "{failure}");
+    assert_eq!(sent(&api)[1..], [get(LOGS), get(LOGS), get(LOGS)]);
+
+    // The other reader gets what arrived, then the failure; so do later reads.
+    assert_eq!(err.chunk().await.unwrap().unwrap(), "x");
+    for failure in [err.chunk().await, out.chunk().await] {
+        let failure = failure.unwrap_err();
+        assert!(matches!(failure, Error::Truncated(_)), "{failure}");
+        assert!(failure.to_string().contains("output stream failed"));
+    }
+    let mut chunks = err.into_stream();
+    assert!(chunks.try_next().await.is_err());
+    assert!(chunks.try_next().await.unwrap().is_none());
+    assert_eq!(sent(&api).len(), 4);
+
+    // Failures that are answers are not retried.
+    let other_type = reply(200, json!({}));
+    let failures = [
+        stream(&[stdout(b"a"), stream_error("sandbox_stopped")]),
+        reply(410, error_json("sandbox_stopped")),
+        reply(404, error_json("not_found")),
+        other_type,
+        stream(&[cbor::uint(7)]),
+    ];
+    for (i, failure) in failures.into_iter().enumerate() {
+        let (api, sandbox) = logs_api(vec![failure]).await;
+        let mut child = sandbox.command("sh").spawn().await.unwrap();
+        let mut err = child.stderr.take().unwrap();
+        let failure = err.chunk().await.unwrap_err();
+        match i {
+            0 => assert!(matches!(failure, Error::Stream { .. }), "{failure}"),
+            1 => assert!(failure.is_session_gone(), "{failure}"),
+            2 => assert!(failure.is_not_found(), "{failure}"),
+            _ => assert!(matches!(failure, Error::UnexpectedResponse(_)), "{failure}"),
+        }
+        assert_eq!(sent(&api), [post(CMD), get(LOGS)], "{i}");
+    }
+}
+
+// @lat: [[tests#vercel-sandbox#An idle reader does not strand the other]]
+#[tokio::test]
+async fn an_idle_reader_does_not_strand_the_other() {
+    let release = Arc::new(tokio::sync::Notify::new());
+    let held = release.clone();
+    let (api, sandbox) = sandbox_api(move |request, _| match request.method.as_str() {
+        "POST" => command_reply(None),
+        _ => {
+            let held = held.clone();
+            stream(&[stderr(b"warn"), stdout(b"out")]).after(async move { held.notified().await })
+        }
+    })
+    .await;
+    let mut child = sandbox.command("sh").spawn().await.unwrap();
+    let (mut out, mut err) = (child.stdout.take().unwrap(), child.stderr.take().unwrap());
+
+    let reading = tokio::spawn(async move { err.chunk().await });
+    tokio::task::yield_now().await;
+    // Stdout is polled last, then left alone: its task still runs, but is
+    // not reading it when the output arrives.
+    assert!(tokio::time::timeout(DELAY, out.chunk()).await.is_err());
+    release.notify_one();
+    let warn = tokio::time::timeout(Duration::from_secs(5), reading)
+        .await
+        .expect("the stderr reader was never woken")
+        .unwrap()
+        .unwrap();
+    assert_eq!(warn.unwrap(), "warn");
+    assert_eq!(out.chunk().await.unwrap().unwrap(), "out");
+    assert_eq!(sent(&api), [post(CMD), get(LOGS)]);
+}
+
+// @lat: [[tests#vercel-sandbox#Wait with output drains both streams]]
+#[tokio::test]
+async fn wait_with_output_drains_both_streams() {
+    let logs = || stream(&[stdout(b"out"), stderr(b"warn"), stdout(b"put")]);
+    let (api, sandbox) = logs_api(vec![logs(), logs()]).await;
+    let child = sandbox.command("sh").spawn().await.unwrap();
+    let output = child.wait_with_output().await.unwrap();
+    assert_eq!(
+        (output.status.code(), &output.stdout[..], &output.stderr[..]),
+        (3, &b"output"[..], &b"warn"[..])
+    );
+    assert_eq!(
+        sent(&api),
+        [
+            post(CMD),
+            get(LOGS),
+            get("/v2/sandboxes/sessions/sbx_1/cmd/cmd_1")
+        ]
+    );
+    assert_eq!(
+        api.last().query,
+        query(&[("teamId", "team_123"), ("wait", "true")])
+    );
+
+    // A stream that was taken is the caller's, and empty in the output.
+    let mut child = sandbox.command("sh").spawn().await.unwrap();
+    let out = child.stdout.take().unwrap();
+    let output = child.wait_with_output().await.unwrap();
+    assert_eq!(
+        (&output.stdout[..], &output.stderr[..]),
+        (&b""[..], &b"warn"[..])
+    );
+    assert_eq!(read_all(out).await.unwrap(), b"output");
+}
+
 // @lat: [[tests#vercel-sandbox#Command futures are Send and 'static]]
 #[tokio::test]
 async fn command_futures_are_send_and_static() {
@@ -2058,12 +2330,23 @@ async fn command_futures_are_send_and_static() {
                 ("POST", CMD) => command_reply(None),
                 ("POST", _) => command_reply(Some(137)),
                 ("GET", CMD) => reply(200, json!({ "commands": [] })),
+                ("GET", LOGS) => stream(&[stdout(b"out")]),
                 _ => command_reply(Some(0)),
             },
         )
         .await;
     let session = sandbox.current_session().unwrap();
     let mut child = sandbox.command("sleep").spawn().await.unwrap();
+    let mut reading = sandbox.command("sleep").spawn().await.unwrap();
+    let mut stdout = reading.stdout.take().unwrap();
+    let chunk = async move { stdout.chunk().await };
+    let wait_with_output = reading.wait_with_output();
+
+    fn shared<T: Send + Sync + 'static>() {}
+    shared::<vercel_sandbox::Child>();
+    shared::<vercel_sandbox::ChildStdout>();
+    shared::<vercel_sandbox::ChildStderr>();
+    shared::<vercel_sandbox::OutputStream>();
 
     let command = sandbox.command("sh");
     let output = command.output();
@@ -2086,4 +2369,6 @@ async fn command_futures_are_send_and_static() {
     tokio::spawn(signal).await.unwrap().unwrap();
     tokio::spawn(kill).await.unwrap().unwrap();
     tokio::spawn(wait).await.unwrap().unwrap();
+    tokio::spawn(chunk).await.unwrap().unwrap();
+    tokio::spawn(wait_with_output).await.unwrap().unwrap();
 }

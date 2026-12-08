@@ -148,6 +148,7 @@ A command starts with one `POST …/cmd`. Detached, the response is JSON; with `
 - Transient stream failures are transport errors, a truncated item, `429`, `5xx`, and code `sandbox_stream_closed` (in band, or a `410` with that code).
 - A run stream that breaks after the first command record continues from the logs endpoint and `GET …?wait=true`; the command is never posted again. A failure before the first record is returned as is, since it is unknown whether the command started.
 - Nothing kills a remote command when the client goes away. A detached command runs until it exits or the session stops.
+- Observed live: the logs stream delivers output as it is written (about 64 KiB per item for bulk output), ends when the command does, and replays in full for a command that has exited. A signal reaches only the command's own process: while a child it left behind holds its output open, the command stays running, its logs stay open and a waiting `GET` does not return (`sh -c 'sleep 20'` killed at once reports 137 after 20 s; with `exec sleep` at once).
 - A stale response must never clear an exit code already seen.
 
 ### Stdin
@@ -224,7 +225,7 @@ A `vercel-sandbox` crate on vercel-core and vercel-drives, following [[api-desig
 
 ### Shape
 
-Indicative API: the lifecycle and command calls exist; output readers, stdin and files are still plan. Names follow Vercel's terms and tokio's; behaviour follows the wire protocol above.
+Indicative API: the lifecycle and command calls and the output readers exist; stdin and files are still plan. Names follow Vercel's terms and tokio's; behaviour follows the wire protocol above.
 
 ```rust
 let client = SandboxClient::new(&ctx)?;
@@ -232,7 +233,7 @@ let sbx = client.create().port(3000).await?;
 
 let out = sbx.command("npm").arg("test").output().await?;      // Output { status, stdout, stderr }
 let mut child = sbx.command("npm").args(["run", "dev"]).spawn().await?;
-let mut stdout = child.stdout.take();                           // impl AsyncRead (planned)
+let mut stdout = child.stdout.take();                           // Option<ChildStdout>: AsyncRead
 child.kill().await?;
 
 let fs = sbx.fs();
@@ -247,7 +248,7 @@ sbx.stop().await?;
 - **One execution core**: `Sandbox` and `Session` each wrap an internal `Target` (resuming or pinned) that `Command` holds, so the surface is written once; `User` will add a user-wrapping target and `Fs` will hold one too.
 - **No scope cleanup**: Rust has no async drop and [[runtime#Runtime Compatibility Rules]] forbids hidden spawns, so nothing stops or deletes a sandbox on drop; callers call `stop()` and `delete()`.
 - **Mounts** take [[crates/vercel-drives/src/types.rs#DriveMount]]; regions are vercel-core's `Region`, re-exported as `vercel_sandbox::Region` and shared with vercel-drives. The Drives crate is re-exported as `vercel_sandbox::vercel_drives`, its items and Drive operations are not.
-- **Errors**: one `#[non_exhaustive]` `Error` with `is_not_found()`, `is_session_gone()`, `code()`, `status()`. Streams add `Stream { code, message }` (an in-band record; `code()` sees it, `is_session_gone()` does not), `Truncated` (ended mid-item or before the last record) and `Interrupted { command_id, session_id, source }` (`code()`, `status()` and `is_timeout()` see through it); later `is_broken_pipe()`. `AsyncRead`/`AsyncWrite` impls will wrap it in `io::Error`, recoverable by downcast.
+- **Errors**: one `#[non_exhaustive]` `Error` with `is_not_found()`, `is_session_gone()`, `code()`, `status()`. Streams add `Stream { code, message }` (an in-band record; `code()` sees it, `is_session_gone()` does not), `Truncated` (ended mid-item or before the last record) and `Interrupted { command_id, session_id, source }` (`code()`, `status()` and `is_timeout()` see through it); later `is_broken_pipe()`. The `AsyncRead` impls wrap it in `io::Error`, recoverable by `downcast`, and `AsyncWrite` will.
 
 ### Lifecycle
 
@@ -273,8 +274,8 @@ What vercel-sandbox does today beyond one request per call: waiting for a new sa
 | `Command::new(program)` | `sbx.command(program)` | needs a target; also on `Session` and later `User` |
 | `arg`, `args`, `env`, `envs`, `current_dir` | same, `&mut self -> &mut Self` as in tokio | paths and values are `impl Into<String>`: the wire is JSON |
 | `env_remove`, `env_clear` | none | `env` only adds to the session environment |
-| `stdin`/`stdout`/`stderr(Stdio)` | same, own `Stdio` with `piped()` and `null()` | planned; no `inherit()`: there is no parent process to inherit from |
-| default stdio | stdin null, stdout and stderr piped | planned; piped costs nothing until read; the logs stream opens lazily |
+| `stdin`/`stdout`/`stderr(Stdio)` | same, own `Stdio` with `piped()` and `null()` | no `inherit()`: there is no parent process to inherit from; they configure `spawn()` only, `output()` collects both and `status()` neither |
+| default stdio | stdin null, stdout and stderr piped | piped costs nothing until read; the logs stream opens lazily |
 | `kill_on_drop` | none | would need a hidden task; dropping a `Child` detaches, tokio's default |
 | `uid`, `gid` | `sudo(true)`; `sbx.user(name).command(..)` | `user` is planned |
 | none | `kill_after(Duration)` | server-side SIGKILL (`timeout` on the wire); not named `timeout`, which means HTTP attempts here |
@@ -283,35 +284,43 @@ What vercel-sandbox does today beyond one request per call: waiting for a new sa
 | `output().await` | same, own `Output { status, stdout, stderr }` | one streamed POST |
 | `status().await` | same | streamed POST, output discarded |
 | `child.id() -> Option<u32>` | `child.id() -> &str` | command id, valid after exit |
-| `child.stdin`, `stdout`, `stderr` (`Option`, `take()`) | same | planned; `ChildStdin: AsyncWrite`, `ChildStdout`/`ChildStderr: AsyncRead` |
-| `wait().await` | same | closes stdin first, as tokio does; waiting GET with transient retries; no request once the exit is known |
+| `child.stdin`, `stdout`, `stderr` (`Option`, `take()`) | same | `ChildStdin: AsyncWrite` (planned), `ChildStdout`/`ChildStderr: AsyncRead + AsyncBufRead`; a reattached `Child` has both outputs piped |
+| `wait().await` | same | closes stdin first, as tokio does; waiting GET with transient retries; no request once the exit is known. Unlike tokio's, it also waits for the output to be closed, so for processes the command left behind: the API's behaviour, documented on the method |
 | `try_wait()` | `try_wait().await` | a GET, so async |
-| `wait_with_output().await` | same | planned; reads both streams, then waits |
-| `kill().await` | same | SIGKILL then wait |
+| `wait_with_output().await` | same | reads stdout, then stderr, then waits; a taken or null stream is empty, as in tokio |
+| `kill().await` | same | SIGKILL then wait, so it can block on leftover processes where vercel-py's and TypeScript's `kill`, which only signal, cannot; its docs point to `start_kill()` |
 | `start_kill()` | `start_kill().await`, `signal(Signal).await` | a POST, so async; `Signal` is an enum of Linux numbers; an exited command is `Ok`, as for std's `kill` |
 | `ExitStatus::success`, `code` | own `ExitStatus`, `code() -> i32` | always known; no `signal()`, a killed process reports 128 + n |
 | none | `sbx.child(id)`, `sbx.children()`, `child.info()` | reattach to and list commands started elsewhere; `info()` is a `CommandInfo` snapshot |
-| none | `child.output_stream()` | planned; merged `Stream` of `(OutputStream, Bytes)` in arrival order, the wire's native form |
 
 #### Behaviour
 
 How the existing calls in `process/` send requests, decode the run stream and track a child's state.
 
-- **Methods** take `&self` (or `&mut self` where tokio does) and return `Send + 'static` futures that clone what they need. `Command` is reusable and `Clone`; `Child` is not `Clone`, so it can own its stdio readers.
+- **Methods** take `&self` (or `&mut self` where tokio does) and return `Send + 'static` futures that clone what they need. `Command` is reusable and `Clone`; `Child` is not `Clone`: it owns its readers.
 - **Run**: `output()` and `status()` send `POST …/cmd?wait=true&logs=true` through the target, so a `Sandbox` resumes and replays only on an error response, before any stream. The stream is decoded strictly: a broken stream after the first record (transport failure, truncation, in-band `sandbox_stream_closed`) is `Error::Interrupted` with the command and session ids; any other failure after it is returned as is. Neither is replayed. `output()` keeps all output in memory with no limit by default, as neither vercel-py (`PIPE`) nor the TypeScript SDK caps it. `output_limit` sets one for a caller running untrusted code: past it the stream is dropped and the call fails with `ResponseTooLarge`, while the command runs on. The stream is not read past the final record, so nothing after it can fail a finished run, as in the TypeScript SDK; vercel-py reads on and fails.
 - **Start**: `spawn()` posts the detached form with `Retries::Unsent`: a connect failure (`reqwest::Error::is_connect`, which precedes sending) or a `429` is retried, while `5xx`, timeouts and a body cut off after a `200` are not, since the command may have started.
 - **Child state**: an `Arc` holding the id, session and a `Mutex<CommandInfo>`, locked only to read or replace it. A response for another command is `UnexpectedResponse`; one without an exit code never replaces one with it.
 - **Reads**: `wait()` long-polls (no attempt timeout) and `try_wait()` does not; both retry transport errors, `429`, `5xx` and `410 sandbox_stream_closed` with the client's policy. `children()` uses ordinary retries, as vercel-py does.
 - **Signals**: `signal()` sends nothing once the exit is known; on `404 command_not_found_or_exited` it looks the command up and succeeds if it has exited.
 
-#### Stdio
+#### Stdin
 
-Planned design for the child's output readers and stdin, which tokio's I/O traits make the centre of the mirror.
+Planned design for `ChildStdin`, the one stdio handle that does not exist yet.
 
-- Readers also offer `chunk()` and `into_stream()` like Blob downloads. Implementing tokio's I/O traits is the point of the mirror and is the one place tokio appears in the public API beyond what [[runtime#Runtime Compatibility Rules]] allows today.
-- Demultiplexing is poll-based: stdout and stderr share one logs stream behind a `std::sync::Mutex` taken only inside `poll`; the polled reader routes a frame to the other's buffer and wakes it. No task, no lock across `.await`, and cancelling one reader cannot break the other.
-- A null or dropped stream discards its frames. An unread piped stream buffers without bound, as in Python; a bound would deadlock like an OS pipe does.
-- `ChildStdin` buffers up to one 512 KiB chunk; `poll_flush` sends it and `poll_shutdown` sends the close. A write to a process that stopped reading is `BrokenPipe`.
+`ChildStdin` buffers up to one 512 KiB chunk; `poll_flush` sends it and `poll_shutdown` sends the close. A write to a process that stopped reading is `BrokenPipe`.
+
+#### Output readers
+
+`ChildStdout` and `ChildStderr` are two pipes over the one logs stream the API sends, with the shape of vercel-py's readers: whichever is read drives the stream and queues what belongs to the other.
+
+- **Surface**: `chunk()` and `into_stream()` (an `OutputStream` of non-empty `Bytes`, ending after its first error) like Blob downloads, plus tokio's `AsyncRead` and `AsyncBufRead`, so `lines()` and `read_to_end` need no `BufReader`. Implementing tokio's I/O traits is the point of the mirror and is the one place tokio appears in the public API beyond what [[runtime#Runtime Compatibility Rules]] allows. There is no merged stream of both outputs.
+- **Demultiplexing** is poll-based, in `process/stdio`: both readers share the stream and one queue of `Bytes` per pipe behind a `std::sync::Mutex` taken only inside `poll`. No task, no lock across `.await`, and nothing in flight belongs to a reader, so cancelling a read loses nothing and cannot break the other reader, which vercel-py's pumping reader can.
+- **Wakers**: the stream is polled with one waker that wakes both readers' tasks, never with the polling reader's own. A stream remembers only its last waker, so a reader that polled last and then stopped being polled (a `select!` that moved on) would otherwise leave the other waiting forever.
+- **Backpressure**: nothing is received while neither reader is polled. Reading one queues the other's output without bound, as in Python; a bound would deadlock like an OS pipe read from one end only. A null or dropped pipe discards its output, and when both are gone the stream and its connection are dropped.
+- **Lazy**: the logs request is sent by the first read, so piped output that is never read costs nothing, and since the endpoint replays from the first byte a late or reattached reader misses nothing.
+- **Reconnect**, in `process/logs`: the stream is written as an `async fn` over one connection and wrapped with `futures_util::stream::unfold`, so its state lives in the stream between polls. A body that breaks (transport failure, truncation, in-band `sandbox_stream_closed`) is reopened and the bytes already queued are dropped from the replay, per pipe. Opening is retried as a command read (`Retries::Read`); a broken body follows the client's `RetryPolicy` (its retry count, and its backoff without jitter), counted afresh whenever new output arrives, where vercel-py has a fixed two retries at 200 ms × 2ⁿ. `RetryPolicy::none()` therefore disables reconnects.
+- **Failures** end both pipes after what was queued: the reader that polls first gets the `Error` itself, the other and all later reads get `Error::Truncated` carrying its message, because `Error` is not `Clone`.
 
 ### File API
 
@@ -348,7 +357,7 @@ Modules mirror vercel-drives where the concerns match, with one directory per su
 
 - `client`, `request` (credentials, scope, retries, decoding, as in vercel-drives; per-call retry modes, no-timeout long calls and the streamed open), `error`, `pages`, `types`, `mounts`.
 - `ops`: request builders for lifecycle calls; `handle`: both handles, the resume lock and the replay-once wrapper.
-- `process/`: `mod` (the `Target` and the `command`/`child`/`children` entry points), `command` (builder and run stream), `child`, `frames` (CBOR Sequence decoding), `types` (`CommandInfo`, `ExitStatus`, `Output`, `Signal`). Planned: `stdio` (demultiplexer and readers), `stdin`, `logs` (reconnect by offsets).
+- `process/`: `mod` (the `Target` and the `command`/`child`/`children` entry points), `command` (builder and run stream), `child`, `frames` (CBOR Sequence decoding), `types` (`CommandInfo`, `ExitStatus`, `Output`, `Signal`), `stdio` (`Stdio`, the demultiplexer and readers), `logs` (the logs stream, reconnecting by offsets). Planned: `stdin`.
 - Planned `fs/`: `mod` (the `Fs` surface), `archive` (tar.gz encoder), `scripts`, `file`, `read_dir`, `metadata`.
 - Planned `network_policy`, `snapshot`, `user/`, and `pty/` behind a `pty` feature.
 
@@ -359,7 +368,7 @@ New dependencies, each subject to [[build-speed]] and [[portability]].
 - CBOR: `ciborium`, decoding each item of the sequence to a `ciborium::Value` from the front of the buffer; an end-of-input error means the item is incomplete, anything else malformed. Items are bounded to 16 MiB and nesting to 16. Output items, the only large ones, are sized from their first headers with `ciborium-ll` and not parsed again until that many bytes arrive; other incomplete items are re-parsed per chunk.
 - `bytes` (already built by reqwest) for the stream buffer and output chunks.
 - Archive: `flate2` with the pure-Rust backend, and the `tar` crate for header bytes only (or a hand-written ustar and PAX writer).
-- `base64` for stdin (already in the workspace); `tokio` `io-util` for the I/O traits.
+- `base64` for stdin (already in the workspace). tokio's I/O traits need no feature; `futures-util` (already built by reqwest) supplies `unfold` for the logs stream.
 - PTY: a WebSocket client such as `tokio-tungstenite` on rustls, using vercel-core's TLS configuration, behind the `pty` feature.
 
 ## Plan
@@ -373,7 +382,8 @@ A stack of PRs, each usable and tested against a scripted local server like verc
 | 1 | Crate, client, request path, errors; `Sandbox`/`Session` types and handles; create, get, get-or-create, resume, list, update, delete, fork; stop, extend timeout; sessions list; wait-for-running; shared resume; mounts via vercel-drives (done) | 0a |
 | 2 | Network policy types, validation, readback; live update ordering | 1 |
 | 3 | Commands: frame decoder, `Command`, `output`, `status`, `spawn`, `wait`, `try_wait`, `kill`, `signal`, list and reattach (done) | 1 |
-| 4 | Output streams: logs endpoint, demultiplexer, `ChildStdout`/`ChildStderr`, reconnect by offsets, `wait_with_output`, interrupted-run fallback | 3 |
+| 4 | Output streams: logs endpoint, demultiplexer, `ChildStdout`/`ChildStderr`, reconnect by offsets, `wait_with_output` (done) | 3 |
+| 4.5 | Interrupted-run fallback: a run stream that breaks after its first record continues from the logs endpoint and a waiting GET | 4 |
 | 5 | Stdin: `ChildStdin`, offset protocol and retries, `output()` with input | 3 |
 | 6 | Native files: `read`, `write`, `write_files`, `create_dir(_all)`, `open`, `create`, `upload`, `download`; archive encoder | 1, 0b |
 | 7 | Command-backed files: `try_exists`, `metadata`, `read_dir`, `remove_*`, `rename`, `copy`, `set_permissions` | 3, 6 |
@@ -390,9 +400,9 @@ Decisions to settle before or during the PRs they affect; each changes the publi
 
 - Create (1, built): it waits for `running` as Python does. Add an opt-out matching TypeScript?
 - Detached start (3, built): retries only connect failures and `429`, where Python also retries other transport errors and `5xx`. Settled unless the API gains an idempotency key.
-- Interrupted runs (4): `output()` and `status()` return `Error::Interrupted`; the planned fallback continues from the logs endpoint and a waiting GET instead. Keep the variant for when that fallback fails too?
+- Interrupted runs (4.5): `output()` and `status()` return `Error::Interrupted`; the planned fallback continues from the logs endpoint and a waiting GET instead. Keep the variant for when that fallback fails too?
 - Paths (6): `AsRef<str>` as proposed, or `AsRef<Path>` for a closer tokio match?
 - Stdio (4, 5): is omitting `inherit()` acceptable, or should `status()` copy output to the local process as Python's `run_command` does by default? `status()` discards it today.
-- Unread output (4): unbounded buffering as proposed, or a bound with pipe-like backpressure?
+- Unread output (4, built): unbounded buffering for a pipe that is not read while the other is. Add a bound with pipe-like backpressure?
 - Users (10): port the `setpriv` monitor scripts verbatim, or wait for a wire-level user field?
 - API base: the sandbox API is `https://vercel.com/api` while Drives uses `https://api.vercel.com`; confirm both stay.

@@ -10,9 +10,9 @@ Rust SDK for Vercel Sandbox: isolated microVMs for running untrusted code.
 > [release notes](https://github.com/vercel/vercel-rs/releases) before
 > upgrading. Report problems in [GitHub issues](https://github.com/vercel/vercel-rs/issues).
 
-This version manages sandboxes and their sessions and runs commands in them.
-Reading command output while it runs, writing to stdin, and reading and
-writing files are not implemented yet.
+This version manages sandboxes and their sessions, runs commands in them and
+reads their output as it is written. Writing to stdin, and reading and writing
+files, are not implemented yet.
 
 ## Manage sandboxes
 
@@ -84,6 +84,33 @@ async fn run(sandbox: Sandbox) -> vercel_sandbox::Result<()> {
         .spawn()
         .await?;
     child.signal(Signal::Term).await?;
+    println!("{}", child.wait().await?);
+    Ok(())
+}
+```
+
+## Read output as it is written
+
+`child.stdout` and `child.stderr` implement tokio's `AsyncRead` and
+`AsyncBufRead`, and also give chunks directly. Both arrive over one
+connection, so reading only one keeps the other's output in memory: set a
+stream you do not want to `Stdio::null()`.
+
+```rust,no_run
+use tokio::io::AsyncBufReadExt;
+use vercel_sandbox::{Sandbox, Stdio};
+
+async fn run(sandbox: Sandbox) -> Result<(), Box<dyn std::error::Error>> {
+    let mut child = sandbox
+        .command("npm")
+        .args(["run", "build"])
+        .stderr(Stdio::null())
+        .spawn()
+        .await?;
+    let mut lines = child.stdout.take().expect("stdout is piped").lines();
+    while let Some(line) = lines.next_line().await? {
+        println!("{line}");
+    }
     println!("{}", child.wait().await?);
     Ok(())
 }

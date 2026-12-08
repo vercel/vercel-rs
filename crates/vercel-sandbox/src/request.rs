@@ -56,6 +56,9 @@ pub(crate) enum Retries {
     /// failures, which precede sending it, and `429`. For starting a command,
     /// which must not start twice.
     Unsent,
+    /// Nothing: the streamed run, which starts a command with its first
+    /// byte.
+    Never,
 }
 
 pub(crate) struct ApiCall {
@@ -161,25 +164,26 @@ impl SandboxClient {
         serde_json::from_slice(&bytes).map_err(Error::Decode)
     }
 
-    /// Sends `call` once, asking for a command stream with no attempt
-    /// timeout, and returns the response if its status is a success. Its
-    /// body is the caller's to read.
+    /// Sends `call` with its retries, asking for a command stream with no
+    /// attempt timeout, and returns the first successful response, which
+    /// must be a command stream. Its body is the caller's to read.
     pub(crate) async fn open_stream(&self, call: ApiCall) -> Result<reqwest::Response> {
         let credentials = self.credentials().await?;
+        let retries = call.retries;
         let prepared = self.prepare(&credentials, call.no_timeout())?;
-        let mut response = prepared
-            .request(&credentials, COMMAND_STREAM)
-            .header(header::CONNECTION, "close")
-            .send()
-            .await?;
-        let status = response.status();
-        if status.is_success() {
-            return Ok(response);
-        }
-        let body = read_bounded(&mut response)
+        self.inner
+            .retry
+            .run(
+                |_attempt| {
+                    let request = prepared
+                        .request(&credentials, COMMAND_STREAM)
+                        .header(header::CONNECTION, "close");
+                    open_once(request, retries)
+                },
+                |failure: &Failure| failure.decision,
+            )
             .await
-            .map_err(|failure| failure.error)?;
-        Err(ApiError::from_parts(status, response.headers(), &body).into())
+            .map_err(|failure| failure.error)
     }
 
     fn prepare(&self, credentials: &ProjectCredentials, call: ApiCall) -> Result<Prepared> {
@@ -272,6 +276,7 @@ impl Failure {
         let retry = match retries {
             Retries::Transient | Retries::Read => retry::is_transient(&error),
             Retries::Unsent => error.is_connect(),
+            Retries::Never => false,
         };
         Self {
             error: Error::Http(error),
@@ -300,23 +305,66 @@ async fn read_bounded(response: &mut reqwest::Response) -> Result<Vec<u8>, Failu
     Ok(body)
 }
 
+/// Reads a body whose loss is retried only if the request may be repeated
+/// once it has been sent.
+async fn read_body(response: &mut reqwest::Response, retries: Retries) -> Result<Vec<u8>, Failure> {
+    read_bounded(response)
+        .await
+        .map_err(|failure| match retries {
+            Retries::Unsent | Retries::Never => Failure::stop(failure.error),
+            Retries::Transient | Retries::Read => failure,
+        })
+}
+
 async fn send_once(request: reqwest::RequestBuilder, retries: Retries) -> Result<Vec<u8>, Failure> {
     let mut response = request
         .send()
         .await
         .map_err(|err| Failure::transport(err, retries))?;
     let status = response.status();
-    let body = read_bounded(&mut response)
-        .await
-        .map_err(|failure| match retries {
-            Retries::Unsent => Failure::stop(failure.error),
-            Retries::Transient | Retries::Read => failure,
-        })?;
+    let body = read_body(&mut response, retries).await?;
     if status.is_success() {
         return Ok(body);
     }
-    let headers = response.headers();
-    let error = ApiError::from_parts(status, headers, &body);
+    Err(status_failure(status, response.headers(), &body, retries))
+}
+
+/// Sends one attempt at opening a command stream, leaving the body of a
+/// successful response unread.
+async fn open_once(
+    request: reqwest::RequestBuilder,
+    retries: Retries,
+) -> Result<reqwest::Response, Failure> {
+    let mut response = request
+        .send()
+        .await
+        .map_err(|err| Failure::transport(err, retries))?;
+    let status = response.status();
+    if !status.is_success() {
+        let body = read_body(&mut response, retries).await?;
+        return Err(status_failure(status, response.headers(), &body, retries));
+    }
+    let content_type = response
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default();
+    let media_type = content_type.split(';').next().unwrap_or_default().trim();
+    if !media_type.eq_ignore_ascii_case(COMMAND_STREAM) {
+        return Err(Failure::stop(Error::unexpected(format!(
+            "a command stream of type {content_type:?}"
+        ))));
+    }
+    Ok(response)
+}
+
+fn status_failure(
+    status: StatusCode,
+    headers: &HeaderMap,
+    body: &[u8],
+    retries: Retries,
+) -> Failure {
+    let error = ApiError::from_parts(status, headers, body);
     let decision = match retries {
         Retries::Read
             if status == StatusCode::GONE && error.code.as_deref() == Some(STREAM_CLOSED) =>
@@ -324,12 +372,13 @@ async fn send_once(request: reqwest::RequestBuilder, retries: Retries) -> Result
             RetryDecision::Retry
         }
         Retries::Unsent if status != StatusCode::TOO_MANY_REQUESTS => RetryDecision::Stop,
+        Retries::Never => RetryDecision::Stop,
         _ => retry_decision(status, headers),
     };
-    Err(Failure {
+    Failure {
         decision,
         error: error.into(),
-    })
+    }
 }
 
 // @lat: [[sandbox#Wire Protocol#Retries And Timeouts]]
