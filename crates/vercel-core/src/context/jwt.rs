@@ -25,33 +25,29 @@ const STANDARD: GeneralPurpose = GeneralPurpose::new(
 #[derive(Debug)]
 pub(crate) struct NotJwt;
 
-fn decode(payload: &str) -> Option<Map<String, Value>> {
-    let bytes = Zeroizing::new(
-        URL_SAFE
-            .decode(payload)
-            .or_else(|_| STANDARD.decode(payload))
-            .ok()?,
-    );
-    match serde_json::from_slice(&bytes) {
-        Ok(Value::Object(claims)) => Some(claims),
-        _ => None,
-    }
-}
-
-/// The claims in the token's second segment, if they are a JSON object.
-pub(crate) fn claims(token: &Token) -> Option<Map<String, Value>> {
-    decode(token.expose().split('.').nth(1)?)
-}
-
-/// The token's `exp`; `Ok(None)` when it has none, or an out-of-range one.
-pub(crate) fn expires_at(token: &Token) -> Result<Option<SystemTime>, NotJwt> {
+/// The claims in the token's payload segment.
+pub(crate) fn claims(token: &Token) -> Result<Map<String, Value>, NotJwt> {
     let mut parts = token.expose().split('.');
     let (Some(_), Some(payload), Some(_), None) =
         (parts.next(), parts.next(), parts.next(), parts.next())
     else {
         return Err(NotJwt);
     };
-    let claims = decode(payload).ok_or(NotJwt)?;
+    let bytes = Zeroizing::new(
+        URL_SAFE
+            .decode(payload)
+            .or_else(|_| STANDARD.decode(payload))
+            .map_err(|_| NotJwt)?,
+    );
+    match serde_json::from_slice(&bytes) {
+        Ok(Value::Object(claims)) => Ok(claims),
+        _ => Err(NotJwt),
+    }
+}
+
+/// The token's `exp`; `Ok(None)` when it has none, or an out-of-range one.
+pub(crate) fn expires_at(token: &Token) -> Result<Option<SystemTime>, NotJwt> {
+    let claims = claims(token)?;
     Ok(claims
         .get("exp")
         .and_then(Value::as_f64)
@@ -112,8 +108,15 @@ pub(crate) mod tests {
 
     #[test]
     fn rejects_what_is_not_a_jwt() {
-        for token in ["opaque", "a.b$.c", "e30.bm90IGpzb24.sig", "e30.WzFd.sig"] {
-            assert!(expires_at(&Token::from(token)).is_err(), "{token}");
+        for token in [
+            "opaque",
+            "e30.e30",
+            "e30.e30.sig.extra",
+            "a.b$.c",
+            "e30.bm90IGpzb24.sig",
+            "e30.WzFd.sig",
+        ] {
+            assert!(claims(&Token::from(token)).is_err(), "{token}");
         }
     }
 }

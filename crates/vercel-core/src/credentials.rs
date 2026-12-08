@@ -214,7 +214,7 @@ fn claims_scope(token: &Token) -> Option<(String, String)> {
     let Scope {
         owner_id,
         project_id,
-    } = serde_json::from_value(Value::Object(jwt::claims(token)?)).ok()?;
+    } = serde_json::from_value(Value::Object(jwt::claims(token).ok()?)).ok()?;
     Some((owner_id, project_id))
 }
 
