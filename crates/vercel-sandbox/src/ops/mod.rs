@@ -9,14 +9,13 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::future::IntoFuture;
 use std::time::Duration;
 
 use http::{Method, StatusCode};
 use serde::{Serialize, Serializer};
 use serde_json::{Map, Value};
 use vercel_core::credentials::ProjectCredentials;
-use vercel_core::token::BoxFuture;
+use vercel_core::into_future;
 use vercel_drives::DriveMount;
 
 use crate::handle::{extend_session, fetch_session};
@@ -27,20 +26,6 @@ use crate::{
     Sandbox, SandboxClient, SandboxInfo, Session, SessionPage, SessionPages, SortBy, SortOrder,
     Source, Status, mounts,
 };
-
-/// `IntoFuture` through the builder's `send()`, boxed so it is nameable.
-macro_rules! into_future {
-    ($name:ident -> $output:ty) => {
-        impl IntoFuture for $name {
-            type Output = Result<$output>;
-            type IntoFuture = BoxFuture<'static, Result<$output>>;
-
-            fn into_future(self) -> Self::IntoFuture {
-                Box::pin(self.send())
-            }
-        }
-    };
-}
 
 /// The configuration a sandbox can be created, forked or updated with.
 ///
@@ -409,7 +394,7 @@ impl CreateRequest {
     }
 }
 
-into_future!(CreateRequest -> Sandbox);
+into_future!(CreateRequest => Sandbox);
 
 /// Returns a sandbox, creating it if needed. Created by
 /// [`SandboxClient::get_or_create`].
@@ -478,7 +463,7 @@ impl GetOrCreateRequest {
     }
 }
 
-into_future!(GetOrCreateRequest -> GetOrCreateSandbox);
+into_future!(GetOrCreateRequest => GetOrCreateSandbox);
 
 /// Forks a sandbox. Created by [`SandboxClient::fork`].
 #[derive(Clone, Debug)]
@@ -541,7 +526,7 @@ impl ForkRequest {
     }
 }
 
-into_future!(ForkRequest -> Sandbox);
+into_future!(ForkRequest => Sandbox);
 
 /// Looks a sandbox up by name. Created by [`SandboxClient::get`].
 #[derive(Clone, Debug)]
@@ -563,7 +548,7 @@ impl GetRequest {
     }
 }
 
-into_future!(GetRequest -> Sandbox);
+into_future!(GetRequest => Sandbox);
 
 /// Looks a sandbox up by name and resumes it. Created by
 /// [`SandboxClient::resume`].
@@ -589,7 +574,7 @@ impl ResumeRequest {
     }
 }
 
-into_future!(ResumeRequest -> Sandbox);
+into_future!(ResumeRequest => Sandbox);
 
 /// Looks a session up by id. Created by [`SandboxClient::session`].
 #[derive(Clone, Debug)]
@@ -611,7 +596,7 @@ impl GetSessionRequest {
     }
 }
 
-into_future!(GetSessionRequest -> Session);
+into_future!(GetSessionRequest => Session);
 
 fn page_size(limit: u32) -> Result<String> {
     if !(1..=SandboxClient::MAX_PAGE_SIZE).contains(&limit) {
@@ -765,7 +750,7 @@ impl ListRequest {
     }
 }
 
-into_future!(ListRequest -> ListPage);
+into_future!(ListRequest => ListPage);
 
 /// Lists sessions. Created by [`SandboxClient::sessions`] and
 /// [`Sandbox::sessions`].
@@ -861,7 +846,7 @@ impl ListSessionsRequest {
     }
 }
 
-into_future!(ListSessionsRequest -> SessionPage);
+into_future!(ListSessionsRequest => SessionPage);
 
 /// Changes a sandbox's configuration. Created by [`Sandbox::update`].
 ///
@@ -947,7 +932,7 @@ impl UpdateRequest {
     }
 }
 
-into_future!(UpdateRequest -> SandboxInfo);
+into_future!(UpdateRequest => SandboxInfo);
 
 /// A live change failed only because its session is ending, which the
 /// saved configuration does not depend on: any `410`, or `422
@@ -1000,4 +985,4 @@ impl DeleteRequest {
     }
 }
 
-into_future!(DeleteRequest -> SandboxInfo);
+into_future!(DeleteRequest => SandboxInfo);

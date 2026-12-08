@@ -26,6 +26,25 @@ use crate::{Error, Result};
 /// object-safe without an extra proc-macro dependency.
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
+/// Implements `IntoFuture` for request builders by boxing `send()`, so the
+/// future type is nameable and stays `Send + 'static`. `crate::Result` is the
+/// invoking crate's.
+#[doc(hidden)]
+#[macro_export]
+#[allow(clippy::crate_in_macro_def)]
+macro_rules! into_future {
+    ($($request:ty => $output:ty),* $(,)?) => {$(
+        impl ::std::future::IntoFuture for $request {
+            type Output = crate::Result<$output>;
+            type IntoFuture = $crate::token::BoxFuture<'static, crate::Result<$output>>;
+
+            fn into_future(self) -> Self::IntoFuture {
+                Box::pin(self.send())
+            }
+        }
+    )*};
+}
+
 /// A bearer token.
 ///
 /// - Cheap to clone: clones share one allocation.

@@ -6,11 +6,9 @@
 //!
 //! Only builders live here; everything they return is at the crate root.
 
-use std::future::IntoFuture;
-
 use http::{Method, StatusCode};
 use serde_json::{Map, Value};
-use vercel_core::token::BoxFuture;
+use vercel_core::into_future;
 
 use crate::request::{ApiCall, ProjectIn, check_name};
 use crate::types::{DriveResponse, DrivesResponse};
@@ -18,20 +16,6 @@ use crate::{
     Drive, DriveClient, Error, GetOrCreateDrive, ListDrives, ListPage, ListPages, Region, Result,
     SortBy, SortOrder,
 };
-
-/// `IntoFuture` through the builder's `send()`, boxed so it is nameable.
-macro_rules! into_future {
-    ($name:ident -> $output:ty) => {
-        impl IntoFuture for $name {
-            type Output = Result<$output>;
-            type IntoFuture = BoxFuture<'static, Result<$output>>;
-
-            fn into_future(self) -> Self::IntoFuture {
-                Box::pin(self.send())
-            }
-        }
-    };
-}
 
 /// Looks a Drive up by name or id. Created by [`DriveClient::get`].
 #[derive(Clone, Debug)]
@@ -55,7 +39,7 @@ impl GetRequest {
     }
 }
 
-into_future!(GetRequest -> Drive);
+into_future!(GetRequest => Drive);
 
 /// Returns a Drive, creating it if needed. Created by
 /// [`DriveClient::get_or_create`].
@@ -119,7 +103,7 @@ impl GetOrCreateRequest {
     }
 }
 
-into_future!(GetOrCreateRequest -> GetOrCreateDrive);
+into_future!(GetOrCreateRequest => GetOrCreateDrive);
 
 /// Forks a Drive. Created by [`DriveClient::fork`].
 #[derive(Clone, Debug)]
@@ -151,7 +135,7 @@ impl ForkRequest {
     }
 }
 
-into_future!(ForkRequest -> Drive);
+into_future!(ForkRequest => Drive);
 
 /// Deletes a Drive by name. Created by [`DriveClient::delete`].
 #[derive(Clone, Debug)]
@@ -175,7 +159,7 @@ impl DeleteRequest {
     }
 }
 
-into_future!(DeleteRequest -> Drive);
+into_future!(DeleteRequest => Drive);
 
 /// Lists the project's Drives. Created by [`DriveClient::list`].
 ///
@@ -305,4 +289,4 @@ impl ListRequest {
     }
 }
 
-into_future!(ListRequest -> ListPage);
+into_future!(ListRequest => ListPage);
