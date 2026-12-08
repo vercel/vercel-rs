@@ -8,7 +8,7 @@ The first milestone ships only Vercel Blob: [[architecture#Crates#vercel-core]],
 
 Other Vercel services offered by other-language SDKs (cache, functions, projects/deployments API, sandbox, queue, workflow, connect) are deferred. Every SDK client is configured from one shared [[architecture#Crates#vercel-core#Context]]: the environment snapshot, the connection pool, the request being handled and the OIDC token they lead to. OIDC token verification is deferred. vercel-drives manages Drives ([[drives]]), the persistent filesystems sandboxes mount. Blob uses the context's OIDC token with `BLOB_STORE_ID`, or a read-write token ([[blob#Authentication]]).
 
-Sandbox is in planning: [[sandbox]] collects the wire protocol from the TypeScript and Python SDKs and a proposed crate shape. No sandbox crate exists yet.
+vercel-sandbox manages sandboxes and their sessions ([[sandbox]]); commands, files, snapshots and PTYs follow the plan there.
 
 ## Workspace Layout
 
@@ -27,6 +27,7 @@ vercel-rs/
     │   └── examples/     # one small runnable program per feature area
     ├── vercel-drives/    # Drives SDK (async + `blocking` feature)
     ├── vercel-oidc/      # OIDC token exchange
+    ├── vercel-sandbox/   # Sandbox SDK (async; lifecycle so far)
     └── vercel/           # facade, re-exports behind features
 ```
 
@@ -51,6 +52,7 @@ It owns the [[portability#TLS]] decisions so every service crate inherits the sa
 - `context`: [[architecture#Crates#vercel-core#Context]], what every SDK client is configured from.
 - `env`: [[crates/vercel-core/src/env.rs#token]] and [[crates/vercel-core/src/env.rs#is_set]] read the environment without leaving secret copies; [[crates/vercel-core/src/env.rs#Env]] is the shared snapshot ([[architecture#Crates#vercel-core#Environment Snapshot]]).
 - `region`: [[crates/vercel-core/src/region.rs#Region]], where a service places a new resource (a Drive, a sandbox); `resolve` turns `Region::Current` into `VERCEL_REGION` from the context's environment.
+- `pages`: [[crates/vercel-core/src/pages.rs#Pages]] and [[crates/vercel-core/src/pages.rs#Items]], the streams behind every `list`. A service crate implements [[crates/vercel-core/src/pages.rs#PageRequest]] (and [[crates/vercel-core/src/pages.rs#ItemPageRequest]] for an item stream) on its list builder and names the streams with type aliases (`ListPages`, `ListDrives`, `ListSandboxes`); the crate decides when a page is the last.
 - `agent`: [[crates/vercel-core/src/agent.rs#detect_agent_name]] mirrors `@vercel/detect-agent`, reading values only of non-secret variables.
 
 vercel-core holds no global state: there is no process-wide pool. Blocking clients share the pool of a [[architecture#Crates#vercel-core#Blocking Context]], built on that context's runtime, so pooled connections never outlive the runtime that drives them.
@@ -170,7 +172,7 @@ Modules:
 - `client`: [[crates/vercel-blob/src/client.rs#BlobClient]] and [[crates/vercel-blob/src/client.rs#BlobClientBuilder]]; non-secret env settings are read once at build ([[blob#Client Configuration]]).
 - `request`: the one path every API call takes: headers, request id, retries through [[crates/vercel-core/src/retry.rs#RetryPolicy#run]], bounded body reads, JSON decoding.
 - `ops/`: only request builders, one per operation (put, head, list, delete, copy, create_folder, get, multipart create/upload/complete), each with `send()` and `IntoFuture`. One setter schema generates async upload setters and blocking forwards, including resumed uploads.
-- `blob_ref` ([[crates/vercel-blob/src/blob_ref.rs#BlobRef]]), `download` (`GetBlob`, `BodyStream`, `save_to`), `pages` (`ListPages`), `multipart` (`MultipartUpload`).
+- `blob_ref` ([[crates/vercel-blob/src/blob_ref.rs#BlobRef]]), `download` (`GetBlob`, `BodyStream`, `save_to`), `pages` (`ListPages`, an alias of core's `Pages`), `multipart` (`MultipartUpload`).
 - `upload`: the shared multipart engine (source-driven bounded driver, part regrouping, file and stream sources) and `StreamBody`, the lock-free streaming request body.
 - `blocking/` (feature `blocking`): the synchronous mirror on a per-client runtime thread ([[runtime#Blocking API]]).
 - `error`: [[crates/vercel-blob/src/error.rs#Error]], one variant per Blob error code ([[blob#Errors]]).
@@ -191,10 +193,22 @@ The Vercel Drives SDK, behaviour in [[drives]]. It lives in `crates/vercel-drive
 
 - `client`: [[crates/vercel-drives/src/client.rs#DriveClient]] and its builder (API URL, credentials, timeout, retry, default region).
 - `request`: the one path every call takes: credentials once per operation, team and project scope, retries through [[crates/vercel-core/src/retry.rs#RetryPolicy#run]], bounded body reads (1 MiB), JSON decoding.
-- `ops`: one request builder per operation (`get`, `get_or_create`, `fork`, `delete`, `list`), each with `send()` and `IntoFuture`; `pages` has the `ListPages` and `ListDrives` streams (built with `try_unfold`).
+- `ops`: one request builder per operation (`get`, `get_or_create`, `fork`, `delete`, `list`), each with `send()` and `IntoFuture`; `pages` names the `ListPages` and `ListDrives` streams, aliases of core's ([[architecture#Crates#vercel-core]]).
 - `credentials`: `DriveCredentials` and their providers, aliases and re-exports of core's [[architecture#Crates#vercel-core#Project Credentials]] ([[drives#Authentication]]). `types`: `Drive`, `GetOrCreateDrive`, `ListPage`, `SortBy`/`SortOrder`, `DriveMount`/`MountMode`; core's `Region` is re-exported. `error`: one `Error` enum.
 
-It is a crate of its own, not part of a future sandbox crate, as in vercel-py and TypeScript: Drives are managed without a sandbox, and the sandbox crate will depend on it for mounts. Example: `manage`. It has `publish = false` until the crates.io token covers its name.
+It is a crate of its own, not part of the sandbox crate, as in vercel-py and TypeScript: Drives are managed without a sandbox, and vercel-sandbox depends on it for mounts. Example: `manage`. It has `publish = false` until the crates.io token covers its name.
+
+### vercel-sandbox
+
+The Vercel Sandbox SDK, behaviour and plan in [[sandbox]]. It lives in `crates/vercel-sandbox`, is imported as `vercel_sandbox`, and so far covers sandbox and session lifecycle.
+
+- `client`: [[crates/vercel-sandbox/src/client.rs#SandboxClient]] and its builder (API URL, credentials, timeout, retry, default region). Credentials are core's [[architecture#Crates#vercel-core#Project Credentials]] under their own names.
+- `request`: the one path every call takes, as in vercel-drives, with the project where each endpoint wants it (`projectId`, `project`, the body, or nowhere) and a 4 MiB response cap.
+- `handle`: the [[crates/vercel-sandbox/src/handle.rs#Sandbox]] and [[crates/vercel-sandbox/src/handle.rs#Session]] handles, the resume lock and the boot poll ([[sandbox#Rust Design#Lifecycle]]).
+- `ops`: request builders (`create`, `fork`, `get`, `resume`, `get_or_create`, `list`, `session`, `sessions`, `update`, `delete`), each with `send()` and `IntoFuture`; `pages` names the page and item streams for both listings, aliases of core's.
+- `mounts`: validates and serializes Drive mounts. `types`: `SandboxInfo`, `SessionInfo`, `Status`, `StopReason`, `Route`, `Mount`, `Source`/`GitSource`, `SortBy`/`SortOrder`. `error`: one `Error` enum.
+
+It takes vercel-core's [[crates/vercel-core/src/region.rs#Region]], re-exported as `vercel_sandbox::Region`. It depends on vercel-drives for [[crates/vercel-drives/src/types.rs#DriveMount]], and re-exports that crate as `vercel_sandbox::vercel_drives` rather than its items. `request`'s retry classifier and bounded read duplicate vercel-drives'; they move to core when a third crate needs them. There is no blocking mirror yet, and it has `publish = false`.
 
 ### vercel-oidc
 
@@ -204,7 +218,7 @@ It lives in `crates/vercel-oidc` and is imported as `vercel_oidc`. No service cr
 
 ### vercel facade
 
-The `vercel` crate re-exports service crates behind cargo features (`blob`, default, `drives` and `oidc`), so users can depend on one crate and pick services.
+The `vercel` crate re-exports service crates behind cargo features (`blob`, default, `drives`, `oidc` and `sandbox`), so users can depend on one crate and pick services.
 
 It currently has `publish = false`: initial [[releases]] ship only vercel-core and vercel-blob. The facade remains available inside the workspace until its publication is explicitly enabled.
 

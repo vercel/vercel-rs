@@ -17,6 +17,7 @@ so builds only compile what they use.
 | `blob-blocking` | | Vercel Blob's synchronous API |
 | `drives` | | Vercel Drives: persistent filesystems that sandboxes mount |
 | `oidc` | | [Vercel OIDC](https://vercel.com/docs/oidc) token exchange |
+| `sandbox` | | Vercel Sandbox: isolated microVMs for running untrusted code |
 
 ```rust,no_run
 # async fn run() -> vercel::blob::Result<()> {

@@ -615,3 +615,91 @@ Guards that keep what users see on crates.io and docs.rs consistent with the rel
 ### Prerelease docs carry the experimental notice
 
 While the shared workspace version is a prerelease, every README, crate-root doc and Cargo `description` says "experimental alpha"; on a stable version none of them may, so promotion must remove it ([[releases#Experimental Notice]]).
+
+## vercel-sandbox
+
+Wire-level tests of the Sandbox client against a scripted local Sandbox API; behaviour follows [[sandbox]].
+
+### Get decodes the sandbox, its session and routes
+
+`get` sends `teamId`, `projectId` and `resume=false` with a bearer token, the SDK user agent and no body, and decodes the sandbox, its session and routes; fields the sandbox leaves out come from its session.
+
+Names are percent-encoded as one segment, and a missing sandbox is a `404` that keeps its code and message. A session in the reply that is not the sandbox's current one is not attached.
+
+### Create sends the sandbox wire format
+
+`create` posts every option under its wire name to `/v3/sandboxes` with `projectId` in the body and only `teamId` in the query, and polls a pending sandbox until it runs.
+
+`Debug` of a request prints neither environment values nor Git passwords.
+
+### Creation fails unless the sandbox runs
+
+A new sandbox that reaches `failed` is `NotRunning` with that status; an unknown status, or a response without a sandbox, is `UnexpectedResponse`.
+
+### Get or create recreates a sandbox with a lost snapshot
+
+An existing sandbox is returned, resumed unless asked not to; `404` creates it; `410 snapshot_not_found` deletes it (a `404` there is fine) and creates it; invalid options fail before the delete ([[sandbox#Wire Protocol#Errors And Lifecycle]]).
+
+### Forks never inherit mounts
+
+`fork` posts to `/{source}/fork` with the project in the query and always sends `mounts`, empty unless set, with only the overrides that were given.
+
+### Mounts are checked before sending
+
+Relative, root, `..`, reserved, overlapping or repeated paths, a Drive mounted twice, more than four Drives, another project's Drive and mismatched regions fail as `InvalidInput` with no request; sibling paths sharing a prefix are fine.
+
+### Regions are sent only when requested
+
+The call's region beats the client's; `Region::Current` sends `VERCEL_REGION` or nothing; the client's default applies to create and fork but never to update.
+
+### Listings follow the cursor
+
+`list().sandboxes()` sends nothing until polled, scopes with `project`, repeats limit and sort on every page and stops at an empty page; a prefix defaults to name order and a tag to creation order, and other combinations are refused.
+
+### Sessions are listed and fetched by id
+
+`session(id)` percent-encodes the id and sends only `teamId`; `sessions()` filters by sandbox name and order; unknown stop reasons are kept; a reply about another session is refused.
+
+### A stopped sandbox is resumed once
+
+A sandbox operation whose session is gone resumes the sandbox and runs once more on the new session, which every clone then sees; a second failure is returned; a `Session` handle never resumes ([[sandbox#Rust Design#Lifecycle]]).
+
+`session()` always asks the API with `resume=true` and returns the session in the reply. After a stop, the next operation resumes first instead of trying the ended session.
+
+### Concurrent callers share one resume
+
+Callers that need a resume at the same time send one `resume=true` request between them; when a resume fails, each waiting caller makes its own attempt in turn.
+
+The scripted reply is held until the other callers have been refused, so the callers overlap however the test is scheduled.
+
+### An abandoned resume is not handed on
+
+When the caller making a resume is cancelled, its request is dropped: the next call sends a new `resume=true` request instead of taking the old one's result, which may describe a session that has since stopped.
+
+### Stop keeps what the response leaves out
+
+`stop` posts `{}` to the current session and records the stopped session, whose status becomes the sandbox's even when the reply has only the session.
+
+A reply with the sandbox keeps the known routes and mounts; a reply about another session is refused.
+
+### Update extends a running session first
+
+A longer time limit extends the running session by the difference before the `PATCH`; `clear_network_id` sends `null` and `clear_mounts` `{}`; the sandbox-only reply keeps what is known from the session.
+
+A status in the reply beats the remembered session's. The last of `network_id` and `clear_network_id` wins. A session that is ending does not block the save, other failures do; a stopped sandbox is not resumed.
+
+### Delete keeps orphan snapshots unless asked
+
+`delete` sends no body and `deleteOrphanSnapshots=true` only when asked; the reply replaces what the handle knew, so the session and routes are gone.
+
+### Session-gone errors are told from other failures
+
+Any `410` except `sandbox_stream_closed`, and the codes `sandbox_stopped`, `sandbox_stopping` and `sandbox_snapshotting` on any status, are `is_session_gone`; errors keep their status, code and message.
+
+### Transient sandbox failures are retried twice
+
+`500`, `503` and `429` succeed on the third attempt, mutations included; a `Retry-After` above 20 s and a malformed success are not retried.
+
+### Sandbox futures are Send and 'static
+
+Client, sandbox and session futures can be `tokio::spawn`ed after their handles are dropped ([[api-design#Rust Idioms]]).

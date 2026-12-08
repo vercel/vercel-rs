@@ -20,6 +20,7 @@
 //! | `blob` | yes | [`blob`]: Vercel Blob object storage (`vercel-blob`) |
 //! | `drives` | | `drives`: Vercel Drives, persistent filesystems for sandboxes (`vercel-drives`) |
 //! | `oidc` | | `oidc`: exchanging Vercel OIDC tokens for other audiences (`vercel-oidc`) |
+//! | `sandbox` | | `sandbox`: Vercel Sandbox, isolated microVMs (`vercel-sandbox`) |
 //!
 //! TLS, compression and protocol features (`rustls-aws-lc-rs`, `rustls-ring`,
 //! `native-roots`, `webpki-roots`, `compression`, `http2`, `hickory-dns`,
@@ -49,6 +50,10 @@ pub use vercel_drives as drives;
 /// Vercel OIDC: exchanging tokens for other audiences.
 #[cfg(feature = "oidc")]
 pub use vercel_oidc as oidc;
+
+/// Vercel Sandbox: isolated microVMs for running untrusted code.
+#[cfg(feature = "sandbox")]
+pub use vercel_sandbox as sandbox;
 
 /// The README's examples compile.
 #[cfg(all(doctest, feature = "blob"))]

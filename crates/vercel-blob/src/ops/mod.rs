@@ -78,22 +78,7 @@ fn flag(value: bool) -> HeaderValue {
     HeaderValue::from_static(if value { "1" } else { "0" })
 }
 
-/// Implements `IntoFuture` for request builders by boxing `send()`, so the
-/// future type is nameable and stays `Send + 'static`.
-macro_rules! into_future {
-    ($($request:ty => $output:ty),* $(,)?) => {$(
-        impl std::future::IntoFuture for $request {
-            type Output = crate::Result<$output>;
-            type IntoFuture = vercel_core::token::BoxFuture<'static, crate::Result<$output>>;
-
-            fn into_future(self) -> Self::IntoFuture {
-                Box::pin(self.send())
-            }
-        }
-    )*};
-}
-
-into_future!(
+vercel_core::into_future!(
     PutRequest => crate::PutBlob,
     PutFileRequest => crate::PutBlob,
     PutStreamRequest => crate::PutBlob,

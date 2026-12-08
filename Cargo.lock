@@ -2015,6 +2015,7 @@ dependencies = [
  "vercel-core",
  "vercel-drives",
  "vercel-oidc",
+ "vercel-sandbox",
 ]
 
 [[package]]
@@ -2055,6 +2056,7 @@ dependencies = [
  "backon",
  "base64",
  "bytes",
+ "futures-core",
  "http",
  "http-body",
  "http-body-util",
@@ -2084,7 +2086,6 @@ dependencies = [
  "base64",
  "bytes",
  "futures-core",
- "futures-util",
  "http",
  "http-body-util",
  "hyper",
@@ -2112,6 +2113,26 @@ dependencies = [
  "serde_json",
  "tokio",
  "vercel-core",
+]
+
+[[package]]
+name = "vercel-sandbox"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "bytes",
+ "futures-core",
+ "futures-util",
+ "http",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "vercel-core",
+ "vercel-drives",
 ]
 
 [[package]]

@@ -29,7 +29,6 @@ system-proxy = ["vercel-core/system-proxy"]
 
 [dependencies]
 futures-core.workspace = true
-futures-util.workspace = true
 http.workspace = true
 reqwest.workspace = true
 serde.workspace = true

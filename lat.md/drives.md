@@ -21,7 +21,7 @@ The public Drives API lives under `<api_url>/v1/drives` (default `https://api.ve
 - Names are one percent-encoded path segment. Names that are empty, `.` or `..` after trimming are refused before sending ([[tests#vercel-drives#Names are one path segment]]), since URL resolution would send them to another route.
 - `list` takes 1–50 per page (`DriveClient::MAX_PAGE_SIZE`). `sortBy` and `sortOrder` are sent together; a `namePrefix` needs `sortBy=name` (descending unless set), and combining it with another order is `InvalidInput`.
 - Pagination follows `pagination.next` and also stops at an empty page, so a cursor that never advances cannot loop.
-- `list().drives()` streams every Drive across pages, as vercel-py's `query_drives` generator and TypeScript's `for await` over `Drive.list()` do; `list().pages()` streams pages, as TypeScript's `.pages()` does. Both are lazy `Stream`s built with `futures_util::stream::try_unfold`; a failed page is the last item.
+- `list().drives()` streams every Drive across pages, as vercel-py's `query_drives` generator and TypeScript's `for await` over `Drive.list()` do; `list().pages()` streams pages, as TypeScript's `.pages()` does. Both are lazy `Stream`s, core's `Items` and `Pages`, with `next_item()` and `next_page()` for use without stream combinators; a failed page is the last item.
 - The snapshot and filesystem routes are private and feature-flagged in the API, and are not implemented, as in vercel-py.
 
 ## Authentication
