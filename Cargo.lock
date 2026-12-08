@@ -2066,6 +2066,7 @@ dependencies = [
  "rustls-native-certs",
  "rustls-platform-verifier",
  "secrecy",
+ "serde",
  "serde_json",
  "tempfile",
  "thiserror",

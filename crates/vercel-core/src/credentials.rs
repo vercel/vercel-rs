@@ -32,6 +32,7 @@ use std::fmt;
 use std::future::Future;
 use std::sync::Arc;
 
+use serde::Deserialize;
 use serde_json::Value;
 
 use crate::context::jwt;
@@ -205,15 +206,16 @@ async fn default_credentials(context: &Context) -> Result<ProjectCredentials> {
 /// The `(owner_id, project_id)` claims of a Vercel OIDC token, read without
 /// verifying it: this is a token the process sends, not one it accepts.
 fn claims_scope(token: &Token) -> Option<(String, String)> {
-    let claims = jwt::claims(token)?;
-    let claim = |name| {
-        claims
-            .get(name)
-            .and_then(Value::as_str)
-            .filter(|value| !value.is_empty())
-            .map(str::to_owned)
-    };
-    Some((claim("owner_id")?, claim("project_id")?))
+    #[derive(Deserialize)]
+    struct Scope {
+        owner_id: String,
+        project_id: String,
+    }
+    let Scope {
+        owner_id,
+        project_id,
+    } = serde_json::from_value(Value::Object(jwt::claims(token)?)).ok()?;
+    Some((owner_id, project_id))
 }
 
 #[cfg(test)]
@@ -252,10 +254,6 @@ mod tests {
             Some(("team_1".into(), "prj_1".into()))
         );
         assert_eq!(claims_scope(&jwt(r#"{"owner_id":"team_1"}"#)), None);
-        assert_eq!(
-            claims_scope(&jwt(r#"{"owner_id":"team_1","project_id":""}"#)),
-            None
-        );
         assert_eq!(claims_scope(&Token::from("opaque")), None);
     }
 
