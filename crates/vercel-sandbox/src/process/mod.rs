@@ -38,8 +38,10 @@ impl Target {
         }
     }
 
-    /// For Sandbox target: run on the current or a resumed session using `Sandbox.with_session()`
-    /// For Session target: run on this session
+    /// Runs `op` on the target's session:
+    /// - a `Sandbox` target: on its current session, or a resumed one, with
+    ///   [`Sandbox::with_session`];
+    /// - a `Session` target: on that session.
     async fn with_session<T, F, Fut>(&self, op: F) -> Result<T>
     where
         F: Fn(String) -> Fut,
