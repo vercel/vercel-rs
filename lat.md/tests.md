@@ -248,10 +248,6 @@ The chain itself is specified in [[tests#vercel-core#Project Credentials]]; this
 
 Operation futures can be `tokio::spawn`ed after the client is dropped ([[api-design#Rust Idioms]]).
 
-### Blocking client mirrors the async API
-
-The blocking client gets or creates, forks, deletes and iterates pages and Drives with the same builders, on a blocking context's runtime.
-
 ## vercel-oidc
 
 Token exchange against a scripted OIDC issuer ([[oidc#Token Exchange]]).

@@ -193,9 +193,8 @@ The Vercel Drives SDK, behaviour in [[drives]]. It lives in `crates/vercel-drive
 - `request`: the one path every call takes: credentials once per operation, team and project scope, retries through [[crates/vercel-core/src/retry.rs#RetryPolicy#run]], bounded body reads (1 MiB), JSON decoding.
 - `ops`: one request builder per operation (`get`, `get_or_create`, `fork`, `delete`, `list`), each with `send()` and `IntoFuture`; `pages` has the `ListPages` and `ListDrives` streams (built with `try_unfold`).
 - `credentials`: `DriveCredentials` and their providers, aliases and re-exports of core's [[architecture#Crates#vercel-core#Project Credentials]] ([[drives#Authentication]]). `types`: `Drive`, `GetOrCreateDrive`, `ListPage`, `SortBy`/`SortOrder`, `DriveMount`/`MountMode`; core's `Region` is re-exported. `error`: one `Error` enum.
-- `blocking` (feature `blocking`): the synchronous mirror.
 
-It is a crate of its own, not part of a future sandbox crate, as in vercel-py and TypeScript: Drives are managed without a sandbox, and the sandbox crate will depend on it for mounts. Examples: `manage` and `manage_blocking` (named apart from Blob's, since workspace examples share one output directory). It has `publish = false` until the crates.io token covers its name.
+It is a crate of its own, not part of a future sandbox crate, as in vercel-py and TypeScript: Drives are managed without a sandbox, and the sandbox crate will depend on it for mounts. Example: `manage`. It has `publish = false` until the crates.io token covers its name.
 
 ### vercel-oidc
 
@@ -209,7 +208,7 @@ The `vercel` crate re-exports service crates behind cargo features (`blob`, defa
 
 It currently has `publish = false`: initial [[releases]] ship only vercel-core and vercel-blob. The facade remains available inside the workspace until its publication is explicitly enabled.
 
-It contains no logic of its own: `vercel::blob` is `vercel_blob`, `vercel::drives` is `vercel_drives`, `vercel::oidc` is `vercel_oidc` and `vercel::core` is `vercel_core`. `blob-blocking` and `drives-blocking` enable the blocking APIs; TLS, compression and protocol features are forwarded to vercel-core.
+It contains no logic of its own: `vercel::blob` is `vercel_blob`, `vercel::drives` is `vercel_drives`, `vercel::oidc` is `vercel_oidc` and `vercel::core` is `vercel_core`. `blob-blocking` enables Blob's blocking API; TLS, compression and protocol features are forwarded to vercel-core.
 
 ## Interface Shape
 

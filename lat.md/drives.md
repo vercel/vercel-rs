@@ -54,7 +54,3 @@ Transport failures, `429` and `5xx` are retried twice, mutations included, match
 [[crates/vercel-drives/src/types.rs#DriveMount]] names a Drive to mount in a sandbox and its [[crates/vercel-drives/src/types.rs#MountMode]]: `read-write` (the default; one sandbox at a time) or a read-only `snapshot`.
 
 `Drive::mount()` and `Drive::snapshot()` keep the Drive's project and region, which a sandbox checks against its own (vercel-py refuses another project's Drive and mixed regions); a mount made from a name has neither. Validating and serializing a mount map (at most four Drives, no overlapping paths) belongs to the sandbox crate.
-
-## Blocking API
-
-`vercel_drives::blocking` (feature `blocking`) mirrors the async client on a [[architecture#Crates#vercel-core#Blocking Context]], with the same names and a synchronous `send()`; `list().pages()` and `list().drives()` are `Iterator`s ([[runtime#Blocking API]]).

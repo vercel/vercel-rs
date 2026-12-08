@@ -135,8 +135,7 @@ jobs:
           cargo clippy -p vercel --all-targets --locked --features blob-blocking -- -D warnings
           cargo clippy -p vercel-drives --all-targets --locked --no-default-features --features rustls-aws-lc-rs,webpki-roots -- -D warnings
           cargo clippy -p vercel-drives --all-targets --locked --no-default-features --features rustls-ring,native-roots,webpki-roots -- -D warnings
-          cargo clippy -p vercel-drives --all-targets --locked --features blocking -- -D warnings
-          cargo clippy -p vercel --all-targets --locked --features drives-blocking -- -D warnings
+          cargo clippy -p vercel --all-targets --locked --features drives -- -D warnings
           cargo clippy -p vercel-oidc --all-targets --locked --no-default-features --features rustls-aws-lc-rs,webpki-roots -- -D warnings
           cargo clippy -p vercel-oidc --all-targets --locked --no-default-features --features rustls-ring,native-roots,webpki-roots -- -D warnings
           cargo clippy -p vercel --all-targets --locked --features oidc -- -D warnings
@@ -146,7 +145,6 @@ jobs:
           cargo doc -p vercel-core --features blocking --no-deps --locked
           cargo doc -p vercel-core --features local-refresh --no-deps --locked
           cargo doc -p vercel-blob --features blocking --no-deps --locked
-          cargo doc -p vercel-drives --features blocking --no-deps --locked
         env:
           RUSTDOCFLAGS: -D warnings
 
@@ -169,9 +167,7 @@ jobs:
       - name: Test (default features)
         run: cargo test --workspace --locked --profile ci
       - name: Test (blocking API)
-        run: |
-          cargo test -p vercel-blob --locked --profile ci --features blocking
-          cargo test -p vercel-drives --locked --profile ci --features blocking
+        run: cargo test -p vercel-blob --locked --profile ci --features blocking
       - name: Test (bundled roots only)
         run: |
           cargo test -p vercel-core --locked --profile ci --no-default-features --features rustls-aws-lc-rs,webpki-roots

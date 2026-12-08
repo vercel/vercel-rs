@@ -19,7 +19,6 @@
 //! |---|---|---|
 //! | `blob` | yes | [`blob`]: Vercel Blob object storage (`vercel-blob`) |
 //! | `drives` | | `drives`: Vercel Drives, persistent filesystems for sandboxes (`vercel-drives`) |
-//! | `drives-blocking` | | the synchronous Drives API |
 //! | `oidc` | | `oidc`: exchanging Vercel OIDC tokens for other audiences (`vercel-oidc`) |
 //!
 //! TLS, compression and protocol features (`rustls-aws-lc-rs`, `rustls-ring`,

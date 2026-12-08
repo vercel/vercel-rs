@@ -66,8 +66,3 @@ fn client(ctx: &Context) -> vercel_drives::Result<DriveClient> {
         .build()
 }
 ```
-
-## Synchronous API
-
-With the `blocking` feature, `vercel_drives::blocking` has the same client and
-builders with a synchronous `send()`.

@@ -21,8 +21,6 @@ blob = ["dep:vercel-blob"]
 # Synchronous Blob API (`vercel::blob::blocking`).
 blob-blocking = ["blob", "vercel-blob/blocking"]
 drives = ["dep:vercel-drives"]
-# Synchronous Drives API (`vercel::drives::blocking`).
-drives-blocking = ["drives", "vercel-drives/blocking"]
 oidc = ["dep:vercel-oidc"]
 
 # --- forwarded to vercel-core (see its docs) --------------------------------

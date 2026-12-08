@@ -71,18 +71,11 @@
 //!
 //! # Features
 //!
-//! | Feature | Default | Effect |
-//! |---|---|---|
-//! | `blocking` | | `blocking`: the synchronous API |
-//!
 //! TLS, compression and protocol features (`rustls-aws-lc-rs`, `rustls-ring`,
 //! `native-roots`, `webpki-roots`, `compression`, `http2`, `hickory-dns`,
 //! `system-proxy`) are forwarded to `vercel-core`.
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
-#[cfg(feature = "blocking")]
-#[cfg_attr(docsrs, doc(cfg(feature = "blocking")))]
-pub mod blocking;
 mod client;
 pub mod credentials;
 mod error;
