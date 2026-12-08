@@ -52,16 +52,20 @@ Entity results require explicit identity and metadata, while neutral collections
 
 ## Connection Pools And Timeouts
 
-The SDK owns no global state. Consumers decide pool sharing and can override timeouts at every level, including on a shared pool.
+The SDK owns no global state. Consumers decide pool sharing and can override timeouts per client and per pool, including on a shared pool.
 
 - **Pools**: the `reqwest::Client` (a connection pool) belongs to the [[architecture#Crates#vercel-core#Context]] the clients are built from, so every client built from one context shares it. The context builds it with the SDK defaults (and its `tls`) when first needed, unless one is injected with `Context::builder().http_client(..)`. Blocking clients share the pool of a [[architecture#Crates#vercel-core#Blocking Context]], built on its runtime, because a pool is bound to the runtime that drives it. [[crates/vercel-core/src/http.rs#builder]] makes building a pool with SDK defaults one line.
 - **Timeouts**, most specific wins:
-  1. per operation, e.g. `client.put(..).timeout(d)`;
+  1. per operation, e.g. `client.put(..).timeout(d)`, only where operations of one client take very different times (Blob's uploads and downloads against its metadata calls);
   2. per SDK client, `BlobClient::builder(&ctx).timeout(d)`;
   3. the pool's own default ([[crates/vercel-core/src/http.rs#DEFAULT_TIMEOUT]], or whatever the consumer configured).
 
+  These bound one HTTP attempt, so a stuck attempt can be retried. A deadline on a whole operation (credential lookup, retries and backoff included) is the caller's: wrap its future in `tokio::time::timeout`, which also cancels the request when it fires; blocking callers set the pool's timeout through `blocking::Context::builder().http_client_builder(..)`. A timed-out mutation may still have been applied.
+
+  vercel-oidc's exchange is the exception to level 2: a fixed 10 s, which a caller needing less wraps in `tokio::time::timeout`.
+
   Levels 1 and 2 are applied with reqwest's per-request timeout, which replaces the pool default in both directions. That is why overrides work on injected and shared pools ([[tests#vercel-core#Per-request timeout overrides pool timeout]]).
-- reqwest cannot unset a pool timeout, only replace it. Requests with a body and downloads replace it with a year-long ceiling and are bounded by inactivity instead ([[blob#Client Configuration#Timeouts]]); bodiless requests keep a total timeout.
+- reqwest cannot unset a pool timeout, only replace it. Blob's requests with a body and its downloads replace it with a year-long ceiling and are bounded by inactivity instead ([[blob#Client Configuration#Timeouts]]); its bodiless requests keep a total timeout. Services whose bodies are small JSON (Drives, the OIDC exchange) keep a total timeout throughout.
 - SDK code applies timeouts per request with `RequestBuilder::timeout`, never by rebuilding the pool, and never adds process-wide clients, pools, caches or `static` mutable state.
 
 ## Retries
@@ -104,4 +108,9 @@ Intentional interface differences from other-language Vercel SDKs, so future wor
 | `onUploadProgress` reports `total = loaded` for streams | `UploadProgress::total` is `Option<u64>`, `None` until a stream ends | The type says the size is unknown |
 | Multipart progress throttled to 150 ms | Every 64 KiB frame reports; callers filter | No timer per upload; filtering is one line |
 | `getDownloadUrl` accepts any URL | `download_url` refuses pathnames and non-Blob hosts | Mistakes fail loudly instead of producing a dead link |
+| vercel-py Drive handles with `fork()`/`delete()` bound to a session | Plain `Drive` values; operations on `DriveClient` take names | Values are cheap to clone and compare; no hidden client in results |
+| vercel-py `Drive.delete()` refreshes the handle and rejects a response for another name | `delete(name)` returns the deleted `Drive` | Nothing to refresh; compare `id` to detect a replacement |
+| `(drive, created)` tuple from `get_or_create_drive` | `GetOrCreateDrive { drive, created }` | Named fields |
+| TS `Drive.list()` awaits the first page and returns it with a paginator (`for await`, `.pages()`, `.toArray()`) | `list()` sends nothing until `.send()`, `.pages()` or `.drives()` is polled; collect with `TryStreamExt::try_collect` | Lazy streams, like every other Rust builder here |
+| `DriveQueryBy*` classes for `query_drives` | `list().sort(SortBy, SortOrder).name_prefix(..)` | Builder setters; a prefix with another order fails as `InvalidInput` |
 | `get(.., { headers })` raw escape hatch | Not offered | Documented as rarely needed and able to override auth; typed setters instead |

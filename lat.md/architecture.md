@@ -6,7 +6,7 @@ vercel-rs is a Cargo workspace of small, focused SDK crates for Vercel services.
 
 The first milestone ships only Vercel Blob: [[architecture#Crates#vercel-core]], [[architecture#Crates#vercel-blob]] and the [[architecture#Crates#vercel facade]]. [[architecture#Crates#vercel-oidc]] (OIDC token exchange) is in the workspace but not yet published.
 
-Other Vercel services offered by other-language SDKs (cache, functions, projects/deployments API, sandbox, queue, workflow, connect) are deferred. Every SDK client is configured from one shared [[architecture#Crates#vercel-core#Context]]: the environment snapshot, the connection pool, the request being handled and the OIDC token they lead to. OIDC token verification is deferred. Blob uses the context's OIDC token with `BLOB_STORE_ID`, or a read-write token ([[blob#Authentication]]).
+Other Vercel services offered by other-language SDKs (cache, functions, projects/deployments API, sandbox, queue, workflow, connect) are deferred. Every SDK client is configured from one shared [[architecture#Crates#vercel-core#Context]]: the environment snapshot, the connection pool, the request being handled and the OIDC token they lead to. OIDC token verification is deferred. vercel-drives manages Drives ([[drives]]), the persistent filesystems sandboxes mount. Blob uses the context's OIDC token with `BLOB_STORE_ID`, or a read-write token ([[blob#Authentication]]).
 
 Sandbox is in planning: [[sandbox]] collects the wire protocol from the TypeScript and Python SDKs and a proposed crate shape. No sandbox crate exists yet.
 
@@ -25,6 +25,7 @@ vercel-rs/
     ├── vercel-blob/      # Blob SDK (async + `blocking` feature)
     │   ├── tests/        # wire-level tests against a scripted local server
     │   └── examples/     # one small runnable program per feature area
+    ├── vercel-drives/    # Drives SDK (async + `blocking` feature)
     ├── vercel-oidc/      # OIDC token exchange
     └── vercel/           # facade, re-exports behind features
 ```
@@ -33,7 +34,7 @@ This mirrors google-cloud-rust (shared `gax` core + per-service crates) and asyn
 
 ## Crates
 
-Each crate has a single responsibility; the dependency graph is `vercel` → `vercel-blob`, `vercel-oidc` → `vercel-core`.
+Each crate has a single responsibility; the dependency graph is `vercel` → `vercel-blob`, `vercel-drives`, `vercel-oidc` → `vercel-core`.
 
 ### vercel-core
 
@@ -46,8 +47,10 @@ It owns the [[portability#TLS]] decisions so every service crate inherits the sa
 - `retry`: [[crates/vercel-core/src/retry.rs#RetryPolicy#run]] drives retries with capped exponential backoff and 0–100% jitter. It is built on `backon`, which stays out of the public API. Services pass only a classifier returning a [[crates/vercel-core/src/retry.rs#RetryDecision]] (stop / retry / retry after a server delay). reqwest's built-in protocol-level retries stay enabled underneath.
 - `token`: [[crates/vercel-core/src/token.rs#Token]] (zeroized on drop, redacted `Debug`; see [[standards#Secrets Handling]]) and [[crates/vercel-core/src/token.rs#TokenProvider]], resolved before every attempt.
 - `error`: [[crates/vercel-core/src/error.rs#Error]] and [[crates/vercel-core/src/error.rs#ApiError]], parsed from Vercel's `{"error": {"code", "message"}}` bodies.
+- `credentials`: [[architecture#Crates#vercel-core#Project Credentials]], a token with the team and project it is for, shared by the project-scoped services.
 - `context`: [[architecture#Crates#vercel-core#Context]], what every SDK client is configured from.
 - `env`: [[crates/vercel-core/src/env.rs#token]] and [[crates/vercel-core/src/env.rs#is_set]] read the environment without leaving secret copies; [[crates/vercel-core/src/env.rs#Env]] is the shared snapshot ([[architecture#Crates#vercel-core#Environment Snapshot]]).
+- `region`: [[crates/vercel-core/src/region.rs#Region]], where a service places a new resource (a Drive, a sandbox); `resolve` turns `Region::Current` into `VERCEL_REGION` from the context's environment.
 - `agent`: [[crates/vercel-core/src/agent.rs#detect_agent_name]] mirrors `@vercel/detect-agent`, reading values only of non-secret variables.
 
 vercel-core holds no global state: there is no process-wide pool. Blocking clients share the pool of a [[architecture#Crates#vercel-core#Blocking Context]], built on that context's runtime, so pooled connections never outlive the runtime that drives them.
@@ -77,7 +80,7 @@ vercel-blob's transfer plumbing (`idle` timeouts, `progress`, `StreamBody`) is s
 
 ##### OIDC Token Chain
 
-`ctx.oidc_token()` finds the Vercel OIDC token, first hit wins; claims are only decoded for their `exp`, because these are tokens the process sends, not ones it accepts.
+`ctx.oidc_token()` finds the Vercel OIDC token, first hit wins; claims are only decoded for their `exp` (and by [[architecture#Crates#vercel-core#Project Credentials]] for the project), because these are tokens the process sends, not ones it accepts.
 
 1. The request's `x-vercel-oidc-token` header, while unexpired.
 2. The file named by `VERCEL_OIDC_TOKEN_FILE` (`oidc_token_file` overrides it), which some runtimes rotate in place.
@@ -141,6 +144,21 @@ Each is left out on purpose, until a consumer needs it.
 - `ctx.context()` is the async context the clients run, and `ctx.runtime()` the runtime they spawn calls onto ([[runtime#Blocking API]]). Clients, their clones and their results keep the runtime alive; its thread exits when the last of them is dropped.
 - It lives in vercel-core so every service crate's blocking API shares one runtime thread, one pool and one deadlock guard, instead of each client starting its own.
 
+#### Project Credentials
+
+[[crates/vercel-core/src/credentials.rs#ProjectCredentials]] is a token with the team and project it is for: what a request to a project-scoped API (Drives, and the planned Sandbox) authenticates with.
+
+[[crates/vercel-core/src/credentials.rs#DefaultCredentials]] resolves them once per operation from the client's context, as vercel-py's `get_credentials` does:
+
+1. The context's OIDC token ([[architecture#Crates#vercel-core#Context#OIDC Token Chain]]), for `VERCEL_PROJECT_ID` and `VERCEL_TEAM_ID` when both are set, else for its `project_id` and `owner_id` claims (read without verification). A token naming neither is `MissingCredentials`, not a fallback.
+2. With no OIDC token, `VERCEL_TOKEN` with both ids.
+
+Anything else is `MissingCredentials`, saying to run `vercel link` and `vercel env pull`, set the three variables, or give the client's builder credentials.
+
+- A [[crates/vercel-core/src/credentials.rs#ProjectCredentialsProvider]] is fixed `ProjectCredentials` or any provider (`credentials::from_fn`), called with the client's context and returning core's `Result`; service crates wrap its errors in their own.
+- It lives in vercel-core so the sandbox crate resolves credentials without depending on vercel-drives for them, as vercel-py's sandbox and Drives packages share one resolver. It is not service-specific logic, and adds no dependency: the claims are read with the `serde_json::Value` decoding the OIDC chain already uses for `exp`.
+- Service crates name the types for their users with aliases and re-exports (`DriveCredentials`), not wrappers, so one provider serves every project-scoped client.
+
 ### vercel-blob
 
 The Vercel Blob SDK. Async-first on tokio with an opt-in `blocking` wrapper; behaviour follows [[blob]].
@@ -167,6 +185,17 @@ Examples, one per feature area so each stays short: `quickstart`, `upload_option
 
 Still planned: see [[blob#Implementation Status]].
 
+### vercel-drives
+
+The Vercel Drives SDK, behaviour in [[drives]]. It lives in `crates/vercel-drives` and is imported as `vercel_drives`.
+
+- `client`: [[crates/vercel-drives/src/client.rs#DriveClient]] and its builder (API URL, credentials, timeout, retry, default region).
+- `request`: the one path every call takes: credentials once per operation, team and project scope, retries through [[crates/vercel-core/src/retry.rs#RetryPolicy#run]], bounded body reads (1 MiB), JSON decoding.
+- `ops`: one request builder per operation (`get`, `get_or_create`, `fork`, `delete`, `list`), each with `send()` and `IntoFuture`; `pages` has the `ListPages` and `ListDrives` streams (built with `try_unfold`).
+- `credentials`: `DriveCredentials` and their providers, aliases and re-exports of core's [[architecture#Crates#vercel-core#Project Credentials]] ([[drives#Authentication]]). `types`: `Drive`, `GetOrCreateDrive`, `ListPage`, `SortBy`/`SortOrder`, `DriveMount`/`MountMode`; core's `Region` is re-exported. `error`: one `Error` enum.
+
+It is a crate of its own, not part of a future sandbox crate, as in vercel-py and TypeScript: Drives are managed without a sandbox, and the sandbox crate will depend on it for mounts. Example: `manage`. It has `publish = false` until the crates.io token covers its name.
+
 ### vercel-oidc
 
 Vercel OIDC for applications: exchanging the context's OIDC token for one with another audience; behaviour follows [[oidc]].
@@ -175,11 +204,11 @@ It lives in `crates/vercel-oidc` and is imported as `vercel_oidc`. No service cr
 
 ### vercel facade
 
-The `vercel` crate re-exports service crates behind cargo features (`blob`, default, and `oidc`), so users can depend on one crate and pick services.
+The `vercel` crate re-exports service crates behind cargo features (`blob`, default, `drives` and `oidc`), so users can depend on one crate and pick services.
 
 It currently has `publish = false`: initial [[releases]] ship only vercel-core and vercel-blob. The facade remains available inside the workspace until its publication is explicitly enabled.
 
-It contains no logic of its own: `vercel::blob` is `vercel_blob`, `vercel::oidc` is `vercel_oidc` and `vercel::core` is `vercel_core`. `blob-blocking` enables the blocking API; TLS, compression and protocol features are forwarded to vercel-core.
+It contains no logic of its own: `vercel::blob` is `vercel_blob`, `vercel::drives` is `vercel_drives`, `vercel::oidc` is `vercel_oidc` and `vercel::core` is `vercel_core`. `blob-blocking` enables Blob's blocking API; TLS, compression and protocol features are forwarded to vercel-core.
 
 ## Interface Shape
 
