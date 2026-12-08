@@ -200,7 +200,7 @@ pub(super) async fn fetch(
         .query("wait", if wait { "true" } else { "false" })
         .retries(Retries::Read);
     if wait {
-        call = call.long();
+        call = call.no_timeout();
     }
     let response: CommandResponse = client.call(call).await?;
     response.into_info()

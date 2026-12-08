@@ -67,7 +67,7 @@ pub(crate) struct ApiCall {
     project_in: ProjectIn,
     retries: Retries,
     /// No attempt timeout, for a call that may wait as long as a command runs.
-    long: bool,
+    no_timeout: bool,
 }
 
 impl ApiCall {
@@ -82,7 +82,7 @@ impl ApiCall {
             body: None,
             project_in: ProjectIn::Nowhere,
             retries: Retries::Transient,
-            long: false,
+            no_timeout: false,
         }
     }
 
@@ -116,8 +116,8 @@ impl ApiCall {
     }
 
     /// Waits as long as the server takes: no attempt timeout.
-    pub(crate) fn long(mut self) -> Self {
-        self.long = true;
+    pub(crate) fn no_timeout(mut self) -> Self {
+        self.no_timeout = true;
         self
     }
 }
@@ -166,7 +166,7 @@ impl SandboxClient {
     /// body is the caller's to read.
     pub(crate) async fn open_stream(&self, call: ApiCall) -> Result<reqwest::Response> {
         let credentials = self.credentials().await?;
-        let prepared = self.prepare(&credentials, call.long())?;
+        let prepared = self.prepare(&credentials, call.no_timeout())?;
         let mut response = prepared
             .request(&credentials, COMMAND_STREAM)
             .header(header::CONNECTION, "close")
@@ -211,7 +211,7 @@ impl SandboxClient {
             .body
             .map(|body| serde_json::to_vec(&body).map_err(Error::Decode))
             .transpose()?;
-        let timeout = match call.long {
+        let timeout = match call.no_timeout {
             true => Some(NO_TIMEOUT),
             false => inner.timeout,
         };
