@@ -20,7 +20,7 @@ use vercel_core::token::BoxFuture;
 use vercel_drives::DriveMount;
 
 use crate::handle::{extend_session, fetch_session};
-use crate::request::{ApiCall, ProjectIn, check_name};
+use crate::request::{ApiCall, check_name};
 use crate::types::{SandboxResponse, SandboxesResponse, SessionsResponse, sandbox_info, to_millis};
 use crate::{
     Error, GetOrCreateSandbox, ListPage, ListPages, ListSandboxes, ListSessions, Region, Result,
@@ -357,9 +357,10 @@ macro_rules! spec_setters {
 async fn create(
     client: SandboxClient,
     credentials: &ProjectCredentials,
-    body: Map<String, Value>,
+    mut body: Map<String, Value>,
 ) -> Result<Sandbox> {
-    let call = ApiCall::new(Method::POST, ["v3", "sandboxes"], ProjectIn::Body).body(body);
+    body.insert("projectId".into(), credentials.project_id().into());
+    let call = ApiCall::new(Method::POST, ["v3", "sandboxes"]).body(body);
     let response: SandboxResponse = client.call_as(credentials, call).await?;
     let info = response.into_info(credentials.project_id())?;
     let info = client.wait_until_running(info).await?;
@@ -465,11 +466,8 @@ impl GetOrCreateRequest {
         let credentials = client.credentials().await?;
         let body = self.spec.body(&client, &credentials, Some(&self.name))?;
         if stale {
-            let call = ApiCall::new(
-                Method::DELETE,
-                ["v2", "sandboxes", &self.name],
-                ProjectIn::Query,
-            );
+            let call =
+                ApiCall::new(Method::DELETE, ["v2", "sandboxes", &self.name]).project_id(None);
             match client.call_as::<Value>(&credentials, call).await {
                 Err(err) if !err.is_not_found() => return Err(err),
                 _ => {}
@@ -533,12 +531,9 @@ impl ForkRequest {
         if let Some(image) = self.image {
             body.insert("image".into(), image.into());
         }
-        let call = ApiCall::new(
-            Method::POST,
-            ["v2", "sandboxes", &self.source, "fork"],
-            ProjectIn::Query,
-        )
-        .body(body);
+        let call = ApiCall::new(Method::POST, ["v2", "sandboxes", &self.source, "fork"])
+            .project_id(None)
+            .body(body);
         let response: SandboxResponse = client.call_as(&credentials, call).await?;
         let info = response.into_info(credentials.project_id())?;
         let info = client.wait_until_running(info).await?;
@@ -710,7 +705,7 @@ impl ListRequest {
     }
 
     fn call(&self) -> Result<ApiCall> {
-        let mut call = ApiCall::new(Method::GET, ["v2", "sandboxes"], ProjectIn::ListQuery);
+        let mut call = ApiCall::new(Method::GET, ["v2", "sandboxes"]).list_project(None);
         if let Some(limit) = self.limit {
             call = call.query("limit", page_size(limit)?);
         }
@@ -828,14 +823,8 @@ impl ListSessionsRequest {
 
     /// Fetches one page.
     pub async fn send(self) -> Result<SessionPage> {
-        let mut call = ApiCall::new(
-            Method::GET,
-            ["v2", "sandboxes", "sessions"],
-            ProjectIn::ListQuery,
-        );
-        if let Some(project) = self.project {
-            call = call.project(project);
-        }
+        let mut call =
+            ApiCall::new(Method::GET, ["v2", "sandboxes", "sessions"]).list_project(self.project);
         if let Some(name) = self.sandbox {
             call = call.query("name", name);
         }
@@ -948,13 +937,9 @@ impl UpdateRequest {
         }
 
         check_name(sandbox.name(), "sandbox name")?;
-        let call = ApiCall::new(
-            Method::PATCH,
-            ["v2", "sandboxes", sandbox.name()],
-            ProjectIn::Query,
-        )
-        .project(sandbox.project_id())
-        .body(body);
+        let call = ApiCall::new(Method::PATCH, ["v2", "sandboxes", sandbox.name()])
+            .project_id(Some(sandbox.project_id().into()))
+            .body(body);
         let response: SandboxResponse = client.call(call).await?;
         let info = response.into_update_of(&sandbox.info())?;
         sandbox.set_info(info.clone());
@@ -1003,12 +988,8 @@ impl DeleteRequest {
     pub async fn send(self) -> Result<SandboxInfo> {
         let sandbox = self.sandbox;
         check_name(sandbox.name(), "sandbox name")?;
-        let mut call = ApiCall::new(
-            Method::DELETE,
-            ["v2", "sandboxes", sandbox.name()],
-            ProjectIn::Query,
-        )
-        .project(sandbox.project_id());
+        let mut call = ApiCall::new(Method::DELETE, ["v2", "sandboxes", sandbox.name()])
+            .project_id(Some(sandbox.project_id().into()));
         if self.delete_orphan_snapshots {
             call = call.query("deleteOrphanSnapshots", "true");
         }

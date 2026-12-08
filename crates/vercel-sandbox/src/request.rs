@@ -20,16 +20,16 @@ const MAX_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
 const MAX_RETRY_AFTER: Duration = Duration::from_secs(20);
 
 /// Where the project a request is scoped to goes. The API is not uniform:
-/// listings take `project`, calls on one sandbox `projectId`, creation a
-/// `projectId` body field, and calls on a session nothing.
-#[derive(Clone, Copy)]
-pub(crate) enum ProjectIn {
+/// listings take `project`, calls on one sandbox `projectId`, and calls on a
+/// session nothing. A query's project is the credentials' own unless one is
+/// given.
+#[derive(Clone)]
+enum ProjectIn {
     Nowhere,
     /// `?projectId=`.
-    Query,
+    Query(Option<String>),
     /// `?project=`.
-    ListQuery,
-    Body,
+    ListQuery(Option<String>),
 }
 
 pub(crate) struct ApiCall {
@@ -39,29 +39,33 @@ pub(crate) struct ApiCall {
     query: Vec<(&'static str, String)>,
     body: Option<Map<String, Value>>,
     project_in: ProjectIn,
-    /// The project of the sandbox the call is for, when it is not the
-    /// credentials' own.
-    project: Option<String>,
 }
 
 impl ApiCall {
     pub(crate) fn new<S: Into<String>>(
         method: Method,
         segments: impl IntoIterator<Item = S>,
-        project_in: ProjectIn,
     ) -> Self {
         Self {
             method,
             segments: segments.into_iter().map(Into::into).collect(),
             query: Vec::new(),
             body: None,
-            project_in,
-            project: None,
+            project_in: ProjectIn::Nowhere,
         }
     }
 
-    pub(crate) fn project(mut self, project: impl Into<String>) -> Self {
-        self.project = Some(project.into());
+    /// Scopes the call to `project` (or the credentials' own) with
+    /// `?projectId=`.
+    pub(crate) fn project_id(mut self, project: Option<String>) -> Self {
+        self.project_in = ProjectIn::Query(project);
+        self
+    }
+
+    /// Scopes a listing to `project` (or the credentials' own) with
+    /// `?project=`.
+    pub(crate) fn list_project(mut self, project: Option<String>) -> Self {
+        self.project_in = ProjectIn::ListQuery(project);
         self
     }
 
@@ -102,7 +106,6 @@ impl SandboxClient {
         call: ApiCall,
     ) -> Result<T> {
         let inner = Arc::clone(&self.inner);
-        let project = call.project.as_deref().unwrap_or(credentials.project_id());
 
         let mut url = inner.api_url.clone();
         if let Ok(mut path) = url.path_segments_mut() {
@@ -111,14 +114,16 @@ impl SandboxClient {
         {
             let mut query = url.query_pairs_mut();
             query.append_pair("teamId", credentials.team_id());
-            match call.project_in {
-                ProjectIn::Query => {
+            match &call.project_in {
+                ProjectIn::Query(project) => {
+                    let project = project.as_deref().unwrap_or(credentials.project_id());
                     query.append_pair("projectId", project);
                 }
-                ProjectIn::ListQuery => {
+                ProjectIn::ListQuery(project) => {
+                    let project = project.as_deref().unwrap_or(credentials.project_id());
                     query.append_pair("project", project);
                 }
-                ProjectIn::Nowhere | ProjectIn::Body => {}
+                ProjectIn::Nowhere => {}
             }
             for (name, value) in &call.query {
                 query.append_pair(name, value);
@@ -126,12 +131,7 @@ impl SandboxClient {
         }
         let body = call
             .body
-            .map(|mut body| {
-                if let ProjectIn::Body = call.project_in {
-                    body.insert("projectId".into(), project.into());
-                }
-                serde_json::to_vec(&body).map_err(Error::Decode)
-            })
+            .map(|body| serde_json::to_vec(&body).map_err(Error::Decode))
             .transpose()?;
         let timeout = inner.timeout;
 

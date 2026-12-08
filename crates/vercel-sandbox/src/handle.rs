@@ -8,7 +8,7 @@ use http::Method;
 use serde_json::{Map, Value};
 
 use crate::ops::{DeleteRequest, ListSessionsRequest, UpdateRequest};
-use crate::request::{ApiCall, ProjectIn, check_name};
+use crate::request::{ApiCall, check_name};
 use crate::types::{SandboxResponse, SessionResponse, WireSandbox, to_millis};
 use crate::{Error, Result, SandboxClient, SandboxInfo, SessionInfo, Status};
 
@@ -274,8 +274,8 @@ impl SandboxClient {
         check_name(name, "sandbox name")?;
         let credentials = self.credentials().await?;
         let project = project.unwrap_or(credentials.project_id());
-        let call = ApiCall::new(Method::GET, ["v2", "sandboxes", name], ProjectIn::Query)
-            .project(project)
+        let call = ApiCall::new(Method::GET, ["v2", "sandboxes", name])
+            .project_id(Some(project.into()))
             .query("resume", if resume { "true" } else { "false" });
         let response: SandboxResponse = self.call_as(&credentials, call).await?;
         response.into_info(project)
@@ -313,7 +313,7 @@ fn session_call(method: Method, id: &str, action: Option<&str>) -> Result<ApiCal
     let segments = ["v2", "sandboxes", "sessions", id]
         .into_iter()
         .chain(action);
-    Ok(ApiCall::new(method, segments, ProjectIn::Nowhere))
+    Ok(ApiCall::new(method, segments))
 }
 
 pub(crate) async fn fetch_session(client: &SandboxClient, id: &str) -> Result<SessionInfo> {
