@@ -38,9 +38,8 @@ impl Target {
         }
     }
 
-    /// Runs `op` on the target's session. A sandbox resumes and runs it once
-    /// more if its session is gone; that error only comes from a response
-    /// status, before a command starts.
+    /// For Sandbox target: run on the current or a resumed session using `Sandbox.with_session()`
+    /// For Session target: run on this session
     async fn with_session<T, F, Fut>(&self, op: F) -> Result<T>
     where
         F: Fn(String) -> Fut,
