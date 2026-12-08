@@ -121,3 +121,9 @@ Intentional interface differences from other-language Vercel SDKs, so future wor
 | vercel-py `Sandbox*` credential classes aliasing the shared ones | `vercel_core::credentials` types used directly | One set of names; nothing sandbox-specific about them |
 | vercel-py `execution_time_limit` and TypeScript `timeout` | `execution_time_limit` | `timeout` on a builder here means an HTTP attempt |
 | `get(.., { headers })` raw escape hatch | Not offered | Documented as rarely needed and able to override auth; typed setters instead |
+| vercel-py `run_command(cmd, args, capture_output=, check=)` returning `CompletedCommand`, and `create_command` returning `Command` | `sbx.command(program).args(..).output()` / `.status()` / `.spawn()`, giving `Output`, `ExitStatus`, `Child` | The shape of `tokio::process`, which Rust users know; `check` is `status.success()` |
+| vercel-py retries the detached command `POST` on transport errors and `5xx` | `spawn()` retries only connect failures and `429` | A lost response must not start a command twice ([[sandbox#Rust Design#Process API]]) |
+| vercel-py `send_signal(int \| str \| Signals)`, `terminate()`, and `kill()` that only sends `SIGKILL` | `signal(Signal)`, `start_kill()`, and `kill()` that also waits | tokio's names; a typed enum of Linux numbers, whatever the client's platform |
+| vercel-py signalling an exited command raises the API's `404` | `Ok(())`, and nothing sent once the exit is known | `std::process::Child::kill` semantics; the command is already gone |
+| `std::process::ExitStatus::code() -> Option<i32>` | `ExitStatus::code() -> i32` | The API always reports a code: 128 + n after a signal |
+| vercel-py `get_command(id)` and `query_commands()` | `child(id)` and `children()` | They return `Child` handles, named as tokio names them |

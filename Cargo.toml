@@ -30,6 +30,10 @@ base64 = { version = "0.23", default-features = false, features = ["alloc"] }
 # Retry loop + exponential backoff with jitter (deps: fastrand, tokio timer).
 backon = { version = "1.6", default-features = false, features = ["std", "tokio-sleep"] }
 bytes = { version = "1", default-features = false, features = ["std"] }
+# CBOR Sequences of Sandbox command streams (serde-based).
+ciborium = { version = "0.2", default-features = false, features = ["std"] }
+# ciborium's header decoder, to size a partly received item.
+ciborium-ll = { version = "0.2", default-features = false, features = ["std"] }
 # Request ids (already in the graph via backon).
 fastrand = { version = "2", default-features = false, features = ["std"] }
 # The public `Stream` trait (already in the graph via hyper).

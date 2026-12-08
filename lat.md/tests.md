@@ -703,3 +703,73 @@ Any `410` except `sandbox_stream_closed`, and the codes `sandbox_stopped`, `sand
 ### Sandbox futures are Send and 'static
 
 Client, sandbox and session futures can be `tokio::spawn`ed after their handles are dropped ([[api-design#Rust Idioms]]).
+
+### Command stream frames are cut at any byte boundary
+
+A run stream decodes to the same items whether it arrives whole, split in two at every byte offset, or one byte at a time; output is kept byte for byte, non-UTF-8 included ([[sandbox#Wire Protocol#Commands]]).
+
+### Command stream truncation is told from malformed data
+
+A stream cut anywhere but between items is `Truncated`; non-arrays, wrong pairs, non-byte output, invalid UTF-8, reserved or stray CBOR bytes and incomplete error records are `UnexpectedResponse`; deep nesting and huge items are refused.
+
+### Command stream output is sized from its headers
+
+A partly received output item waits for the length its headers declare before it is parsed again, so a large item is not re-parsed per chunk; other items are retried as bytes arrive.
+
+### Command stream items of other types and encodings are read
+
+Error records keep their code and message; indefinite lengths, tags, negative types and floats decode; unknown types are reported as such; command records need their required fields.
+
+### Output collects exact bytes over one streamed request
+
+`output()` sends one `POST …/cmd?wait=true&logs=true` with the CBOR accept type, `connection: close` and every option under its wire name, and returns the exit status and exact output.
+
+`status()` and `Session::command` do the same; other content types are refused.
+
+### Run streams must be in order
+
+Output before the first record, an unknown item type, a last record for another command, no record at all, or a last record without an exit code is `UnexpectedResponse`, after one request.
+
+### An interrupted run reports its cause
+
+`Error::Interrupted` passes `code()`, `status()` and `is_timeout()` through to its cause, but never counts as a gone session, so it never resumes a sandbox.
+
+### A run ends at its final record
+
+Once the record with the exit code arrives the stream is not read further, so a cut connection, late output, a third record, an in-band error or a partial item after it does not fail the run.
+
+### A started command is never posted again
+
+A run stream that breaks after its first record (cut, ended, truncated or `sandbox_stream_closed`) is `Interrupted` with the command and session ids. Each case sends one `POST`.
+
+An in-band `sandbox_stopped` is a `Stream` error that does not resume; failures before the first record are returned as is.
+
+### Commands resume a stopped sandbox before they start
+
+A `410 sandbox_stopped` answering a run, spawn or listing on a `Sandbox` resumes it and sends the request once more to the new session; a `Session` returns the error ([[sandbox#Rust Design#Lifecycle]]).
+
+### Spawn starts a command at most once
+
+`spawn()` posts the detached body without `wait` or `logs` and decodes the command; `kill_after` is rounded up to whole milliseconds, at least one; a `500` or a response cut short after `200` is not retried, a `429` is.
+
+### A child waits, signals and keeps its exit code
+
+`try_wait` sends `wait=false`, `wait` long-polls `wait=true`, `signal` and `kill` post Linux signal numbers; once the exit is known nothing more is sent.
+
+Killing an exited command succeeds only if a lookup confirms the exit; a reply about another command is refused.
+
+### A stale response never clears an exit code
+
+A signal response sent while the command still ran, arriving after a concurrent wait recorded the exit, leaves the exit code in place.
+
+### Waiting retries broken reads
+
+`wait` retries `502`, a cut body, `410 sandbox_stream_closed` and `429` up to the client's two retries, gives up after three `504`s, and returns a `404` at once.
+
+### Commands are listed and reattached
+
+`children()` sends `GET …/cmd` and returns a `Child` per command; `child(id)` percent-encodes the id and sends `wait=false`; `Session` does the same without resuming.
+
+### Command futures are Send and 'static
+
+`output`, `status`, `spawn`, `child`, `children`, `try_wait`, `signal`, `kill` and `wait` futures can be `tokio::spawn`ed after their handles are dropped ([[api-design#Rust Idioms]]).

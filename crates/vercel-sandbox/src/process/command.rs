@@ -1,0 +1,436 @@
+//! [`Command`], and running one to completion over one streamed request.
+
+use std::collections::BTreeMap;
+use std::fmt;
+use std::time::Duration;
+
+use http::{Method, header};
+use serde_json::{Map, Value};
+
+use super::frames::{Frame, FrameDecoder};
+use super::types::CommandResponse;
+use super::{Child, CommandInfo, ExitStatus, Output, Target, command_call, is_broken_stream};
+use crate::request::{COMMAND_STREAM, Retries};
+use crate::{Error, Result, SandboxClient};
+
+/// A command to run in a sandbox, shaped like [`tokio::process::Command`].
+///
+/// Created by [`Sandbox::command`](crate::Sandbox::command) or
+/// [`Session::command`](crate::Session::command). Set arguments and options,
+/// then run it with [`output`](Self::output), [`status`](Self::status) or
+/// [`spawn`](Self::spawn); one `Command` can be run any number of times.
+///
+/// ```no_run
+/// # async fn run(sandbox: vercel_sandbox::Sandbox) -> vercel_sandbox::Result<()> {
+/// let output = sandbox
+///     .command("sh")
+///     .args(["-c", "echo $GREETING; ls missing"])
+///     .env("GREETING", "hello")
+///     .output()
+///     .await?;
+/// assert_eq!(output.stdout, b"hello\n");
+/// assert!(!output.status.success());
+/// # Ok(()) }
+/// ```
+///
+/// The program is not run through a shell: to use shell syntax, run `sh`
+/// with `-c` as above.
+///
+/// [`tokio::process::Command`]: https://docs.rs/tokio/latest/tokio/process/struct.Command.html
+#[derive(Clone)]
+pub struct Command {
+    target: Target,
+    program: String,
+    args: Vec<String>,
+    env: BTreeMap<String, String>,
+    cwd: Option<String>,
+    sudo: bool,
+    kill_after: Option<Duration>,
+    output_limit: Option<usize>,
+}
+
+/// Environment values are often secrets: only their names are printed.
+impl fmt::Debug for Command {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Command")
+            .field("target", &self.target)
+            .field("program", &self.program)
+            .field("args", &self.args)
+            .field("env", &self.env.keys().collect::<Vec<_>>())
+            .field("cwd", &self.cwd)
+            .field("sudo", &self.sudo)
+            .field("kill_after", &self.kill_after)
+            .field("output_limit", &self.output_limit)
+            .finish()
+    }
+}
+
+impl Command {
+    pub(crate) fn new(target: Target, program: String) -> Self {
+        Self {
+            target,
+            program,
+            args: Vec::new(),
+            env: BTreeMap::new(),
+            cwd: None,
+            sudo: false,
+            kill_after: None,
+            output_limit: None,
+        }
+    }
+
+    /// Adds an argument.
+    pub fn arg(&mut self, arg: impl Into<String>) -> &mut Self {
+        self.args.push(arg.into());
+        self
+    }
+
+    /// Adds arguments.
+    pub fn args<I, S>(&mut self, args: I) -> &mut Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.args.extend(args.into_iter().map(Into::into));
+        self
+    }
+
+    /// Sets an environment variable, on top of the session's environment.
+    pub fn env(&mut self, key: impl Into<String>, value: impl Into<String>) -> &mut Self {
+        self.env.insert(key.into(), value.into());
+        self
+    }
+
+    /// Sets environment variables, on top of the session's environment.
+    pub fn envs<I, K, V>(&mut self, vars: I) -> &mut Self
+    where
+        I: IntoIterator<Item = (K, V)>,
+        K: Into<String>,
+        V: Into<String>,
+    {
+        self.env
+            .extend(vars.into_iter().map(|(k, v)| (k.into(), v.into())));
+        self
+    }
+
+    /// The directory to run in, instead of the session's
+    /// ([`SessionInfo::cwd`](crate::SessionInfo::cwd)).
+    pub fn current_dir(&mut self, dir: impl Into<String>) -> &mut Self {
+        self.cwd = Some(dir.into());
+        self
+    }
+
+    /// Runs the command as root.
+    pub fn sudo(&mut self, sudo: bool) -> &mut Self {
+        self.sudo = sudo;
+        self
+    }
+
+    /// Has the sandbox kill the command with `SIGKILL` if it is still running
+    /// this long after it started, rounded up to whole milliseconds and at
+    /// least one. The client is not involved: it happens even if nothing
+    /// waits for the command.
+    pub fn kill_after(&mut self, after: Duration) -> &mut Self {
+        self.kill_after = Some(after);
+        self
+    }
+
+    /// Caps what [`output`](Self::output) keeps: once stdout and stderr
+    /// together pass `limit` bytes, it stops reading and fails with
+    /// [`Error::ResponseTooLarge`]. The command is not killed; pair this
+    /// with [`kill_after`](Self::kill_after) to bound how long it runs.
+    /// Output read through [`spawn`](Self::spawn) is not capped.
+    pub fn output_limit(&mut self, limit: usize) -> &mut Self {
+        self.output_limit = Some(limit);
+        self
+    }
+
+    /// Runs the command, waits for it to exit and collects everything it
+    /// writes to stdout and stderr, exactly as written.
+    ///
+    /// All of the output is kept in memory, with no limit unless one is set
+    /// with [`output_limit`](Self::output_limit): for a command that may
+    /// write a lot, set one, use [`status`](Self::status), or redirect its
+    /// output to a file in the sandbox.
+    ///
+    /// This is one request, which streams the output as it is written. If
+    /// it breaks after the command started, the command is not started
+    /// again: the error is [`Error::Interrupted`], and the command may still
+    /// be running.
+    pub fn output(&self) -> impl Future<Output = Result<Output>> + Send + 'static + use<> {
+        let run = self.run(true);
+        async move {
+            let (info, stdout, stderr) = run.await?;
+            Ok(Output::new(status_of(&info)?, stdout, stderr))
+        }
+    }
+
+    /// Runs the command and waits for it to exit, discarding its output.
+    /// Otherwise the same as [`output`](Self::output).
+    pub fn status(&self) -> impl Future<Output = Result<ExitStatus>> + Send + 'static + use<> {
+        let run = self.run(false);
+        async move { status_of(&run.await?.0) }
+    }
+
+    /// Starts the command and returns once it has started.
+    ///
+    /// Nothing stops the command when the [`Child`] is dropped: it runs
+    /// until it exits, is killed, or its session stops.
+    pub fn spawn(&self) -> impl Future<Output = Result<Child>> + Send + 'static + use<> {
+        let target = self.target.clone();
+        let body = self.body(false);
+        async move {
+            let body = body?;
+            let client = target.client().clone();
+            let info = target
+                .with_session(|session| start(client.clone(), session, body.clone()))
+                .await?;
+            Ok(Child::new(client, info))
+        }
+    }
+
+    fn run(
+        &self,
+        capture: bool,
+    ) -> impl Future<Output = Result<(CommandInfo, Vec<u8>, Vec<u8>)>> + Send + 'static + use<>
+    {
+        let target = self.target.clone();
+        let body = self.body(true);
+        let limit = self.output_limit;
+        async move {
+            let body = body?;
+            let client = target.client().clone();
+            target
+                .with_session(|session| run(client.clone(), session, body.clone(), capture, limit))
+                .await
+        }
+    }
+
+    fn body(&self, streamed: bool) -> Result<Map<String, Value>> {
+        if self.program.is_empty() {
+            return Err(Error::invalid_input("the program to run is empty"));
+        }
+        let mut body = Map::new();
+        body.insert("command".into(), self.program.as_str().into());
+        body.insert("args".into(), self.args.clone().into());
+        if let Some(cwd) = &self.cwd {
+            body.insert("cwd".into(), cwd.as_str().into());
+        }
+        if !self.env.is_empty() {
+            let env: Map<String, Value> = self
+                .env
+                .iter()
+                .map(|(key, value)| (key.clone(), Value::from(value.as_str())))
+                .collect();
+            body.insert("env".into(), env.into());
+        }
+        body.insert("sudo".into(), self.sudo.into());
+        if let Some(after) = self.kill_after {
+            let millis = u64::try_from(after.as_nanos().div_ceil(1_000_000)).unwrap_or(u64::MAX);
+            body.insert("timeout".into(), millis.max(1).into());
+        }
+        if streamed {
+            body.insert("wait".into(), true.into());
+            body.insert("logs".into(), true.into());
+        }
+        Ok(body)
+    }
+}
+
+fn status_of(info: &CommandInfo) -> Result<ExitStatus> {
+    info.status()
+        .ok_or_else(|| Error::unexpected("the command's final record has no exit code"))
+}
+
+// @lat: [[sandbox#Wire Protocol#Commands]]
+/// Starts a command without waiting for it. The request is retried only
+/// when it cannot have reached the API, so the command never starts twice.
+async fn start(
+    client: SandboxClient,
+    session: String,
+    body: Map<String, Value>,
+) -> Result<CommandInfo> {
+    let call = command_call(Method::POST, &session, &[])?
+        .body(body)
+        .retries(Retries::Unsent);
+    let response: CommandResponse = client.call(call).await?;
+    response.into_info()
+}
+
+/// Runs a command over the streamed `POST …/cmd?wait=true&logs=true`.
+async fn run(
+    client: SandboxClient,
+    session: String,
+    body: Map<String, Value>,
+    capture: bool,
+    limit: Option<usize>,
+) -> Result<(CommandInfo, Vec<u8>, Vec<u8>)> {
+    let call = command_call(Method::POST, &session, &[])?
+        .query("wait", "true")
+        .query("logs", "true")
+        .body(body);
+    let mut response = client.open_stream(call).await?;
+    let content_type = response
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default();
+    let media_type = content_type.split(';').next().unwrap_or_default().trim();
+    if !media_type.eq_ignore_ascii_case(COMMAND_STREAM) {
+        return Err(Error::unexpected(format!(
+            "a command stream of type {content_type:?}"
+        )));
+    }
+
+    let mut run = Run {
+        capture,
+        limit,
+        ..Run::default()
+    };
+    let mut decoder = FrameDecoder::default();
+    let result = async {
+        while let Some(chunk) = response.chunk().await? {
+            decoder.push(&chunk);
+            while let Some(frame) = decoder.next_frame()? {
+                run.frame(frame)?;
+                if run.last.is_some() {
+                    return Ok(());
+                }
+            }
+        }
+        decoder.finish()
+    }
+    .await;
+    match result.and_then(|()| run.finished()) {
+        Ok(()) => run.into_result(),
+        Err(err) => match run.running() {
+            Some(started) if is_broken_stream(&err) => Err(Error::Interrupted {
+                command_id: started.id.clone(),
+                session_id: started.session_id.clone(),
+                source: Box::new(err),
+            }),
+            _ => Err(err),
+        },
+    }
+}
+
+/// The state of a run stream: its command record, the output, then the
+/// record with the exit code, after which the stream is not read. Anything
+/// out of that order is malformed.
+#[derive(Default)]
+struct Run {
+    capture: bool,
+    limit: Option<usize>,
+    initial: Option<CommandInfo>,
+    last: Option<CommandInfo>,
+    stdout: Vec<u8>,
+    stderr: Vec<u8>,
+}
+
+impl Run {
+    /// The command, once it has started and until it has exited.
+    fn running(&self) -> Option<&CommandInfo> {
+        self.initial.as_ref().filter(|_| self.last.is_none())
+    }
+
+    fn frame(&mut self, frame: Frame) -> Result<()> {
+        let malformed = |what: &str| {
+            Err(Error::unexpected(format!(
+                "malformed command stream: {what}"
+            )))
+        };
+        match frame {
+            Frame::Command(record) => {
+                let info = record.decode()?;
+                match &self.initial {
+                    None => self.initial = Some(info),
+                    Some(initial) => {
+                        if (&info.id, &info.session_id) != (&initial.id, &initial.session_id) {
+                            return Err(Error::unexpected(format!(
+                                "the command stream for {:?} ended with a record for {:?}",
+                                initial.id, info.id
+                            )));
+                        }
+                        self.last = Some(info);
+                    }
+                }
+            }
+            Frame::Stdout(_) | Frame::Stderr(_) if self.initial.is_none() => {
+                return malformed("output before the command record");
+            }
+            Frame::Stdout(data) if self.capture => {
+                self.check_limit(data.len())?;
+                self.stdout.extend_from_slice(&data);
+            }
+            Frame::Stderr(data) if self.capture => {
+                self.check_limit(data.len())?;
+                self.stderr.extend_from_slice(&data);
+            }
+            Frame::Stdout(_) | Frame::Stderr(_) => {}
+            Frame::Error { code, message } => return Err(Error::Stream { code, message }),
+            Frame::Other => return malformed("an item of an unknown type"),
+        }
+        Ok(())
+    }
+
+    fn check_limit(&self, more: usize) -> Result<()> {
+        match self.limit {
+            Some(limit) if self.stdout.len() + self.stderr.len() + more > limit => {
+                Err(Error::ResponseTooLarge { limit })
+            }
+            _ => Ok(()),
+        }
+    }
+
+    fn finished(&self) -> Result<()> {
+        match (&self.initial, &self.last) {
+            (None, _) => Err(Error::unexpected(
+                "the command stream has no command record",
+            )),
+            (Some(_), None) => Err(Error::Truncated(
+                "the command stream ended before the command exited".into(),
+            )),
+            (Some(_), Some(_)) => Ok(()),
+        }
+    }
+
+    fn into_result(self) -> Result<(CommandInfo, Vec<u8>, Vec<u8>)> {
+        let last = self
+            .last
+            .ok_or_else(|| Error::unexpected("the command stream has no final record"))?;
+        Ok((last, self.stdout, self.stderr))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::SystemTime;
+
+    use bytes::Bytes;
+
+    use super::*;
+
+    #[test]
+    fn output_past_the_limit_is_too_large() {
+        let mut run = Run {
+            capture: true,
+            limit: Some(4),
+            initial: Some(CommandInfo {
+                id: "cmd".into(),
+                name: "ls".into(),
+                args: Vec::new(),
+                cwd: "/".into(),
+                session_id: "s".into(),
+                started_at: SystemTime::UNIX_EPOCH,
+                exit_code: None,
+            }),
+            ..Run::default()
+        };
+        run.frame(Frame::Stdout(Bytes::from_static(b"ab"))).unwrap();
+        run.frame(Frame::Stderr(Bytes::from_static(b"cd"))).unwrap();
+        let err = run
+            .frame(Frame::Stdout(Bytes::from_static(b"e")))
+            .unwrap_err();
+        assert!(matches!(err, Error::ResponseTooLarge { limit: 4 }), "{err}");
+    }
+}
