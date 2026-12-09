@@ -161,7 +161,7 @@ A command starts with one `POST …/cmd`. Detached, the response is JSON; with `
 - Observed live: the logs stream delivers output as it is written (about 64 KiB per item for bulk output), ends when the command does, and replays in full for a command that has exited. A signal reaches only the command's own process: while a child it left behind holds its output open, the command stays running, its logs stay open and a waiting `GET` does not return (`sh -c 'sleep 20'` killed at once reports 137 after 20 s; with `exec sleep` at once).
 - A stale response must never clear an exit code already seen.
 - `sudo: true` runs `sudo <command>`, with the command as `sudo`'s child. A signal reaches `sudo`, which passes catchable ones on and stops itself for `SIGSTOP`; a `SIGKILL` or `timeout` ends only `sudo`, and the command runs on, so `kill()` waited forever (observed live 2026-12-09 on Ubuntu 26.04, Arch and Amazon Linux 2023). vercel-sandbox sends a `sudo` command as `setpriv --pdeathsig KILL -- <command> <args…>`, which every managed image has, and takes the wrapper off the `CommandInfo` it reads back, keeping the full argv in a private `wire_argv` shown by `Debug`.
-- Observed live (2026-12-03), for a streamed `spawn()` ([[sandbox#Rust Design#Process API#Planned: streamed spawn]]):
+- Observed live (2026-12-03), of the streamed run and long-held responses:
   - Dropping a run stream after its first record does not stop the command: a silent `sleep` and a command printing every second both ran to exit 0, with no `SIGPIPE`, `SIGHUP` or `SIGTERM`.
   - The streamed run accepts `attachStdin: true`. Stdin written through `…/stdin` appears on the run stream at once, and closing it brings the final record and a clean end.
   - The server closes any response that has sent nothing for 300 to 340 s: a bare TCP close, with no status, in-band error or partial item, and no heartbeat before it. It counts silence, not length: runs printing every 60 s, or once after 300 s, completed after 420 s. `GET …?wait=true` is cut the same way, so a long silent command needs its waits reconnected in a loop.
@@ -343,15 +343,13 @@ How the existing calls in `process/` send requests, decode the run stream and tr
 - **Reads**: `wait()` long-polls (no attempt timeout) and `try_wait()` does not; both retry transport errors, `429`, `5xx` and `410 sandbox_stream_closed` with the client's policy. `children()` uses ordinary retries, as vercel-py does.
 - **Signals**: `signal()` sends nothing once the exit is known; on `404 command_not_found_or_exited` it looks the command up and succeeds if it has exited.
 
-#### Planned: streamed spawn
+#### Detached spawn
 
-`spawn()` could send the streamed run and keep its response, so the usual spawn, read and wait is one request instead of three, with no public API change. Not built: it needs the reconnect path of PR 4.5 first.
+`spawn()` posts the detached form, then reads output from `…/logs` and the exit from a waiting `GET`: three requests, where the streamed run could carry all of it in one. That was considered and decided against.
 
-- **Shape**: `spawn()` returns once the first record arrives, as now. `ChildStdout` and `ChildStderr` read the run stream's frames through the logs demultiplexer; `wait()` reads on to the final record and `try_wait()` checks whether it has arrived. Signals and stdin stay separate requests: both work alongside the run stream (observed live).
-- **Dropping** a `Child` closes the stream; the command keeps running, as a detached one does today (observed live).
-- **Reconnect**: a stream cut after the first record (the 5-minute silence cut, a transport failure, `sandbox_stream_closed`) continues from `…/logs` at the byte offsets already delivered and a waiting `GET`, both looping across further silence cuts without counting them against the retry budget.
-- **Unread output**: today a pipe costs nothing until read, as the logs stream opens lazily; a run stream sends everything from the start. Buffer per pipe up to a bound, then stop reading the socket (the server keeps the logs); `wait()` with full buffers falls back to `GET ?wait=true`. With both pipes null, send `logs: false`.
-- **Retries**: the streamed POST starts the command with its first byte, so only failures that prove nothing was sent are retried, as `spawn()` does now.
+- **What one request saves**: two round trips, next to a command start that takes 200 to 300 ms in the sandbox. Measured live (2026-12-09, `iad1`) with a streaming `read_dir` built over each kind of spawn and against the one-shot `output()`, alternating builds over three rounds of 20 listings of 10, 1,000 and 100,000 entries: no difference outside the 100 to 500 ms the rounds drifted by.
+- **What it costs**: every running child holds its run stream's connection until the command exits or the `Child` and its readers are dropped; under HTTP/2 that is a stream each, against the connection's window and the server's limit on streams. The stream sends output from the start, so unread output needs a per-pipe bound, and `wait()` and `try_wait()` drain the stream into it before falling back to `GET ?wait=true`. Readers, waits and the reconnect each handle two sources. It came to about 600 lines, built and set aside (branch `sully/sandbox-streamed-spawn`).
+- **Revisit** if a caller far from its sandbox's region finds the two round trips matter: nothing in the public API would change.
 
 #### Stdin
 
@@ -468,7 +466,7 @@ A stack of PRs, each usable and tested against a scripted local server like verc
 | 3 | Commands: frame decoder, `Command`, `output`, `status`, `spawn`, `wait`, `try_wait`, `kill`, `signal`, list and reattach (done) | 1 |
 | 4 | Output streams: logs endpoint, demultiplexer, `ChildStdout`/`ChildStderr`, reconnect by offsets, `wait_with_output` (done) | 3 |
 | 4.5 | Interrupted-run fallback: a run stream that breaks after its first record continues from the logs endpoint and a waiting GET; waits and logs reconnect in a loop across the server's 5-minute silence cut, which `wait()` today survives only twice | 4, 0c |
-| 4.6 | Streamed spawn: `spawn()` sends the streamed run and reads output and the exit from it, one request in the usual case ([[sandbox#Rust Design#Process API#Planned: streamed spawn]]); `read_dir` then reads entries as they stream | 4.5, 5 |
+| 4.6 | Streaming `read_dir`: entries are read as the listing arrives from the spawned helper's stdout, so a large directory is never held whole; `spawn()` stays detached ([[sandbox#Rust Design#Process API#Detached spawn]]) | 4, 7 |
 | 5 | Stdin: `ChildStdin`, offset protocol and retries, closing on `wait` (done) | 3 |
 | 6 | Native files: `read`, `write`, `write_files`, `create_dir(_all)`, `open`, `write_from`, `upload`, `download`; archive encoder (done) | 1, 0b |
 | 7 | Command-backed files: `try_exists`, `metadata`, `read_dir`, `remove_*`, `rename`, `copy`, `set_permissions`; `Error::Fs` and `io_error_kind` (done) | 3, 6 |
@@ -489,6 +487,5 @@ Decisions to settle before or during the PRs they affect; each changes the publi
 - Paths (6): `AsRef<str>` as proposed, or `AsRef<Path>` for a closer tokio match?
 - Stdio (4, 5): is omitting `inherit()` acceptable, or should `status()` copy output to the local process as Python's `run_command` does by default? `status()` discards it today.
 - Unread output (4, built): unbounded buffering for a pipe that is not read while the other is. Add a bound with pipe-like backpressure?
-- Streamed spawn (4.6): what bound for unread output, and should `wait()` drain buffered output into memory or switch to `GET ?wait=true` when it is reached?
 - Users (10): port the `setpriv` monitor scripts verbatim, or wait for a wire-level user field?
 - API base: the sandbox API is `https://vercel.com/api` while Drives uses `https://api.vercel.com`; confirm both stay.
