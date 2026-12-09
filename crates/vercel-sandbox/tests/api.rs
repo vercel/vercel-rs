@@ -1558,8 +1558,8 @@ async fn output_collects_exact_bytes_over_one_streamed_request() {
     assert_eq!(
         run.body,
         json!({
-            "command": "sh",
-            "args": ["-c", "work", "x"],
+            "command": "setpriv",
+            "args": ["--pdeathsig", "KILL", "--", "sh", "-c", "work", "x"],
             "cwd": "/tmp",
             "env": { "TOKEN": "secret", "A": "1" },
             "sudo": true,
@@ -2008,13 +2008,18 @@ async fn waiting_retries_broken_reads() {
 #[tokio::test]
 async fn commands_are_listed_and_reattached() {
     let (api, sandbox) = sandbox_api(|request, _| match request.path.as_str() {
-        CMD => reply(
-            200,
-            json!({ "commands": [
-                command_json("cmd_1", "sbx_1", None)["command"],
-                command_json("cmd_2", "sbx_1", Some(0))["command"],
-            ] }),
-        ),
+        CMD => {
+            let mut sudo = command_json("cmd_2", "sbx_1", Some(0))["command"].clone();
+            sudo["name"] = "setpriv".into();
+            sudo["args"] = json!(["--pdeathsig", "KILL", "--", "sleep", "60"]);
+            let mut plain = command_json("cmd_3", "sbx_1", Some(0))["command"].clone();
+            plain["name"] = "setpriv".into();
+            plain["args"] = json!(["--pdeathsig", "KILL"]);
+            reply(
+                200,
+                json!({ "commands": [command_json("cmd_1", "sbx_1", None)["command"], sudo, plain] }),
+            )
+        }
         "/v2/sandboxes/sessions/sbx_1/cmd/a%2Fb" => {
             reply(200, command_json("a/b", "sbx_1", Some(1)))
         }
@@ -2030,7 +2035,20 @@ async fn commands_are_listed_and_reattached() {
         .iter()
         .map(|child| (child.id(), child.info().exit_code))
         .collect();
-    assert_eq!(ids, [("cmd_1", None), ("cmd_2", Some(0))]);
+    assert_eq!(
+        ids,
+        [("cmd_1", None), ("cmd_2", Some(0)), ("cmd_3", Some(0))]
+    );
+    let commands: Vec<_> = children
+        .iter()
+        .map(|child| (child.info().name, child.info().args))
+        .collect();
+    let sleep = ("sleep".to_owned(), vec!["60".to_owned()]);
+    let setpriv = (
+        "setpriv".to_owned(),
+        vec!["--pdeathsig".to_owned(), "KILL".to_owned()],
+    );
+    assert_eq!(commands, [sleep.clone(), sleep, setpriv]);
 
     let mut child = sandbox.child("a/b").await.unwrap();
     assert_eq!(
@@ -2041,7 +2059,7 @@ async fn commands_are_listed_and_reattached() {
     let requests = api.requests().len();
 
     let session = sandbox.current_session().unwrap();
-    assert_eq!(session.children().await.unwrap().len(), 2);
+    assert_eq!(session.children().await.unwrap().len(), 3);
     let err = session.child("cmd_3").await.unwrap_err();
     assert!(err.is_not_found());
     assert!(is_invalid(&session.child("..").await.unwrap_err()));

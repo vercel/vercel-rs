@@ -217,12 +217,34 @@ pub(crate) struct WireCommand {
     started_at: u64,
 }
 
+/// What a `sudo` command runs under, before its program. The sandbox runs
+/// it as `sudo <program>`, and `sudo` cannot pass a `SIGKILL` on: without
+/// this, a kill or `timeout` ends `sudo` and leaves the command running.
+pub(crate) const SUDO_WRAPPER: [&str; 4] = ["setpriv", "--pdeathsig", "KILL", "--"];
+
+/// `name` and `args` with [`SUDO_WRAPPER`] taken off, as the command was
+/// given.
+fn unwrap_sudo(name: String, mut args: Vec<String>) -> (String, Vec<String>) {
+    let wrapped = name == SUDO_WRAPPER[0]
+        && args.len() >= SUDO_WRAPPER.len()
+        && args.iter().zip(&SUDO_WRAPPER[1..]).all(|(arg, w)| arg == w);
+    match wrapped {
+        true => {
+            let mut rest = args.split_off(SUDO_WRAPPER.len() - 1);
+            let program = rest.remove(0);
+            (program, rest)
+        }
+        false => (name, args),
+    }
+}
+
 impl From<WireCommand> for CommandInfo {
     fn from(wire: WireCommand) -> Self {
+        let (name, args) = unwrap_sudo(wire.name, wire.args);
         Self {
             id: wire.id,
-            name: wire.name,
-            args: wire.args,
+            name,
+            args,
             cwd: wire.cwd,
             session_id: wire.session_id,
             started_at: UNIX_EPOCH
