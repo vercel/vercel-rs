@@ -278,6 +278,7 @@ struct Spec {
     image: Option<String>,
     source: Option<Source>,
     npm_credentials: bool,
+    ai_gateway_credentials: bool,
     config: Config,
 }
 
@@ -303,11 +304,17 @@ impl Spec {
         if let Some(source) = &self.source {
             body.insert("source".into(), source.to_json());
         }
-        if self.npm_credentials {
-            body.insert(
-                "credentials".into(),
-                Map::from_iter([("npm".to_owned(), Value::Bool(true))]).into(),
-            );
+        let managed = [
+            ("npm", self.npm_credentials),
+            ("aiGateway", self.ai_gateway_credentials),
+        ];
+        let managed: Map<String, Value> = managed
+            .into_iter()
+            .filter(|&(_, enabled)| enabled)
+            .map(|(name, _)| (name.to_owned(), Value::Bool(true)))
+            .collect();
+        if !managed.is_empty() {
+            body.insert("credentials".into(), managed.into());
         }
         Ok(body)
     }
@@ -333,6 +340,14 @@ macro_rules! spec_setters {
         /// Vercel-managed credentials, without a token inside the sandbox.
         pub fn npm_credentials(mut self, enabled: bool) -> Self {
             self.spec.npm_credentials = enabled;
+            self
+        }
+
+        /// Lets code in the sandbox call Vercel AI Gateway as the sandbox's
+        /// project, with no API key inside the sandbox. The team must have
+        /// AI Gateway enabled.
+        pub fn ai_gateway_credentials(mut self, enabled: bool) -> Self {
+            self.spec.ai_gateway_credentials = enabled;
             self
         }
     };
