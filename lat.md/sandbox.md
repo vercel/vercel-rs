@@ -150,6 +150,7 @@ A command starts with one `POST …/cmd`. Detached, the response is JSON; with `
 - Nothing kills a remote command when the client goes away. A detached command runs until it exits or the session stops.
 - Observed live: the logs stream delivers output as it is written (about 64 KiB per item for bulk output), ends when the command does, and replays in full for a command that has exited. A signal reaches only the command's own process: while a child it left behind holds its output open, the command stays running, its logs stay open and a waiting `GET` does not return (`sh -c 'sleep 20'` killed at once reports 137 after 20 s; with `exec sleep` at once).
 - A stale response must never clear an exit code already seen.
+- `sudo: true` runs `sudo <command>`, with the command as `sudo`'s child. A signal reaches `sudo`, which passes catchable ones on and stops itself for `SIGSTOP`; a `SIGKILL` or `timeout` ends only `sudo`, and the command runs on, so `kill()` waited forever (observed live 2026-12-09 on Ubuntu 26.04, Arch and Amazon Linux 2023). vercel-sandbox sends a `sudo` command as `setpriv --pdeathsig KILL -- <command> <args…>`, which every managed image has, and takes the wrapper off the `CommandInfo` it reads back, keeping the full argv in a private `wire_argv` shown by `Debug`.
 
 ### Stdin
 
@@ -277,7 +278,7 @@ What vercel-sandbox does today beyond one request per call: waiting for a new sa
 | `stdin`/`stdout`/`stderr(Stdio)` | same, own `Stdio` with `piped()` and `null()` | no `inherit()`: there is no parent process to inherit from; they configure `spawn()` only: `output()` collects both outputs and `status()` neither, and both give no stdin, as tokio's `output()` does by default |
 | default stdio | stdin null, stdout and stderr piped | piped costs nothing until read; the logs stream opens lazily |
 | `kill_on_drop` | none | would need a hidden task; dropping a `Child` detaches, tokio's default |
-| `uid`, `gid` | `sudo(true)`; `sbx.user(name).command(..)` | `user` is planned |
+| `uid`, `gid` | `sudo(true)`; `sbx.user(name).command(..)` | `sudo` under `setpriv --pdeathsig KILL`, so kills reach the command ([[sandbox#Wire Protocol#Commands]]); `user` is planned |
 | none | `kill_after(Duration)` | server-side SIGKILL (`timeout` on the wire); not named `timeout`, which means HTTP attempts here |
 | none | `output_limit(usize)` | caps what `output()` keeps, stdout and stderr together; past it, `ResponseTooLarge` |
 | `spawn() -> io::Result<Child>` | `spawn().await -> Result<Child>` | one detached POST, retried only when it cannot have arrived |

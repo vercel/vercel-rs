@@ -722,7 +722,7 @@ Error records keep their code and message; indefinite lengths, tags, negative ty
 
 ### Output collects exact bytes over one streamed request
 
-`output()` sends one `POST …/cmd?wait=true&logs=true` with the CBOR accept type, `connection: close` and every option under its wire name, and returns the exit status and exact output.
+`output()` sends one `POST …/cmd?wait=true&logs=true` with the CBOR accept type, `connection: close` and every option under its wire name, and returns the exit status and exact output. A `sudo` command is sent under `setpriv --pdeathsig KILL --`.
 
 `status()` and `Session::command` do the same; other content types are refused.
 
@@ -768,7 +768,7 @@ A signal response sent while the command still ran, arriving after a concurrent 
 
 ### Commands are listed and reattached
 
-`children()` sends `GET …/cmd` and returns a `Child` per command; `child(id)` percent-encodes the id and sends `wait=false`; `Session` does the same without resuming.
+`children()` sends `GET …/cmd` and returns a `Child` per command, a `sudo` command's info without its `setpriv` wrapper except in its `Debug` output; `child(id)` percent-encodes the id and sends `wait=false`; `Session` does the same without resuming.
 
 ### Output readers split one logs stream
 

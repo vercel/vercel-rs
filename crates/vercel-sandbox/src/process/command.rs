@@ -10,7 +10,7 @@ use serde_json::{Map, Value};
 use super::frames::{Frame, FrameDecoder};
 use super::stdin::Attach;
 use super::stdio::Stdio;
-use super::types::CommandResponse;
+use super::types::{CommandResponse, SUDO_WRAPPER};
 use super::{Child, CommandInfo, ExitStatus, Output, Target, command_call, is_broken_stream};
 use crate::request::Retries;
 use crate::{Error, Result, SandboxClient};
@@ -131,7 +131,10 @@ impl Command {
         self
     }
 
-    /// Runs the command as root.
+    /// Runs the command as root, under `setpriv --pdeathsig KILL` so that
+    /// [`Child::kill`] and [`kill_after`](Self::kill_after), which end the
+    /// `sudo` the sandbox starts, end the command too. [`CommandInfo`] shows
+    /// the command as given, and the wrapper only in its `Debug` output.
     pub fn sudo(&mut self, sudo: bool) -> &mut Self {
         self.sudo = sudo;
         self
@@ -261,8 +264,17 @@ impl Command {
             return Err(Error::invalid_input("the program to run is empty"));
         }
         let mut body = Map::new();
-        body.insert("command".into(), self.program.as_str().into());
-        body.insert("args".into(), self.args.clone().into());
+        let (program, args) = match self.sudo {
+            true => {
+                let mut args: Vec<String> = SUDO_WRAPPER[1..].iter().map(|&s| s.into()).collect();
+                args.push(self.program.clone());
+                args.extend(self.args.iter().cloned());
+                (SUDO_WRAPPER[0], args)
+            }
+            false => (self.program.as_str(), self.args.clone()),
+        };
+        body.insert("command".into(), program.into());
+        body.insert("args".into(), args.into());
         if let Some(cwd) = &self.cwd {
             body.insert("cwd".into(), cwd.as_str().into());
         }
@@ -457,15 +469,13 @@ mod tests {
         let mut run = Run {
             capture: true,
             limit: Some(4),
-            initial: Some(CommandInfo {
-                id: "cmd".into(),
-                name: "ls".into(),
-                args: Vec::new(),
-                cwd: "/".into(),
-                session_id: "s".into(),
-                started_at: SystemTime::UNIX_EPOCH,
-                exit_code: None,
-            }),
+            initial: Some(CommandInfo::new(
+                "cmd",
+                "ls",
+                "/",
+                "s",
+                SystemTime::UNIX_EPOCH,
+            )),
             ..Run::default()
         };
         run.frame(Frame::Stdout(Bytes::from_static(b"ab"))).unwrap();
