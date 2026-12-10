@@ -134,7 +134,7 @@ impl Command {
     /// Runs the command as root, under `setpriv --pdeathsig KILL` so that
     /// [`Child::kill`] and [`kill_after`](Self::kill_after), which end the
     /// `sudo` the sandbox starts, end the command too. [`CommandInfo`] shows
-    /// the command as given.
+    /// the command as given, and the wrapper only in its `Debug` output.
     pub fn sudo(&mut self, sudo: bool) -> &mut Self {
         self.sudo = sudo;
         self
@@ -469,15 +469,13 @@ mod tests {
         let mut run = Run {
             capture: true,
             limit: Some(4),
-            initial: Some(CommandInfo {
-                id: "cmd".into(),
-                name: "ls".into(),
-                args: Vec::new(),
-                cwd: "/".into(),
-                session_id: "s".into(),
-                started_at: SystemTime::UNIX_EPOCH,
-                exit_code: None,
-            }),
+            initial: Some(CommandInfo::new(
+                "cmd",
+                "ls",
+                "/",
+                "s",
+                SystemTime::UNIX_EPOCH,
+            )),
             ..Run::default()
         };
         run.frame(Frame::Stdout(Bytes::from_static(b"ab"))).unwrap();

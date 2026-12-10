@@ -23,6 +23,9 @@ pub struct CommandInfo {
     pub started_at: SystemTime,
     /// Its exit code, once it has exited.
     pub exit_code: Option<i32>,
+    /// The program and its arguments as the API reports them, including the
+    /// `sudo` wrapper that `name` and `args` leave out.
+    wire_argv: Vec<String>,
 }
 
 impl CommandInfo {
@@ -35,9 +38,11 @@ impl CommandInfo {
         session_id: impl Into<String>,
         started_at: SystemTime,
     ) -> Self {
+        let name = name.into();
         Self {
             id: id.into(),
-            name: name.into(),
+            wire_argv: vec![name.clone()],
+            name,
             args: Vec::new(),
             cwd: cwd.into(),
             session_id: session_id.into(),
@@ -222,25 +227,23 @@ pub(crate) struct WireCommand {
 /// this, a kill or `timeout` ends `sudo` and leaves the command running.
 pub(crate) const SUDO_WRAPPER: [&str; 4] = ["setpriv", "--pdeathsig", "KILL", "--"];
 
-/// `name` and `args` with [`SUDO_WRAPPER`] taken off, as the command was
-/// given.
-fn unwrap_sudo(name: String, mut args: Vec<String>) -> (String, Vec<String>) {
-    let wrapped = name == SUDO_WRAPPER[0]
-        && args.len() >= SUDO_WRAPPER.len()
-        && args.iter().zip(&SUDO_WRAPPER[1..]).all(|(arg, w)| arg == w);
-    match wrapped {
-        true => {
-            let mut rest = args.split_off(SUDO_WRAPPER.len() - 1);
-            let program = rest.remove(0);
-            (program, rest)
-        }
-        false => (name, args),
-    }
+/// The program and arguments in `argv`, with [`SUDO_WRAPPER`] taken off, as
+/// the command was given.
+fn unwrap_sudo(argv: &[String]) -> (String, Vec<String>) {
+    let wrapped =
+        argv.len() > SUDO_WRAPPER.len() && argv.iter().zip(SUDO_WRAPPER).all(|(arg, w)| arg == w);
+    let argv = match wrapped {
+        true => &argv[SUDO_WRAPPER.len()..],
+        false => argv,
+    };
+    (argv[0].clone(), argv[1..].to_vec())
 }
 
 impl From<WireCommand> for CommandInfo {
     fn from(wire: WireCommand) -> Self {
-        let (name, args) = unwrap_sudo(wire.name, wire.args);
+        let mut wire_argv = vec![wire.name];
+        wire_argv.extend(wire.args);
+        let (name, args) = unwrap_sudo(&wire_argv);
         Self {
             id: wire.id,
             name,
@@ -251,6 +254,7 @@ impl From<WireCommand> for CommandInfo {
                 .checked_add(Duration::from_millis(wire.started_at))
                 .unwrap_or(UNIX_EPOCH),
             exit_code: wire.exit_code,
+            wire_argv,
         }
     }
 }

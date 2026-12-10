@@ -2049,6 +2049,11 @@ async fn commands_are_listed_and_reattached() {
         vec!["--pdeathsig".to_owned(), "KILL".to_owned()],
     );
     assert_eq!(commands, [sleep.clone(), sleep, setpriv]);
+    let debug = format!("{:?}", children[1].info());
+    assert!(
+        debug.contains(r#"wire_argv: ["setpriv", "--pdeathsig", "KILL", "--", "sleep", "60"]"#),
+        "{debug}"
+    );
 
     let mut child = sandbox.child("a/b").await.unwrap();
     assert_eq!(

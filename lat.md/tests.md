@@ -768,7 +768,7 @@ A signal response sent while the command still ran, arriving after a concurrent 
 
 ### Commands are listed and reattached
 
-`children()` sends `GET …/cmd` and returns a `Child` per command, a `sudo` command's info without its `setpriv` wrapper; `child(id)` percent-encodes the id and sends `wait=false`; `Session` does the same without resuming.
+`children()` sends `GET …/cmd` and returns a `Child` per command, a `sudo` command's info without its `setpriv` wrapper except in its `Debug` output; `child(id)` percent-encodes the id and sends `wait=false`; `Session` does the same without resuming.
 
 ### Output readers split one logs stream
 
