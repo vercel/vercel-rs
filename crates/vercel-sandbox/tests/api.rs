@@ -2949,6 +2949,17 @@ async fn directories_are_made_with_one_request() {
     assert_eq!(sent(&api), [post(FS_MKDIR), post(FS_MKDIR)]);
 }
 
+// @lat: [[tests#vercel-sandbox#A failed create_dir is not retried]]
+#[tokio::test]
+async fn a_failed_create_dir_is_not_retried() {
+    let (api, sandbox) = fs_api(|_, _| reply(503, error_json("unavailable"))).await;
+    let fs = sandbox.fs();
+    fs.create_dir("src").await.unwrap_err();
+    assert_eq!(sent(&api), [post(FS_MKDIR)]);
+    fs.create_dir_all("src").await.unwrap_err();
+    assert_eq!(sent(&api), vec![post(FS_MKDIR); 4]);
+}
+
 // @lat: [[tests#vercel-sandbox#Writes send one gzip tar archive]]
 #[tokio::test]
 async fn writes_send_one_gzip_tar_archive() {

@@ -20,7 +20,7 @@ use vercel_core::transfer::{ResponseStream, Source};
 pub use file::File;
 
 use crate::process::Target;
-use crate::request::{ApiCall, check_name};
+use crate::request::{ApiCall, Retries, check_name};
 use crate::{Error, Result, Sandbox, SandboxClient, Session};
 use archive::{DEFAULT_MODE, Entry};
 
@@ -269,9 +269,11 @@ impl Fs {
                     let mut body = this.path_body(&path);
                     body.insert("recursive".into(), recursive.into());
                     async move {
-                        client
-                            .call_discard(fs_call(&session, "mkdir")?.body(body))
-                            .await
+                        let mut call = fs_call(&session, "mkdir")?.body(body);
+                        if !recursive {
+                            call = call.retries(Retries::Unsent);
+                        }
+                        client.call_discard(call).await
                     }
                 })
                 .await

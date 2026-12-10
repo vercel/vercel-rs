@@ -836,6 +836,10 @@ A file whose data is shorter or longer than its declared size fails the archive 
 
 `create_dir` and `create_dir_all` post `fs/mkdir` with `recursive` false and true, and `cwd` from `with_current_dir`.
 
+### A failed create_dir is not retried
+
+A `5xx` from a non-recursive `create_dir` is returned at once, since a retry would find the directory it made; `create_dir_all` is retried as usual.
+
 ### Writes send one gzip tar archive
 
 `write` posts a gzip tar with `content-type: application/gzip` and `x-cwd: /`, named relative to `/` after resolving against the session `cwd`; `write_files` puts several files with their modes in one archive.
