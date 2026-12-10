@@ -17,7 +17,7 @@ use super::{
     Child, CommandInfo, ExitStatus, Output, Target, child, command_call, is_broken_stream,
 };
 use crate::request::Retries;
-use crate::{Error, Result, SandboxClient};
+use crate::{Error, Result, SandboxClient, user};
 
 /// A command to run in a sandbox, shaped like [`tokio::process::Command`].
 ///
@@ -109,12 +109,34 @@ impl Command {
     }
 
     /// `body` with the directory for this attempt, if it is resolved late.
-    fn with_cwd(resolve: Option<&ResolveCwd>, body: &Map<String, Value>) -> Map<String, Value> {
+    /// For a command run as a user, whose account `target` has looked up by
+    /// now, it goes in the helper's arguments, resolved against the home.
+    fn with_cwd(
+        resolve: Option<&ResolveCwd>,
+        target: &Target,
+        wrapped: bool,
+        body: &Map<String, Value>,
+    ) -> Map<String, Value> {
         let mut body = body.clone();
-        if let Some(cwd) = resolve.and_then(|resolve| resolve()) {
-            body.insert("cwd".into(), cwd.into());
+        let cwd = resolve.and_then(|resolve| resolve());
+        match body.get_mut("args") {
+            Some(Value::Array(args)) if wrapped => {
+                let given = cwd.or_else(|| args[user::CWD_ARG].as_str().map(str::to_owned));
+                let home = target.home().unwrap_or_default();
+                args[user::CWD_ARG] = user::in_home(&home, &given.unwrap_or_default()).into();
+            }
+            _ => {
+                if let Some(cwd) = cwd {
+                    body.insert("cwd".into(), cwd.into());
+                }
+            }
         }
         body
+    }
+
+    /// The account this command runs as through the user helper, if any.
+    fn wrapped_user(&self) -> Option<&str> {
+        self.target.user().filter(|_| !self.sudo)
     }
 
     /// Adds an argument.
@@ -161,7 +183,9 @@ impl Command {
     /// Runs the command as root, under `setpriv --pdeathsig KILL` so that
     /// [`Child::kill`] and [`kill_after`](Self::kill_after), which end the
     /// `sudo` the sandbox starts, end the command too. [`CommandInfo`] shows
-    /// the command as given, and the wrapper only in its `Debug` output.
+    /// the command as given, and the wrapper only in its `Debug` output. For
+    /// a [`User`](crate::User)'s command, as root instead of the account, as
+    /// from the sandbox.
     pub fn sudo(&mut self, sudo: bool) -> &mut Self {
         self.sudo = sudo;
         self
@@ -258,6 +282,7 @@ impl Command {
         let target = self.target.clone();
         let body = self.body(false);
         let resolve = self.resolve_cwd.clone();
+        let wrapped = self.wrapped_user().is_some();
         let (stdout, stderr) = (self.stdout, self.stderr);
         let stdin = match self.stdin == Stdio::piped() {
             true => Attach::Yes,
@@ -268,7 +293,7 @@ impl Command {
             let client = target.client().clone();
             let info = target
                 .with_session(|session| {
-                    let body = Self::with_cwd(resolve.as_ref(), &body);
+                    let body = Self::with_cwd(resolve.as_ref(), &target, wrapped, &body);
                     start(client.clone(), session, body)
                 })
                 .await?;
@@ -285,15 +310,35 @@ impl Command {
         let body = self.body(true);
         let resolve = self.resolve_cwd.clone();
         let limit = self.output_limit;
+        let wrapped = self.wrapped_user().is_some();
         async move {
             let body = body?;
             let client = target.client().clone();
             target
                 .with_session(|session| {
-                    let body = Self::with_cwd(resolve.as_ref(), &body);
+                    let body = Self::with_cwd(resolve.as_ref(), &target, wrapped, &body);
                     run(client.clone(), session, body, capture, limit)
                 })
                 .await
+        }
+    }
+
+    /// [`output`](Self::output) in `session`, without resuming: for a call
+    /// that must follow another in the same session.
+    pub(crate) fn output_in(
+        &self,
+        session: String,
+    ) -> impl Future<Output = Result<Output>> + Send + 'static + use<> {
+        let target = self.target.clone();
+        let body = self.body(true);
+        let resolve = self.resolve_cwd.clone();
+        let limit = self.output_limit;
+        let wrapped = self.wrapped_user().is_some();
+        async move {
+            let body = Self::with_cwd(resolve.as_ref(), &target, wrapped, &body?);
+            let client = target.client().clone();
+            let (info, stdout, stderr) = run(client, session, body, true, limit).await?;
+            Ok(Output::new(status_of(&info)?, stdout, stderr))
         }
     }
 
@@ -302,29 +347,51 @@ impl Command {
             return Err(Error::invalid_input("the program to run is empty"));
         }
         let mut body = Map::new();
-        let (program, args) = match self.sudo {
-            true => {
-                let mut args: Vec<String> = SUDO_WRAPPER[1..].iter().map(|&s| s.into()).collect();
-                args.push(self.program.clone());
-                args.extend(self.args.iter().cloned());
-                (SUDO_WRAPPER[0], args)
+        match self.wrapped_user() {
+            Some(user) => {
+                let cwd = self.cwd.as_deref().unwrap_or_default();
+                let args = user::run_args(user, cwd, &self.program, &self.args);
+                body.insert("command".into(), "python3".into());
+                body.insert("args".into(), args.into());
             }
-            false => (self.program.as_str(), self.args.clone()),
-        };
-        body.insert("command".into(), program.into());
-        body.insert("args".into(), args.into());
-        if let Some(cwd) = &self.cwd {
-            body.insert("cwd".into(), cwd.as_str().into());
+            None => {
+                let (program, args) = match self.sudo {
+                    true => {
+                        let mut args: Vec<String> =
+                            SUDO_WRAPPER[1..].iter().map(|&s| s.into()).collect();
+                        args.push(self.program.clone());
+                        args.extend(self.args.iter().cloned());
+                        (SUDO_WRAPPER[0], args)
+                    }
+                    false => (self.program.as_str(), self.args.clone()),
+                };
+                body.insert("command".into(), program.into());
+                body.insert("args".into(), args.into());
+                if let Some(cwd) = &self.cwd {
+                    body.insert("cwd".into(), cwd.as_str().into());
+                }
+            }
         }
         if !self.env.is_empty() {
+            let wrapped = self.wrapped_user().is_some();
             let env: Map<String, Value> = self
                 .env
                 .iter()
-                .map(|(key, value)| (key.clone(), Value::from(value.as_str())))
+                .map(|(key, value)| {
+                    let key = if wrapped {
+                        user::env_name(key)
+                    } else {
+                        key.clone()
+                    };
+                    (key, Value::from(value.as_str()))
+                })
                 .collect();
             body.insert("env".into(), env.into());
         }
-        body.insert("sudo".into(), self.sudo.into());
+        body.insert(
+            "sudo".into(),
+            (self.sudo || self.target.user().is_some()).into(),
+        );
         if let Some(after) = self.kill_after {
             let millis = u64::try_from(after.as_nanos().div_ceil(1_000_000)).unwrap_or(u64::MAX);
             body.insert("timeout".into(), millis.max(1).into());

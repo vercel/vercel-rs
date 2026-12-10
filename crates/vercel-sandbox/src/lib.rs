@@ -260,6 +260,7 @@ mod pages;
 mod process;
 mod request;
 mod types;
+mod user;
 
 pub use client::{SandboxClient, SandboxClientBuilder};
 pub use error::{Error, Result};
@@ -275,6 +276,7 @@ pub use types::{
     GitSource, Mount, Route, SandboxInfo, SessionInfo, SortBy, SortOrder, Source, Status,
     StopReason,
 };
+pub use user::User;
 pub use vercel_core::{self, Region};
 pub use vercel_drives;
 

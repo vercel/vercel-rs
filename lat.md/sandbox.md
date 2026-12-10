@@ -185,7 +185,7 @@ Three native endpoints: read a file, write a tar archive, make a directory. Ever
 
 - Read: raw bytes, streamed. Path and `cwd` are sent as given for the server to resolve.
 - Write: headers `content-type: application/gzip` and `x-cwd: /`. The client resolves each path against the session `cwd`, normalises it and names the entry relative to `/`.
-- Archive: gzip at the default level; ustar headers with PAX extensions for long or non-ASCII names; regular files only, mode `0o644` unless given, uid and gid 0, mtime 0, the size declared up front; 512-byte padding and two zero blocks at the end; streamed in 64 KiB chunks.
+- Archive: gzip at the default level; ustar headers with PAX extensions for long or non-ASCII names; regular files, plus a user upload's staging directory, mode `0o644` unless given, uid and gid 0, mtime 0, the size declared up front; 512-byte padding and two zero blocks at the end; streamed in 64 KiB chunks.
 - A missing path on read or mkdir is an API error whose code is `not_found`, `path_not_found`, `file_not_found` or `ENOENT`, on any status.
 - Observed live (2026-12-03): a missing file on read is `404 not_found`. `mkdir` on an existing path, or with a missing parent and `recursive` false, is `400 file_error` with the OS message (`error creating directory: /tmp/t/d: File exists`, `error creating directory: No such file or directory`), from which `io_error_kind()` reads `AlreadyExists` or `NotFound`, and `is_not_found()` follows it. A write the server cannot extract (over a directory, into `/proc`) is `400 bad_request`. A fresh sandbox reported session `cwd` `/vercel`, and relative paths in reads, `mkdir` and commands resolved against it; `/vercel/sandbox` is only the client's fallback.
 - Scripts run as `sh -c <script> vercel-fs-<op> <args…>` with relative paths prefixed `./`: `test -e|-f|-d`, a glob loop printing NUL-separated `name`, `kind` pairs for listing, `rm -f` or `rm -rf`, `mv`.
@@ -199,6 +199,7 @@ There is no user field on the wire: a user handle wraps commands client-side and
 - Creating an account runs a bash script with `sudo`: `useradd --create-home --home-dir /home/<u> --user-group --shell /bin/bash`, then `chown <u>:<default gid>` and `chmod 770` on the home so HTTP uploads can reach it. Exit 9 with a sentinel line means the account exists.
 - Running as a user sends `command: /usr/bin/setpriv` with `--reuid`, `--regid`, `--init-groups`, an `env` prefix setting `HOME`, `USER`, `LOGNAME`, and two bash scripts that forward signals, implement the kill timer in the sandbox and relay the exit status. The wire `timeout` is not sent.
 - File reads run `base64 -w 0` as the user and decode the output; uploads go through `fs/write` as the default account and are then `chown`ed, so the user's write permission is not enforced.
+- TypeScript runs `sudo -u <user> -- bash -c 'cd "$1" || exit 1; shift; exec "$@"'` without `sudo: true`, and puts `env` in argv. A kill or `timeout` ends only `sudo`, leaving the command running.
 
 ### Interactive PTY
 
@@ -266,7 +267,7 @@ sbx.stop().await?;
 - **One execution core**: `Sandbox` and `Session` each wrap an internal `Target` (resuming or pinned) that `Command` holds, so the surface is written once; `User` will add a user-wrapping target; `Fs` holds one too.
 - **No scope cleanup**: Rust has no async drop and [[runtime#Runtime Compatibility Rules]] forbids hidden spawns, so nothing stops or deletes a sandbox on drop; callers call `stop()` and `delete()`.
 - **Mounts** take [[crates/vercel-drives/src/types.rs#DriveMount]]; regions are vercel-core's `Region`, re-exported as `vercel_sandbox::Region` and shared with vercel-drives. The Drives crate is re-exported as `vercel_sandbox::vercel_drives`, its items and Drive operations are not.
-- **Errors**: one `#[non_exhaustive]` `Error` with `is_not_found()`, `is_session_gone()`, `code()`, `status()`. Streams add `Stream { code, message }` (an in-band record; `code()` sees it, `is_session_gone()` does not), `Truncated` (ended mid-item or before the last record) and `Interrupted { command_id, session_id, source }` (`code()`, `status()` and `is_timeout()` see through it); stdin adds `BrokenPipe { message, source }` (`is_broken_pipe()`); files add `Timeout` (no progress), `Io` (the local side, or a `write_from` reader that yielded a different number of bytes than declared) and `InvalidUtf8`, and `is_not_found()` also sees the missing-path codes. The `AsyncRead` and `AsyncWrite` impls wrap it in `io::Error`, recoverable by `downcast`; `BrokenPipe` is `io::ErrorKind::BrokenPipe`.
+- **Errors**: one `#[non_exhaustive]` `Error` with `is_not_found()`, `is_session_gone()`, `code()`, `status()`. Streams add `Stream { code, message }` (an in-band record; `code()` sees it, `is_session_gone()` does not), `Truncated` (ended mid-item or before the last record) and `Interrupted { command_id, session_id, source }` (`code()`, `status()` and `is_timeout()` see through it); stdin adds `BrokenPipe { message, source }` (`is_broken_pipe()`); files add `Timeout` (no progress), `Io` (the local side, or a `write_from` reader that yielded a different number of bytes than declared) and `InvalidUtf8`, and `is_not_found()` also sees the missing-path codes; users add `NoSuchUser { name }` and `UserExists { name }`. The `AsyncRead` and `AsyncWrite` impls wrap it in `io::Error`, recoverable by `downcast`; `BrokenPipe` is `io::ErrorKind::BrokenPipe`.
 
 ### Lifecycle
 
@@ -317,7 +318,7 @@ Typed policies built from enums and builders, checked when sent, and a separate 
 | `stdin`/`stdout`/`stderr(Stdio)` | same, own `Stdio` with `piped()` and `null()` | no `inherit()`: there is no parent process to inherit from; they configure `spawn()` only: `output()` collects both outputs and `status()` neither, and both give no stdin, as tokio's `output()` does by default |
 | default stdio | stdin null, stdout and stderr piped | piped costs nothing until read; the logs stream opens lazily |
 | `kill_on_drop` | none | would need a hidden task; dropping a `Child` detaches, tokio's default |
-| `uid`, `gid` | `sudo(true)`; `sbx.user(name).command(..)` | `sudo` under `setpriv --pdeathsig KILL`, so kills reach the command ([[sandbox#Wire Protocol#Commands]]); `user` is planned |
+| `uid`, `gid` | `sudo(true)`; `sbx.user(name)?.command(..)` | `sudo` under `setpriv --pdeathsig KILL`, so kills reach the command ([[sandbox#Wire Protocol#Commands]]); users: [[sandbox#Rust Design#Users]] |
 | none | `kill_after(Duration)` | server-side SIGKILL (`timeout` on the wire); not named `timeout`, which means HTTP attempts here |
 | none | `output_limit(usize)` | caps what `output()` keeps, stdout and stderr together; past it, `ResponseTooLarge` |
 | `spawn() -> io::Result<Child>` | `spawn().await -> Result<Child>` | one detached POST, retried only when it cannot have arrived |
@@ -433,16 +434,73 @@ How the native calls in `fs/` send requests and stream bodies, using vercel-core
 - **Timeouts**: transfers are bounded by inactivity, the client's `timeout` or 5 minutes, through core's `Activity`. This matches vercel-py, whose httpx timeouts apply to each read and write; reqwest's timeout covers the whole request, so the inactivity bound is built here. Activity is marked as the body is sent, so a `write_from` reader that produces nothing for the timeout fails the write with `Timeout`; httpx's write timeout does not count waiting on vercel-py's source. Once the whole archive is sent, the wait for the response is allowed an extra second per 8 MiB, vercel-blob's measured storing rate (unmeasured here), so a large write the server is still flushing does not time out though it may have succeeded.
 - **Abandoned uploads**: observed live, the API keeps nothing of an upload cut off part way or never completed: no partial file appears.
 
+### Users
+
+A [[crates/vercel-sandbox/src/user/mod.rs#User]] runs commands and file calls as a Linux account, through the same `Command` and `Fs` types; designed from live measurements ([[sandbox#Wire Protocol#Users]]).
+
+```rust
+let alice = sandbox.create_user("alice").await?;   // or sandbox.user("alice")?
+alice.command("whoami").output().await?;
+alice.fs().write("notes.txt", "hi").await?;        // relative to /home/alice
+```
+
+- **Handles**: `Sandbox::user(name)` and `Session::user(name)` check the name against `[a-z_][a-z0-9_-]{0,31}` and send nothing; `User` has `name()`, `command()` and `fs()`. `create_user(name)` runs `useradd --create-home --user-group --shell /bin/bash -- <name>` with `sudo`; exit 9 is `Error::UserExists` when `getent passwd <name>` then finds the account, since `useradd` also exits 9 for an existing group of that name, which is an `Error::Fs` with its message, as in vercel-py. The home keeps `useradd`'s mode: nothing writes into it as the default account, so vercel-py's `chmod 770` and group `chown` are not needed.
+- **Target**: `Target` gains `User { inner, name }`, so `User::command` and `User::fs` reuse everything `Sandbox` and `Session` have, resuming included. Groups (TypeScript's `createGroup`, `addToGroup`) are left to `groupadd` and `usermod` run with `sudo`.
+- **Lookup**: as in vercel-py, a `User` target runs `getent passwd <name>` (not as root) before its first call in each session, inside the same resume-and-replay, and keeps the home for that session, shared by every `Command` and `Fs` made from the handle. Exit 2 is `Error::NoSuchUser`, before anything else is sent; another failure is `Error::Fs`. Telling the helper's own failure from the program's by exit status and stderr was tried and dropped: any status is one a program can give, and a spawned child's stderr had to be read again from the logs.
+- **Not carried over**: vercel-py's bash monitor scripts, its `base64` reads, and its HTTP writes followed by `chown`, which ignore the user's permissions.
+
+#### Commands as a user
+
+One Python helper, `user/run.py`, sets up the account in the sandbox and `exec`s the command, so the command is the process the API's `sudo` started, as for any `sudo` command.
+
+- **Request**: `python3 -I -S -c <run.py> run <user> <cwd> <program> <args…>` with `sudo: true`, and the wire `env` and `timeout` as given. `env` survives `sudo` (observed live), so values stay out of argv, which every account can read in `/proc`. `sudo(true)` on a user's command sends a plain `sudo` command instead, under the `setpriv` wrapper ([[sandbox#Wire Protocol#Commands]]), as are `useradd`, `place` and the staging `rm`.
+- **Helper**: `pwd.getpwnam`, `os.initgroups`, `setresgid`, `setresuid`; `HOME`, `USER`, `LOGNAME` and `SHELL` from the account; `chdir` as the user to `cwd`; a `cwd` it cannot enter, the home included, prints `vercel-sandbox: <dir>: <reason>` and exits 1, as vercel-py's and the TypeScript SDK's `cd || exit` do, with no fallback to `/` as `sudo -u` has, since a relative `Fs` path would then act under `/`; which a command-backed `Fs` call classifies as usual; `prctl(PR_SET_PDEATHSIG, SIGKILL)` through `ctypes`; `execvp`, or exit 127 (126 if found) with `vercel-sandbox: <program>: <reason>` as a shell would. `cwd` comes from `current_dir` or `with_current_dir`, resolved against the looked-up home per attempt into the helper's arguments, so it is always absolute; the wire `cwd` is not sent.
+- **Account variables**: `sudo` resets `HOME`, `USER`, `LOGNAME` and `SHELL` whatever `env` says (observed live), so a command's own values for them are sent as `VERCEL_SANDBOX_USER_<NAME>`, which `sudo` keeps, and the helper puts them back.
+- **Account gone after the lookup**: the helper still exits 2 with `vercel-sandbox: no user named <name>`, reported as the command's status.
+- **Signals and kills**: `sudo` passes catchable signals on and the exit status back, so both match a plain command's. A kill or `timeout` ends `sudo`, and the parent-death signal kills the command. Its own children survive, as a plain command's do. `SIGSTOP` stops only `sudo`, as for any `sudo` command.
+- **Info**: the helper's argv has a fixed layout, so `CommandInfo` read back is unwrapped to the user's program and arguments, and its `cwd` is the helper's absolute one, where the wire `cwd` is the session's. This works for `child(id)` and `children()`, where vercel-py's per-handle cache does not.
+- **Why no monitor**: vercel-py's monitor forwards signals to a process group and kills the whole group when killed. Observed live, the API does neither for any command: every command is a child of `sandbox-init` in its process group 1, a signal reaches only the pid it started, and a kill leaves that pid's children running. A user's command now behaves as a plain one.
+- **Why not `setpriv`**: `setpriv --reuid --regid --init-groups --pdeathsig KILL` followed by `env` and a `bash` `cd && exec` script does the same, as vercel-py's outer layer does, and was built and checked live. It came out longer: `--regid` and `env` need the gid, home and shell before the command runs, so the Rust side has to carry the whole `getent` entry and patch the arguments per attempt, where `run.py` calls `getpwnam` in the sandbox. `place` needs Python anyway, and `bash`'s errors are less clear.
+
+#### Files as a user
+
+`Fs` from a `User` runs every call as the account: the command-backed calls unchanged, the native ones through commands or a staged upload.
+
+| Call | As a user |
+|---|---|
+| `try_exists`, `metadata`, `read_dir`, `remove_*`, `rename`, `copy`, `set_permissions` | unchanged: their commands run through the user target, and `classify` reads the same messages |
+| `create_dir`, `create_dir_all` | `mkdir`, `mkdir -p` as the user, in place of `fs/mkdir` |
+| `read`, `read_to_string` | `cat -- <path>` as the user, through `output()` with no cap; output is binary-exact, so no `base64` |
+| `open`, `download` | a spawned `cat`; `File` reads its stdout as a stream that ends with `cat`'s failure, if it fails, and `open` waits for the first chunk, the end or the failure, so a missing file fails there as the native call does |
+| `write`, `write_files`, `write_from`, `upload` | the usual archive through `fs/write` into a new `/tmp/vercel-upload-<random>/`, led by a `0o700` entry for that directory, then one `run.py` call that places it |
+
+- **Private staging**: the archive's first entry is the staging directory with mode `0o700`. Observed live, `fs/write` keeps that mode and makes the directory the default account's (`ubuntu`), so other accounts cannot list it or read the staged files, which carry their own modes, before they are placed.
+- **Destinations**: each path is resolved against the looked-up home and `with_current_dir` and normalised as a native write's archive name is, so `a/../b/` is `<home>/b` and `/` is `InvalidInput` before anything is sent; before the lookup, only an empty path is refused.
+- **Placing an upload**: `run.py place <user> <cwd> <staging> <dest…>`, sent in the same session as the upload, inside the same resume-and-replay. As root, it gives the staging directory and its files to the user and their primary group; then, as the user, it makes missing parents of each absolute destination, so a missing `with_current_dir` directory is made as a native write makes it, and `rename`s each file into place; then, as root, it removes the staging directory, also when the account is missing. A mover killed by a signal is reported as `write: killed by signal <n>`, exit 1. The user's permission on each destination directory is checked, the files are theirs, and modes come from the archive. A destination on another filesystem, such as a Drive mount, fails `rename` with `EXDEV` and is copied instead. Replacing by `rename` matches native writes, observed live: `fs/write` also gives an existing destination a new inode, replacing a symlink rather than following it, splitting a hard link and resetting owner and mode; only the user's need to write the parent directory differs.
+- **Unplaced uploads**: when the upload fails or the `place` request fails before the helper starts, `sudo rm -rf -- <staging>` is run in the same session, its own failure ignored, so no staged file is left in `/tmp`. Not after an interrupted helper, which removes it itself, nor once the session is gone.
+- **Errors**: a failure to place prints `write: <dest>: <reason>` and is `Error::Fs`, classified as command-backed calls are; `cat` and `mkdir` failures are classified the same way.
+
+#### Observed live
+
+Probes and timings from 2026-12-09, run from a home connection against iad1 on the default image (Ubuntu 26.04, util-linux 2.41, sudo 1.9.17, Python 3.14).
+
+- `/`, `/tmp` and `/home` are one XFS filesystem, so a placing `rename` never copies. `useradd` homes are `0750`; `setpriv` is on every managed image.
+- A helper as above: `id`, `HOME`, `cwd` and `env` were the user's and the caller's; `exit 7`, a `SIGTERM` (143) and a `SIGKILL` (137) came back as for a plain command; TERM reached the command; `kill()` returned in about 330 ms and `kill_after` ended it, leaving no process.
+- Writes, in ms (upload, then command): 1 MiB about 1,900 + 150; 8 MiB about 13,000 + 150; 64 MiB about 100,000 + 165. Writing in place and then `chown`ing cost the same. Stdin into a `cat` running as the user took twice as long (3,700, 22,000, 211,000 ms), at one 512 KiB acknowledged POST at a time, which rules it out.
+- Reads: `cat` as the user took 250 to 1,400 ms for 1 MiB, 1,300 to 1,800 for 8 MiB and 11,800 for 64 MiB, as fast as `fs/read` or faster; `fs/read` also had two outliers of 15 and 48 s.
+- Uploads ran at about 0.6 MiB/s and downloads at about 5 MiB/s, limited by this connection, so the ratios matter more than the absolute figures.
+- End to end, on the default image, Amazon Linux 2023 (`node:al-22`) and Arch: identity, `env`, `current_dir`, `sudo(true)`, `NoSuchUser`, `UserExists`, unwrapped `children()`, a `kill()` that leaves nothing, every `Fs` call, ownership and modes of written files, `PermissionDenied` for another account's home, `/root` and `/etc/shadow`, and no staging directory left. On Amazon Linux a missing program is `Permission denied` (126): `sudo`'s `PATH` holds a directory the user cannot search.
+
 ### Internal Structure
 
-Modules mirror vercel-drives where the concerns match, with one directory per subsystem. The first four groups and `network_policy` exist, `fs/` in part; the rest is planned.
+Modules mirror vercel-drives where the concerns match, with one directory per subsystem. The first four groups, `network_policy` and `user/` exist, `fs/` in part; the rest is planned.
 
 - `client`, `request` (credentials, scope, retries, decoding, as in vercel-drives; per-call retry modes, no-timeout long calls and the streamed open), `error`, `pages`, `types`, `mounts`.
 - `ops`: request builders for lifecycle calls; `handle`: both handles, the resume lock and the replay-once wrapper.
 - `process/`: `mod` (the `Target` and the `command`/`child`/`children` entry points), `command` (builder and run stream), `child`, `frames` (CBOR Sequence decoding), `types` (`CommandInfo`, `ExitStatus`, `Output`, `Signal`), `stdio` (`Stdio`, the demultiplexer and readers), `logs` (the logs stream, reconnecting by offsets), `stdin` (`ChildStdin` and its offset protocol).
 - `fs/`: `mod` (the `Fs` surface and `WriteFiles`), `archive` (the streaming tar.gz encoder), `file` (`File`), `command` (running and classifying command-backed calls), `ops.py` (the Python helper), `metadata` (`Metadata`, `FileType`, `Permissions`, `ReadDir`, `DirEntry`).
 - `network_policy` (public): policy input types, their checks and serialization, and readback decoding.
-- Planned `snapshot`, `user/`, and `pty/` behind a `pty` feature.
+- `user/`: `mod` (the `User` handle, `create_user`, the helper's arguments and their unwrapping) and `run.py` (the helper). Planned `snapshot` and `pty/` behind a `pty` feature.
 
 ### Dependencies
 
@@ -474,7 +532,7 @@ A stack of PRs, each usable and tested against a scripted local server like verc
 | 7 | Command-backed files: `try_exists`, `metadata`, `read_dir`, `remove_*`, `rename`, `copy`, `set_permissions`; `Error::Fs` and `io_error_kind` (done) | 3, 6 |
 | 8 | Snapshots: `snapshot()`, list, get, delete, snapshot source, expiration and retention, `currentSnapshotId` on update | 1 |
 | 9 | PTY behind `pty` | 1 |
-| 10 | Users: `user(name)`, `create_user`, wrapped commands, user file operations | 5, 7 |
+| 10 | Users: `user(name)`, `create_user`, commands through `run.py`, user file calls and staged uploads, `NoSuchUser` and `UserExists` ([[sandbox#Rust Design#Users]]) (done; branch `sully/sandbox-users`) | 5, 7 |
 | 11 | Examples | all |
 
 PRs 2, 3, 6, 8 and 9 are independent of each other once 1 lands. Out of scope unless asked: OAuth device login, Workflow serialization, the proxy JWT verifier, a mock crate, the TypeScript snapshot tree.
@@ -488,5 +546,5 @@ Decisions to settle before or during the PRs they affect; each changes the publi
 - Paths (6): `AsRef<str>` as proposed, or `AsRef<Path>` for a closer tokio match?
 - Stdio (4, 5): is omitting `inherit()` acceptable, or should `status()` copy output to the local process as Python's `run_command` does by default? `status()` discards it today.
 - Unread output (4, built): unbounded buffering for a pipe that is not read while the other is. Add a bound with pipe-like backpressure?
-- Users (10): port the `setpriv` monitor scripts verbatim, or wait for a wire-level user field?
+- Users (10, built): give `CommandInfo` a `user` field from the unwrapped helper argv?
 - API base: the sandbox API is `https://vercel.com/api` while Drives uses `https://api.vercel.com`; confirm both stay.

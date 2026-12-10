@@ -19,13 +19,13 @@ use tokio_util::io::ReaderStream;
 use vercel_core::token::BoxFuture;
 use vercel_core::transfer::{ResponseStream, Source};
 
-pub(crate) use command::classify;
+pub(crate) use command::{classify, failure};
 pub use file::File;
 pub use metadata::{DirEntry, FileType, Metadata, Permissions, ReadDir};
 
-use crate::process::Target;
+use crate::process::{ChildStdout, Command, Target};
 use crate::request::{ApiCall, Retries, check_name};
-use crate::{Error, Result, Sandbox, SandboxClient, Session};
+use crate::{Error, Output, Result, Sandbox, SandboxClient, Session, user};
 use archive::{DEFAULT_MODE, Entry};
 
 /// The working directory of a session that does not report one.
@@ -55,6 +55,9 @@ const TRANSFER_IDLE: Duration = Duration::from_secs(5 * 60);
 /// Reads and directory creation are retried on transient failures, as other
 /// calls are. Writes are sent once, as vercel-py sends them: a `429`, `5xx`
 /// or transport failure is returned to the caller.
+///
+/// From a [`User`](crate::User), every call is made as that account, and
+/// relative paths resolve against its home.
 #[derive(Clone, Debug)]
 pub struct Fs {
     target: Target,
@@ -127,7 +130,7 @@ fn check_mode(mode: u32) -> Result<()> {
 }
 
 impl Fs {
-    fn new(target: Target) -> Self {
+    pub(crate) fn new(target: Target) -> Self {
         Self { target, cwd: None }
     }
 
@@ -179,7 +182,49 @@ impl Fs {
     /// writes, whenever writes would not use the session's own: with a
     /// `with_current_dir` directory, or when the session's is not known.
     fn sent_cwd(&self) -> Option<String> {
+        if self.target.user().is_some() {
+            return self.cwd.clone();
+        }
         (self.cwd.is_some() || self.session_cwd().is_none()).then(|| self.write_cwd())
+    }
+
+    /// How `paths` are written: their archive names, resolved against the
+    /// directory as last known, so worked out again once the session is
+    /// settled; for a user, names in a new staging directory and the call
+    /// that then places them at the paths resolved against the account's
+    /// home, once it is known.
+    fn plan(&self, paths: &[&str]) -> Result<Plan> {
+        if self.target.user().is_none() {
+            let names = paths.iter().map(|path| self.entry_name(path));
+            return Ok(Plan {
+                names: names.collect::<Result<_>>()?,
+                place: None,
+            });
+        }
+        let dests = match self.target.home() {
+            Some(home) => {
+                let cwd = user::in_home(&home, self.cwd.as_deref().unwrap_or_default());
+                let dest = |path| archive_name(path, &cwd).map(|name| format!("/{name}"));
+                paths.iter().map(|path| dest(path)).collect::<Result<_>>()?
+            }
+            None => {
+                paths.iter().try_for_each(|path| check_path(path))?;
+                Vec::new()
+            }
+        };
+        let staging = staging_dir();
+        let names = (0..paths.len())
+            .map(|index| format!("{}/{index}", staging.trim_start_matches('/')))
+            .collect();
+        let place = Place {
+            fs: self.clone(),
+            staging,
+            dests,
+        };
+        Ok(Plan {
+            names,
+            place: Some(place),
+        })
     }
 
     /// [`sent_cwd`](Self::sent_cwd), worked out as each command is sent.
@@ -199,6 +244,14 @@ impl Fs {
 
     /// Reads the whole file at `path`.
     pub fn read(&self, path: impl AsRef<str>) -> BoxFuture<'static, Result<Vec<u8>>> {
+        if self.target.user().is_some() {
+            let (target, cwd) = (self.target.clone(), self.resolve_cwd());
+            let path = path.as_ref().to_owned();
+            return Box::pin(async move {
+                check_path(&path)?;
+                command::cat(target, cwd, &path).await
+            });
+        }
         let open = self.open(path);
         Box::pin(async move {
             let mut file = open.await?;
@@ -219,6 +272,9 @@ impl Fs {
     /// Opens the file at `path` for reading as it arrives. Returns once the
     /// API has started sending it; a missing file is an error here.
     pub fn open(&self, path: impl AsRef<str>) -> BoxFuture<'static, Result<File>> {
+        if self.target.user().is_some() {
+            return self.open_as(path.as_ref());
+        }
         let this = self.clone();
         let path = path.as_ref().to_owned();
         Box::pin(async move {
@@ -237,6 +293,40 @@ impl Fs {
                 })
                 .await?;
             Ok(File::new(ResponseStream::new(response.into(), idle)))
+        })
+    }
+
+    /// [`open`](Self::open) for a user: `cat` spawned as the account, its
+    /// output read as it arrives, and its failure, if it fails, read once the
+    /// output ends.
+    fn open_as(&self, path: &str) -> BoxFuture<'static, Result<File>> {
+        let checked = check_path(path);
+        let mut cat = Command::new(self.target.clone(), "cat".into());
+        cat.args(["--", command::cat_path(path)])
+            .env("LC_ALL", "C")
+            .resolve_cwd(self.resolve_cwd());
+        Box::pin(async move {
+            checked?;
+            let mut child = cat.spawn().await?;
+            let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
+            let finish = async move {
+                let mut message = Vec::new();
+                if let Some(mut stderr) = stderr {
+                    while let Some(chunk) = stderr.chunk().await? {
+                        message.extend_from_slice(&chunk);
+                    }
+                }
+                let status = child.wait().await?;
+                match status.success() {
+                    true => Ok(()),
+                    false => Err(failure("open", status, &message)),
+                }
+            };
+            let failed =
+                stream::once(finish).filter_map(|result| std::future::ready(result.err().map(Err)));
+            let stdout = stream::iter(stdout.map(ChildStdout::into_stream)).flatten();
+            let body = stdout.chain(failed);
+            File::from_stream(Box::pin(body)).started().await
         })
     }
 
@@ -273,6 +363,14 @@ impl Fs {
     }
 
     fn mkdir(&self, path: &str, recursive: bool) -> BoxFuture<'static, Result<()>> {
+        if self.target.user().is_some() {
+            let (op, flags): (_, &[&str]) = match recursive {
+                true => ("create_dir_all", &["-p"]),
+                false => ("create_dir", &[]),
+            };
+            let run = self.run(op, "mkdir", flags, &[path]);
+            return Box::pin(async move { run.await.map(drop) });
+        }
         let this = self.clone();
         let path = path.to_owned();
         Box::pin(async move {
@@ -316,13 +414,14 @@ impl Fs {
         let this = self.clone();
         let path = path.as_ref().to_owned();
         Box::pin(async move {
-            this.entry_name(&path)?;
+            this.plan(&[&path])?;
             let session = this
                 .target
                 .with_session(|session| std::future::ready(Ok(session)))
                 .await?;
+            let Plan { names, place } = this.plan(&[&path])?;
             let entry = Entry {
-                name: this.entry_name(&path)?,
+                name: names.into_iter().next().unwrap_or_default(),
                 mode: DEFAULT_MODE,
                 size: len,
                 data: Box::pin(
@@ -331,8 +430,16 @@ impl Fs {
                 ),
             };
             let call = fs_call(&session, "write")?;
-            let archive = archive::stream(vec![entry]);
-            upload(this.client().clone(), call, archive, this.idle()).await
+            let archive = write_archive(vec![entry], place.as_ref());
+            write(
+                this.client().clone(),
+                call,
+                archive,
+                this.idle(),
+                place,
+                session,
+            )
+            .await
         })
     }
 
@@ -349,15 +456,16 @@ impl Fs {
         let local = local.as_ref().to_owned();
         let remote = remote.as_ref().to_owned();
         Box::pin(async move {
-            this.entry_name(&remote)?;
+            this.plan(&[&remote])?;
             let client = this.client().clone();
             let idle = this.idle();
             this.target
                 .with_session(|session| {
                     let (client, local) = (client.clone(), local.clone());
-                    let name = this.entry_name(&remote);
+                    let plan = this.plan(&[&remote]);
                     async move {
-                        let name = name?;
+                        let Plan { names, place } = plan?;
+                        let name = names.into_iter().next().unwrap_or_default();
                         let file = tokio::fs::File::open(&local).await.map_err(Error::Io)?;
                         let metadata = file.metadata().await.map_err(Error::Io)?;
                         let size = metadata.len();
@@ -371,8 +479,8 @@ impl Fs {
                             ),
                         };
                         let call = fs_call(&session, "write")?;
-                        let archive = archive::stream(vec![entry]);
-                        upload(client, call, archive, idle).await?;
+                        let archive = write_archive(vec![entry], place.as_ref());
+                        write(client, call, archive, idle, place, session).await?;
                         Ok(size)
                     }
                 })
@@ -569,6 +677,98 @@ fn local_mode(_: &std::fs::Metadata) -> u32 {
     DEFAULT_MODE
 }
 
+/// The archive names files are written as, and for a user, the call that
+/// places them ([`Fs::plan`]).
+struct Plan {
+    names: Vec<String>,
+    place: Option<Place>,
+}
+
+/// A new directory in `/tmp` to upload a user's files to.
+fn staging_dir() -> String {
+    use std::hash::{BuildHasher, RandomState};
+    let random = RandomState::new().hash_one(std::time::SystemTime::now());
+    format!("/tmp/vercel-upload-{random:016x}")
+}
+
+/// The archive of `entries`, for a user led by their staging directory, so
+/// that other accounts cannot reach the files before they are placed.
+fn write_archive(entries: Vec<Entry>, place: Option<&Place>) -> Source<Error> {
+    let staging = place.map(|place| Entry::dir(place.staging.trim_start_matches('/'), 0o700));
+    archive::stream(staging.into_iter().chain(entries).collect())
+}
+
+/// Moves a user's files from where they were uploaded to `dests`, as the
+/// account, through the user helper; it removes `staging` either way.
+struct Place {
+    fs: Fs,
+    staging: String,
+    dests: Vec<String>,
+}
+
+impl Place {
+    /// The helper that places the files, as root, to run in the session they
+    /// were uploaded to.
+    fn command(&self) -> Command {
+        let user = self.fs.target.user().unwrap_or_default();
+        let home = self.fs.target.home().unwrap_or_default();
+        let cwd = user::in_home(&home, self.fs.cwd.as_deref().unwrap_or_default());
+        let rest = [self.staging.as_str()]
+            .into_iter()
+            .chain(self.dests.iter().map(String::as_str));
+        let mut command = Command::new(self.fs.target.clone(), "python3".into());
+        command
+            .args(user::helper_args("place", user, &cwd, rest))
+            .env("LC_ALL", "C")
+            .sudo(true);
+        command
+    }
+
+    fn check(&self, output: &Output) -> Result<()> {
+        match output.status.success() {
+            true => Ok(()),
+            false => Err(failure("write", output.status, &output.stderr)),
+        }
+    }
+
+    /// Removes the staging directory, for when the helper did not run; a
+    /// failure to is ignored.
+    async fn discard(&self, session: String) {
+        let mut rm = Command::new(self.fs.target.clone(), "rm".into());
+        rm.args(["-rf", "--", &self.staging]).sudo(true);
+        let _ = rm.output_in(session).await;
+    }
+}
+
+/// Sends `archive` to `fs/write` once, then for a user places its files.
+async fn write(
+    client: SandboxClient,
+    call: ApiCall,
+    archive: Source<Error>,
+    idle: Duration,
+    place: Option<Place>,
+    session: String,
+) -> Result<()> {
+    let uploaded = upload(client, call, archive, idle).await;
+    let Some(place) = place else {
+        return uploaded;
+    };
+    let output = match uploaded {
+        Ok(()) => place.command().output_in(session.clone()).await,
+        Err(err) => Err(err),
+    };
+    match output {
+        Ok(output) => place.check(&output),
+        Err(err) => {
+            // An interrupted helper started, and removes the directory itself.
+            if !matches!(err, Error::Interrupted { .. }) && !err.is_session_gone() {
+                place.discard(session).await;
+            }
+            Err(err)
+        }
+    }
+}
+
 /// Sends `archive` to `fs/write` once.
 async fn upload(
     client: SandboxClient,
@@ -630,29 +830,34 @@ impl WriteFiles {
         }
         let fs = self.fs;
         let files = self.files;
-        for (path, mode, _) in &files {
+        for (_, mode, _) in &files {
             check_mode(*mode)?;
-            fs.entry_name(path)?;
         }
+        let paths: Vec<&str> = files.iter().map(|(path, _, _)| path.as_str()).collect();
+        fs.plan(&paths)?;
         let client = fs.client().clone();
         let idle = fs.idle();
         fs.target
             .with_session(|session| {
                 let client = client.clone();
-                let entries: Result<Vec<_>> = files
-                    .iter()
-                    .map(|(path, mode, contents)| {
-                        Ok(Entry {
-                            name: fs.entry_name(path)?,
+                let plan = fs.plan(&paths).map(|Plan { names, place }| {
+                    let entries: Vec<_> = files
+                        .iter()
+                        .zip(names)
+                        .map(|((_, mode, contents), name)| Entry {
+                            name,
                             mode: *mode,
                             size: contents.len() as u64,
                             data: Box::pin(stream::iter([Ok(contents.clone())])),
                         })
-                    })
-                    .collect();
+                        .collect();
+                    (entries, place)
+                });
                 async move {
+                    let (entries, place) = plan?;
                     let call = fs_call(&session, "write")?;
-                    upload(client, call, archive::stream(entries?), idle).await
+                    let archive = write_archive(entries, place.as_ref());
+                    write(client, call, archive, idle, place, session).await
                 }
             })
             .await
