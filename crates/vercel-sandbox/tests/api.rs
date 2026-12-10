@@ -2955,7 +2955,8 @@ fn file_reply(data: &[u8]) -> Reply {
     }
 }
 
-/// The files in a gzip-compressed tar archive: name, mode and contents.
+/// The files and directories in a gzip-compressed tar archive: name, mode
+/// and contents, a directory's name ending with a slash.
 fn untar(gz: &[u8]) -> Vec<(String, u32, Vec<u8>)> {
     use std::io::Read;
     let mut tar = Vec::new();
@@ -2983,7 +2984,7 @@ fn untar(gz: &[u8]) -> Vec<(String, u32, Vec<u8>)> {
                 let path = record.strip_prefix("path=").unwrap().trim_end_matches('\n');
                 pax_path = Some(path.to_owned());
             }
-            b'0' => {
+            b'0' | b'5' => {
                 let name = pax_path.take().unwrap_or_else(|| field(block, 0..100));
                 files.push((name, mode, data));
             }
@@ -4131,4 +4132,474 @@ async fn command_backed_file_calls_resolve_cwd_per_attempt() {
             ("/v2/sandboxes/sessions/sbx_2/cmd".to_owned(), None),
         ]
     );
+}
+
+// --- users ---------------------------------------------------------------------
+
+/// The arguments of a command run as a user, without the helper's source:
+/// `-I -S -c`, then the helper's operation, the user, the directory and the
+/// rest.
+fn helper_args(body: &Value) -> Vec<String> {
+    assert_eq!(body["sudo"], true);
+    let mut args: Vec<String> = body["args"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|arg| arg.as_str().unwrap().to_owned())
+        .collect();
+    match body["command"].as_str() {
+        Some("setpriv") => {
+            assert_eq!(args[..4], ["--pdeathsig", "KILL", "--", "python3"]);
+            args.drain(..4);
+        }
+        command => assert_eq!(command, Some("python3")),
+    }
+    assert_eq!(args[..3], ["-I", "-S", "-c"]);
+    assert!(args[3].contains("def place("), "{}", args[3]);
+    [&args[..3], &args[4..]].concat()
+}
+
+/// `getent passwd <name>` answered for `known` accounts, homed in `/home`;
+/// `None` for any other request.
+fn getent(request: &Recorded, known: &[&str]) -> Option<Reply> {
+    if request.body["command"] != "getent" {
+        return None;
+    }
+    assert_eq!(request.body["args"][0], "passwd");
+    let name = request.body["args"][1].as_str().unwrap();
+    Some(match known.contains(&name) {
+        true => {
+            let entry = format!("{name}:x:1001:1001::/home/{name}:/bin/bash\n");
+            ran(entry.as_bytes(), b"", 0)
+        }
+        false => ran(b"", b"", 2),
+    })
+}
+
+fn strings(args: &[&str]) -> Vec<String> {
+    args.iter().map(|arg| (*arg).to_owned()).collect()
+}
+
+// @lat: [[tests#vercel-sandbox#User commands run through the helper]]
+#[tokio::test]
+async fn user_commands_run_through_the_helper() {
+    let first = Mutex::new(None);
+    let (api, sandbox) = sandbox_api(move |request, _| {
+        if let Some(reply) = getent(request, &["alice", "carol"]) {
+            return reply;
+        }
+        let args = request.body["args"].to_string();
+        let first = first
+            .lock()
+            .unwrap()
+            .get_or_insert(request.body.clone())
+            .clone();
+        match request.method.as_str() {
+            // The first command, as sent.
+            "GET" => {
+                let mut listed = command_json("cmd_1", "sbx_1", Some(0))["command"].clone();
+                listed["name"] = first["command"].clone();
+                listed["args"] = first["args"].clone();
+                reply(200, json!({ "commands": [listed] }))
+            }
+            _ if args.contains("\"carol\"") => ran(b"", b"carol: no\n", 2),
+            _ => ran(b"ok", b"", 0),
+        }
+    })
+    .await;
+
+    let alice = sandbox.user("alice").unwrap();
+    assert_eq!(alice.name(), "alice");
+    let output = alice
+        .command("ls")
+        .arg("-l")
+        .env("HOME", "/x")
+        .env("A", "1")
+        .current_dir("w")
+        .kill_after(Duration::from_millis(1500))
+        .output()
+        .await
+        .unwrap();
+    assert_eq!(output.stdout, b"ok");
+    let run = api.last().body;
+    assert_eq!(
+        helper_args(&run),
+        strings(&[
+            "-I",
+            "-S",
+            "-c",
+            "run",
+            "alice",
+            "/home/alice/w",
+            "ls",
+            "-l"
+        ])
+    );
+    let mut rest = run.as_object().unwrap().clone();
+    rest.remove("args");
+    assert_eq!(
+        Value::Object(rest),
+        json!({
+            "command": "python3",
+            "env": { "VERCEL_SANDBOX_USER_HOME": "/x", "A": "1" },
+            "sudo": true,
+            "timeout": 1500,
+            "wait": true,
+            "logs": true,
+        })
+    );
+
+    // As root, it is a plain `sudo` command.
+    alice
+        .command("ls")
+        .env("HOME", "/x")
+        .sudo(true)
+        .status()
+        .await
+        .unwrap();
+    assert_eq!(
+        api.last().body,
+        json!({
+            "command": "setpriv",
+            "args": ["--pdeathsig", "KILL", "--", "ls"],
+            "env": { "HOME": "/x" },
+            "sudo": true,
+            "wait": true,
+            "logs": true,
+        })
+    );
+
+    let bob = sandbox.user("bob").unwrap();
+    let err = bob.command("true").output().await.unwrap_err();
+    assert!(
+        matches!(&err, Error::NoSuchUser { name } if name == "bob"),
+        "{err:?}"
+    );
+    let err = bob.command("true").status().await.unwrap_err();
+    assert!(matches!(err, Error::NoSuchUser { .. }), "{err:?}");
+    let carol = sandbox.user("carol").unwrap();
+    assert_eq!(carol.command("true").status().await.unwrap().code(), 2);
+    let output = carol.command("true").output().await.unwrap();
+    assert_eq!(output.stderr, b"carol: no\n");
+
+    let children = sandbox.children().await.unwrap();
+    let info = children[0].info();
+    let given = strings(&["-l"]);
+    assert_eq!((info.name.as_str(), info.args), ("ls", given));
+    assert_eq!(info.cwd, "/home/alice/w");
+
+    let before = api.requests().len();
+    for name in ["", "Alice", "9a", "a b", &"a".repeat(33)] {
+        assert!(is_invalid(&sandbox.user(name).unwrap_err()), "{name:?}");
+        assert!(is_invalid(&sandbox.create_user(name).await.unwrap_err()));
+    }
+    assert_eq!(api.requests().len(), before);
+}
+
+// @lat: [[tests#vercel-sandbox#Users are looked up once per session]]
+#[tokio::test]
+async fn users_are_looked_up_once_per_session() {
+    let api = Api::start(|request, n| {
+        if request.method == "GET" {
+            let session = if n == 0 { "sbx_1" } else { "sbx_2" };
+            return reply(200, sandbox_json(session, "running"));
+        }
+        let stopped = request.path.contains("/sbx_1/") && request.body["args"][0] == "-I";
+        if let Some(reply) = getent(request, &["alice"]) {
+            return reply;
+        }
+        match stopped && request.body["args"][6] == "/home/alice/again" {
+            true => reply(410, error_json("sandbox_stopped")),
+            false => ran(b"", b"", 0),
+        }
+    })
+    .await;
+    let sandbox = client(&api).get("preview").await.unwrap();
+    let alice = sandbox.user("alice").unwrap();
+    alice.command("ls").status().await.unwrap();
+    alice.fs().remove_file("x").await.unwrap();
+    let commands: Vec<_> = api.requests()[1..]
+        .iter()
+        .map(|r| r.body["command"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(commands, ["getent", "python3", "python3"]);
+    assert_eq!(api.requests()[1].body["sudo"], false);
+
+    // A resumed session is looked up again.
+    let before = api.requests().len();
+    alice
+        .command("ls")
+        .current_dir("again")
+        .status()
+        .await
+        .unwrap();
+    let sent: Vec<_> = api.requests()[before..]
+        .iter()
+        .map(|r| {
+            (
+                r.path.clone(),
+                r.body["command"].as_str().map(str::to_owned),
+            )
+        })
+        .collect();
+    let in_new = |command: &str| {
+        (
+            "/v2/sandboxes/sessions/sbx_2/cmd".to_owned(),
+            Some(command.to_owned()),
+        )
+    };
+    assert_eq!(sent[0].1.as_deref(), Some("python3"));
+    assert_eq!(
+        sent[sent.len() - 2..],
+        [in_new("getent"), in_new("python3")]
+    );
+
+    // A missing account fails every call, and nothing else is sent.
+    let dave = sandbox.user("dave").unwrap();
+    let before = api.requests().len();
+    let missing = |err: Error| matches!(&err, Error::NoSuchUser { name } if name == "dave");
+    assert!(missing(dave.command("ls").output().await.unwrap_err()));
+    assert!(missing(dave.command("ls").spawn().await.unwrap_err()));
+    assert!(missing(dave.fs().read("f").await.unwrap_err()));
+    assert!(missing(dave.fs().write("f", "x").await.unwrap_err()));
+    let sent: Vec<_> = api.requests()[before..]
+        .iter()
+        .map(|r| r.body["command"].clone())
+        .collect();
+    assert_eq!(sent, vec![json!("getent"); 4]);
+}
+
+// @lat: [[tests#vercel-sandbox#A user's staged upload is removed if never placed]]
+#[tokio::test]
+async fn a_users_staged_upload_is_removed_if_never_placed() {
+    let uploads = Mutex::new(0);
+    let (api, sandbox) = sandbox_api(move |request, _| {
+        if let Some(reply) = getent(request, &["alice"]) {
+            return reply;
+        }
+        match (request.path.as_str(), request.body["command"].as_str()) {
+            (FS_WRITE, _) => {
+                let mut uploads = uploads.lock().unwrap();
+                *uploads += 1;
+                match *uploads {
+                    1 => reply(500, error_json("internal_error")),
+                    _ => reply(200, json!({})),
+                }
+            }
+            (_, Some("setpriv")) if request.body["args"][3] == "python3" => {
+                reply(500, error_json("internal_error"))
+            }
+            _ => ran(b"", b"", 0),
+        }
+    })
+    .await;
+    let fs = sandbox.user("alice").unwrap().fs();
+    for _ in 0..2 {
+        fs.write("a", "1").await.unwrap_err();
+        let requests = api.requests();
+        let upload = requests.iter().rfind(|r| r.path == FS_WRITE).unwrap();
+        let staging = format!("/{}", untar(&upload.raw)[0].0.strip_suffix('/').unwrap());
+        let rm = requests.last().unwrap();
+        assert_eq!(
+            (&rm.body["command"], &rm.body["args"], &rm.body["sudo"]),
+            (
+                &json!("setpriv"),
+                &json!(["--pdeathsig", "KILL", "--", "rm", "-rf", "--", staging]),
+                &json!(true)
+            )
+        );
+    }
+    let sent: Vec<_> = sent(&api).into_iter().map(|(_, path)| path).collect();
+    assert_eq!(sent, [CMD, FS_WRITE, CMD, FS_WRITE, CMD, CMD]);
+}
+
+// @lat: [[tests#vercel-sandbox#Users are created with useradd]]
+#[tokio::test]
+async fn users_are_created_with_useradd() {
+    let (api, sandbox) = sandbox_api(|request, _| {
+        let name = request.body["args"].as_array().unwrap().last().unwrap();
+        match (request.body["command"].as_str(), name.as_str()) {
+            (Some("getent"), Some("bob")) => ran(b"bob:x:1001:1001::/home/bob:/bin/bash\n", b"", 0),
+            (Some("getent"), _) => ran(b"", b"", 2),
+            (_, Some("alice")) => ran(b"", b"", 0),
+            (_, Some("bob")) => ran(b"", b"useradd: user 'bob' already exists\n", 9),
+            (_, Some("staff")) => ran(b"", b"useradd: group staff exists\n", 9),
+            _ => ran(
+                b"",
+                b"useradd: cannot lock /etc/passwd; try again later.\n",
+                10,
+            ),
+        }
+    })
+    .await;
+    let alice = sandbox.create_user("alice").await.unwrap();
+    assert_eq!(alice.name(), "alice");
+    assert_eq!(
+        api.last().body,
+        json!({
+            "command": "setpriv",
+            "args": [
+                "--pdeathsig", "KILL", "--",
+                "useradd", "--create-home", "--user-group", "--shell", "/bin/bash", "--", "alice",
+            ],
+            "env": { "LC_ALL": "C" },
+            "sudo": true,
+            "wait": true,
+            "logs": true,
+        })
+    );
+    let err = sandbox.create_user("bob").await.unwrap_err();
+    assert!(
+        matches!(&err, Error::UserExists { name } if name == "bob"),
+        "{err:?}"
+    );
+    let err = sandbox.create_user("staff").await.unwrap_err();
+    assert!(
+        matches!(&err, Error::Fs { op: "create_user", message, .. } if message.contains("group staff exists")),
+        "{err:?}"
+    );
+    let session = sandbox.current_session().unwrap();
+    let err = session.create_user("carol").await.unwrap_err();
+    assert!(
+        matches!(&err, Error::Fs { op: "create_user", message, .. } if message.contains("cannot lock")),
+        "{err:?}"
+    );
+}
+
+// @lat: [[tests#vercel-sandbox#User file calls run as the user]]
+#[tokio::test]
+async fn user_file_calls_run_as_the_user() {
+    let opened = Arc::new(Mutex::new(String::new()));
+    let spawned = opened.clone();
+    let (api, sandbox) = sandbox_api(move |request, _| {
+        if let Some(reply) = getent(request, &["alice"]) {
+            return reply;
+        }
+        let args = request.body["args"].as_array().cloned().unwrap_or_default();
+        let last = args.last().and_then(Value::as_str).unwrap_or_default();
+        let streamed = request
+            .query
+            .iter()
+            .any(|(k, v)| k == "wait" && v == "true");
+        let missing = spawned.lock().unwrap().as_str() == "missing";
+        match (request.method.as_str(), request.path.as_str()) {
+            ("POST", FS_WRITE) => reply(200, json!({})),
+            ("POST", CMD) if !streamed => {
+                *spawned.lock().unwrap() = last.to_owned();
+                command_reply(None)
+            }
+            ("POST", CMD) if last == "missing" => {
+                ran(b"", b"cat: missing: No such file or directory\n", 1)
+            }
+            ("POST", CMD) if last == "/root/x" => {
+                ran(b"", b"write: /root/x: Permission denied\n", 1)
+            }
+            ("POST", CMD) if args.iter().any(|arg| arg == "cat") => ran(b"data", b"", 0),
+            ("POST", CMD) => ran(b"", b"", 0),
+            ("GET", LOGS) if missing => {
+                stream(&[stderr(b"cat: missing: No such file or directory\n")])
+            }
+            ("GET", LOGS) => stream(&[stdout(b"stre"), stdout(b"amed")]),
+            ("GET", CMD_1) => command_reply(Some(if missing { 1 } else { 0 })),
+            _ => reply(404, error_json("not_found")),
+        }
+    })
+    .await;
+    let fs = sandbox.user("alice").unwrap().fs();
+
+    assert_eq!(fs.read("f").await.unwrap(), b"data");
+    assert_eq!(
+        helper_args(&api.last().body),
+        strings(&[
+            "-I",
+            "-S",
+            "-c",
+            "run",
+            "alice",
+            "/home/alice",
+            "cat",
+            "--",
+            "f"
+        ])
+    );
+    assert_eq!(api.last().body["env"], json!({ "LC_ALL": "C" }));
+    assert!(fs.read("missing").await.unwrap_err().is_not_found());
+
+    fs.with_current_dir("w")
+        .create_dir_all("a/b")
+        .await
+        .unwrap();
+    assert_eq!(
+        helper_args(&api.last().body)[3..],
+        strings(&["run", "alice", "/home/alice/w", "mkdir", "-p", "--", "a/b"])
+    );
+    fs.remove_file("x").await.unwrap();
+    assert_eq!(
+        helper_args(&api.last().body)[3..],
+        strings(&["run", "alice", "/home/alice", "rm", "--", "x"])
+    );
+
+    fs.write_files()
+        .file("a/x", "1")
+        .file_with_mode("/abs/y", "2", 0o755)
+        .await
+        .unwrap();
+    let requests = api.requests();
+    let [upload, place] = &requests[requests.len() - 2..] else {
+        unreachable!()
+    };
+    assert_eq!(upload.path, FS_WRITE);
+    let files = untar(&upload.raw);
+    let staging = files[0].0.strip_suffix('/').unwrap().to_owned();
+    assert!(staging.starts_with("tmp/vercel-upload-"), "{staging}");
+    assert_eq!(
+        files,
+        [
+            (format!("{staging}/"), 0o700, vec![]),
+            (format!("{staging}/0"), 0o644, b"1".to_vec()),
+            (format!("{staging}/1"), 0o755, b"2".to_vec()),
+        ]
+    );
+    let staging = format!("/{staging}");
+    assert_eq!(
+        helper_args(&place.body)[3..],
+        strings(&[
+            "place",
+            "alice",
+            "/home/alice",
+            &staging,
+            "/home/alice/a/x",
+            "/abs/y"
+        ])
+    );
+    assert_eq!(place.body["env"], json!({ "LC_ALL": "C" }));
+    fs.write("./b/../c/", "z").await.unwrap();
+    assert_eq!(
+        helper_args(&api.last().body)[7..],
+        strings(&["/home/alice/c"])
+    );
+    let before = api.requests().len();
+    let err = fs.write("/", "z").await.unwrap_err();
+    assert!(matches!(err, Error::InvalidInput(_)), "{err:?}");
+    assert_eq!(api.requests().len(), before);
+    let err = fs.write("/root/x", "y").await.unwrap_err();
+    assert_eq!(
+        err.io_error_kind(),
+        Some(std::io::ErrorKind::PermissionDenied)
+    );
+
+    let mut file = fs.open("f").await.unwrap();
+    assert_eq!(read_all(&mut file).await.unwrap(), b"streamed");
+    let spawn = api
+        .requests()
+        .into_iter()
+        .rfind(|r| r.method == "POST" && r.path == CMD)
+        .unwrap();
+    assert_eq!(
+        helper_args(&spawn.body)[3..],
+        strings(&["run", "alice", "/home/alice", "cat", "--", "f"])
+    );
+    let err = fs.open("missing").await.map(drop).unwrap_err();
+    assert!(err.is_not_found(), "{err:?}");
+    assert_eq!(opened.lock().unwrap().as_str(), "missing");
 }

@@ -1,0 +1,113 @@
+"""Runs a command, or places uploaded files, as a Linux account.
+
+Run with `sudo` as `python3 -I -S -c <this> <op> <user> <cwd> ...`, where
+`cwd` is resolved against the account's home, which an empty one names:
+
+- `run <user> <cwd> <program> <args>...` switches to the account and execs
+  the program, so it is the process `sudo` started. `HOME`, `USER`, `LOGNAME`
+  and `SHELL` come from the account, unless the caller set them: `sudo`
+  resets those four, so the caller's values arrive with the prefix
+  `VERCEL_SANDBOX_USER_`. A program that cannot be run exits with 127, or 126
+  if it was found, as in a shell. A `cwd`, or home, that cannot be entered
+  prints `vercel-sandbox: <cwd>: <reason>` and exits with 1, as `cd` would.
+- `place <user> <cwd> <staging> <dest>...` gives the account the files
+  uploaded as `<staging>/0`, `<staging>/1`, ..., then, as the account, moves
+  each to its destination, making missing parents. `<staging>` is removed
+  either way. A failure prints `write: <dest>: <reason>` and exits with 1.
+
+A missing account prints `vercel-sandbox: no user named <user>` and exits
+with 2, before anything runs.
+"""
+
+import ctypes
+import errno
+import os
+import pwd
+import shutil
+import signal
+import sys
+
+ACCOUNT_VARS = ("HOME", "USER", "LOGNAME", "SHELL")
+GIVEN = "VERCEL_SANDBOX_USER_"
+PR_SET_PDEATHSIG = 1  # from <linux/prctl.h>
+
+
+def become(account):
+    os.initgroups(account.pw_name, account.pw_gid)
+    os.setresgid(account.pw_gid, account.pw_gid, account.pw_gid)
+    os.setresuid(account.pw_uid, account.pw_uid, account.pw_uid)
+
+
+def run(account, cwd, program, *args):
+    become(account)
+    values = (account.pw_dir, account.pw_name, account.pw_name, account.pw_shell)
+    for name, value in zip(ACCOUNT_VARS, values):
+        os.environ[name] = os.environ.pop(GIVEN + name, value)
+    cwd = os.path.join(account.pw_dir, cwd)
+    try:
+        os.chdir(cwd)
+    except OSError as e:
+        sys.exit(f"vercel-sandbox: {cwd}: {e.strerror}")
+    # `sudo` cannot pass a SIGKILL on: have the kernel deliver it.
+    ctypes.CDLL(None).prctl(PR_SET_PDEATHSIG, signal.SIGKILL)
+    try:
+        os.execvp(program, (program, *args))
+    except OSError as e:
+        print(f"vercel-sandbox: {program}: {e.strerror}", file=sys.stderr)
+        os._exit(127 if e.errno == errno.ENOENT else 126)
+
+
+def place(account, cwd, staging, *dests):
+    cwd = os.path.join(account.pw_dir, cwd)
+    try:
+        for root, _, files in os.walk(staging):
+            os.chown(root, account.pw_uid, account.pw_gid)
+            for name in files:
+                os.chown(os.path.join(root, name), account.pw_uid, account.pw_gid)
+        child = os.fork()
+        if child == 0:
+            become(account)
+            os._exit(move(cwd, staging, dests))
+        status = os.waitstatus_to_exitcode(os.waitpid(child, 0)[1])
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
+    if status < 0:
+        sys.exit(f"write: killed by signal {-status}")
+    sys.exit(status)
+
+
+def move(cwd, staging, dests):
+    for index, dest in enumerate(dests):
+        source = os.path.join(staging, str(index))
+        dest = os.path.join(cwd, dest)
+        try:
+            os.makedirs(os.path.dirname(dest), exist_ok=True)
+            try:
+                os.rename(source, dest)
+            except OSError as e:
+                if e.errno != errno.EXDEV:
+                    raise
+                shutil.copyfile(source, dest)
+                shutil.copymode(source, dest)
+        except OSError as e:
+            print(f"write: {dest}: {e.strerror}", file=sys.stderr, flush=True)
+            return 1
+    return 0
+
+
+def main():
+    op, user, cwd, *rest = sys.argv[1:]
+    try:
+        account = pwd.getpwnam(user)
+    except KeyError:
+        if op == "place":
+            shutil.rmtree(rest[0], ignore_errors=True)
+        print(f"vercel-sandbox: no user named {user}", file=sys.stderr)
+        sys.exit(2)
+    try:
+        {"run": run, "place": place}[op](account, cwd, *rest)
+    except OSError as e:
+        sys.exit(f"{op}: {e.filename or user}: {e.strerror}")
+
+
+main()

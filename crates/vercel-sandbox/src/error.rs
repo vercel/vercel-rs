@@ -114,7 +114,8 @@ pub enum Error {
     Timeout(std::time::Duration),
 
     /// A file operation failed in the sandbox: the command behind one of
-    /// the [`Fs`](crate::Fs) calls that run a command exited with an error.
+    /// the [`Fs`](crate::Fs) calls that run a command exited with an error,
+    /// as did [`create_user`](crate::Sandbox::create_user)'s.
     /// `kind` is read from the message, which names the paths;
     /// [`io_error_kind`](Self::io_error_kind) returns it.
     #[error("{op} failed: {message}")]
@@ -126,6 +127,22 @@ pub enum Error {
         kind: std::io::ErrorKind,
         /// What the command printed to stderr.
         message: String,
+    },
+
+    /// The account a [`User`](crate::User) names does not exist in the
+    /// sandbox. Nothing ran.
+    #[error("no user named {name:?} in the sandbox")]
+    NoSuchUser {
+        /// The account's name.
+        name: String,
+    },
+
+    /// [`create_user`](crate::Sandbox::create_user) found the account
+    /// already there.
+    #[error("user {name:?} already exists in the sandbox")]
+    UserExists {
+        /// The account's name.
+        name: String,
     },
 
     /// A local file could not be read or written, or a

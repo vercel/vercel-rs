@@ -4,7 +4,7 @@
 use std::io::ErrorKind;
 
 use crate::process::{Command, ResolveCwd, Target};
-use crate::{Error, Result};
+use crate::{Error, ExitStatus, Result};
 
 /// The calls that take more than one system call, `read_dir`,
 /// `remove_dir_all` and `copy`, as a Python program run with the call's name
@@ -69,19 +69,46 @@ pub(super) async fn run(
         .resolve_cwd(cwd)
         .output_limit(MAX_OUTPUT);
     let output = command.output().await?;
-    if output.status.success() {
-        return Ok(output.stdout);
+    match output.status.success() {
+        true => Ok(output.stdout),
+        false => Err(failure(op, output.status, &output.stderr)),
     }
-    let stderr = String::from_utf8_lossy(&output.stderr);
+}
+
+/// The file `path`, read by `cat` with no cap on its size: for a user,
+/// whose reads cannot use `fs/read`.
+pub(super) async fn cat(target: Target, cwd: ResolveCwd, path: &str) -> Result<Vec<u8>> {
+    let mut command = Command::new(target, "cat".into());
+    command
+        .args(["--", cat_path(path)])
+        .env("LC_ALL", "C")
+        .resolve_cwd(cwd);
+    let output = command.output().await?;
+    match output.status.success() {
+        true => Ok(output.stdout),
+        false => Err(failure("read", output.status, &output.stderr)),
+    }
+}
+
+/// `path` as `cat` is given it: `cat` reads `-` as its stdin, even after
+/// `--`.
+pub(super) fn cat_path(path: &str) -> &str {
+    if path == "-" { "./-" } else { path }
+}
+
+/// [`Error::Fs`] for `op`, whose command exited with `status` after
+/// printing `stderr`.
+pub(crate) fn failure(op: &'static str, status: ExitStatus, stderr: &[u8]) -> Error {
+    let stderr = String::from_utf8_lossy(stderr);
     let message = match stderr.trim() {
-        "" => format!("the command exited with {}", output.status),
+        "" => format!("the command exited with {status}"),
         text => text.to_owned(),
     };
-    Err(Error::Fs {
+    Error::Fs {
         op,
         kind: classify(&message),
         message,
-    })
+    }
 }
 
 /// [`run`] of [`OPS`] for `op` on `paths`. `-I` keeps the working

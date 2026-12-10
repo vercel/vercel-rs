@@ -3,6 +3,7 @@
 use std::fmt;
 use std::io;
 use std::pin::Pin;
+use std::sync::{Mutex, PoisonError};
 use std::task::{Context, Poll};
 
 use bytes::{Buf, Bytes};
@@ -21,7 +22,8 @@ use crate::{Error, Result};
 /// next bytes fails with [`Error::Timeout`]. The file is read whole and in
 /// order: there is no seeking.
 pub struct File {
-    body: ResponseStream<Error>,
+    /// A `Mutex` only to be `Sync`: it is reached through `&mut self`.
+    body: Mutex<Body>,
     /// The unread rest of the last chunk.
     buf: Bytes,
     state: ReadState,
@@ -34,13 +36,29 @@ enum ReadState {
     Failed,
 }
 
+/// The chunks of the file: a response body, or a command's output that ends
+/// with its failure, if it failed.
+pub(crate) type Body = Pin<Box<dyn Stream<Item = Result<Bytes>> + Send>>;
+
 impl File {
     pub(crate) fn new(body: ResponseStream<Error>) -> Self {
+        Self::from_stream(Box::pin(body))
+    }
+
+    pub(crate) fn from_stream(body: Body) -> Self {
         Self {
-            body,
+            body: Mutex::new(body),
             buf: Bytes::new(),
             state: ReadState::Reading,
         }
+    }
+
+    /// The file once its first chunk, its end or its failure has arrived.
+    pub(crate) async fn started(mut self) -> Result<Self> {
+        if let Some(chunk) = self.chunk().await? {
+            self.buf = chunk;
+        }
+        Ok(self)
     }
 
     /// Reads the next chunk of the file; `None` at the end.
@@ -59,7 +77,8 @@ impl File {
                 return Poll::Ready(Err(Error::Truncated("an earlier read failed".into())));
             }
         }
-        let item = std::task::ready!(Pin::new(&mut self.body).poll_next(cx));
+        let body = self.body.get_mut().unwrap_or_else(PoisonError::into_inner);
+        let item = std::task::ready!(body.as_mut().poll_next(cx));
         Poll::Ready(match item {
             Some(Ok(chunk)) => Ok(Some(chunk)),
             Some(Err(err)) => {
