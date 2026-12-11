@@ -60,10 +60,12 @@ def run(account, cwd, program, *args):
 def place(account, cwd, staging, *dests):
     cwd = os.path.join(account.pw_dir, cwd)
     try:
-        for root, _, files in os.walk(staging):
-            os.chown(root, account.pw_uid, account.pw_gid)
-            for name in files:
-                os.chown(os.path.join(root, name), account.pw_uid, account.pw_gid)
+        # The directory last, and no link followed: once it is the account's,
+        # the account could swap a file for a link to one that is not.
+        owner = (account.pw_uid, account.pw_gid)
+        for index in range(len(dests)):
+            os.chown(os.path.join(staging, str(index)), *owner, follow_symlinks=False)
+        os.chown(staging, *owner, follow_symlinks=False)
         child = os.fork()
         if child == 0:
             become(account)
