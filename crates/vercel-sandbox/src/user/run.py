@@ -12,7 +12,8 @@ Run with `sudo` as `python3 -I -S -c <this> <op> <user> <cwd> ...`, where
   prints `vercel-sandbox: <cwd>: <reason>` and exits with 1, as `cd` would.
 - `place <user> <cwd> <staging> <dest>...` gives the account the files
   uploaded as `<staging>/0`, `<staging>/1`, ..., then, as the account, moves
-  each to its destination, making missing parents. `<staging>` is removed
+  each to its destination, replacing it and making missing parents. A
+  destination on another filesystem gets a copy. `<staging>` is removed
   either way. A failure prints `write: <dest>: <reason>` and exits with 1.
 
 A missing account prints `vercel-sandbox: no user named <user>` and exits
@@ -26,6 +27,7 @@ import pwd
 import shutil
 import signal
 import sys
+import tempfile
 
 ACCOUNT_VARS = ("HOME", "USER", "LOGNAME", "SHELL")
 GIVEN = "VERCEL_SANDBOX_USER_"
@@ -89,12 +91,25 @@ def move(cwd, staging, dests):
             except OSError as e:
                 if e.errno != errno.EXDEV:
                     raise
-                shutil.copyfile(source, dest)
-                shutil.copymode(source, dest)
+                replace(source, dest)
         except OSError as e:
             print(f"write: {dest}: {e.strerror}", file=sys.stderr, flush=True)
             return 1
     return 0
+
+
+def replace(source, dest):
+    """Copies `source` beside `dest` and renames the copy over it, so that
+    `dest` is replaced as a `rename` of `source` would have replaced it."""
+    fd, part = tempfile.mkstemp(dir=os.path.dirname(dest))
+    os.close(fd)
+    try:
+        shutil.copyfile(source, part)
+        shutil.copymode(source, part)
+        os.rename(part, dest)
+    except OSError:
+        os.unlink(part)
+        raise
 
 
 def main():
