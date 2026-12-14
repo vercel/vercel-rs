@@ -139,6 +139,8 @@ jobs:
           cargo clippy -p vercel-oidc --all-targets --locked --no-default-features --features rustls-aws-lc-rs,webpki-roots -- -D warnings
           cargo clippy -p vercel-oidc --all-targets --locked --no-default-features --features rustls-ring,native-roots,webpki-roots -- -D warnings
           cargo clippy -p vercel-jwt --all-targets --locked --no-default-features --features ring -- -D warnings
+          cargo clippy -p vercel-oidc --all-targets --locked --features verify -- -D warnings
+          cargo clippy -p vercel-oidc --all-targets --locked --no-default-features --features rustls-ring,webpki-roots,verify -- -D warnings
           cargo clippy -p vercel --all-targets --locked --features oidc -- -D warnings
           cargo clippy -p vercel-sandbox --all-targets --locked --no-default-features --features rustls-aws-lc-rs,webpki-roots -- -D warnings
           cargo clippy -p vercel-sandbox --all-targets --locked --no-default-features --features rustls-ring,native-roots,webpki-roots -- -D warnings
@@ -150,6 +152,7 @@ jobs:
           cargo doc -p vercel-core --features local-refresh --no-deps --locked
           cargo doc -p vercel-blob --features blocking --no-deps --locked
           cargo doc -p vercel-jwt --no-deps --locked
+          cargo doc -p vercel-oidc --features verify --no-deps --locked
         env:
           RUSTDOCFLAGS: -D warnings
 
@@ -175,6 +178,10 @@ jobs:
         run: cargo test -p vercel-blob --locked --profile ci --features blocking
       - name: Test (JWT verification)
         run: cargo test -p vercel-jwt --locked --profile ci --no-default-features --features ring
+      - name: Test (OIDC verification)
+        run: |
+          cargo test -p vercel-oidc --locked --profile ci --features verify
+          cargo test -p vercel-oidc --locked --profile ci --no-default-features --features rustls-ring,webpki-roots,verify
       - name: Test (bundled roots only)
         run: |
           cargo test -p vercel-core --locked --profile ci --no-default-features --features rustls-aws-lc-rs,webpki-roots

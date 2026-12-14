@@ -1,4 +1,5 @@
-//! Tokens signed by test keys, and a scripted key server.
+//! Shared with vercel-oidc's verification tests: tokens signed by test keys,
+//! and a scripted key server.
 #![allow(dead_code, unreachable_pub)]
 
 pub mod fixtures;

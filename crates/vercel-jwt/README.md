@@ -23,3 +23,6 @@ fn verifier() -> Verifier {
     Verifier::new(reqwest::Client::new(), jwks, Issuer::scoped("https://oidc.vercel.com"))
 }
 ```
+
+For Vercel OIDC tokens, use `vercel-oidc` with feature `verify`: it pins
+Vercel's issuers and checks the project, environment and owner as well.

@@ -29,3 +29,8 @@ async fn handle(ctx: &Context, oidc: &OidcClient, headers: &http::HeaderMap) -> 
 
 Exchanged tokens expire when the original does, and are not cached: every
 call exchanges again.
+
+With feature `verify`, services that receive Vercel OIDC tokens verify them
+against Vercel's published keys (`oidc.verify(token)`, by default for this
+deployment's team, project and environment) and derive stable identities
+(`oidc.identity(token)`).

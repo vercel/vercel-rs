@@ -1,8 +1,9 @@
 use std::fmt;
 use std::sync::Arc;
 
-use vercel_core::{Context, Error, Result};
+use vercel_core::Context;
 
+use crate::Result;
 use crate::exchange::ExchangeRequest;
 
 // @lat: [[oidc#OIDC Client]]
@@ -13,14 +14,16 @@ use crate::exchange::ExchangeRequest;
 /// token is the one exchanged.
 #[derive(Clone)]
 pub struct OidcClient {
-    inner: Arc<Inner>,
-    context: Context,
+    pub(crate) inner: Arc<Inner>,
+    pub(crate) context: Context,
 }
 
-struct Inner {
+pub(crate) struct Inner {
     /// `<oidc_url>/~token`.
     token_url: String,
-    http: reqwest::Client,
+    pub(crate) http: reqwest::Client,
+    #[cfg(feature = "verify")]
+    pub(crate) verifier: vercel_jwt::Verifier,
 }
 
 impl fmt::Debug for OidcClient {
@@ -89,7 +92,9 @@ impl fmt::Debug for OidcClientBuilder {
 }
 
 impl OidcClientBuilder {
-    /// Uses this OIDC issuer instead of [`OidcClient::DEFAULT_OIDC_URL`].
+    /// Uses this OIDC issuer instead of [`OidcClient::DEFAULT_OIDC_URL`],
+    /// for exchanges and (feature `verify`) its signing keys. The issuers
+    /// verified tokens must carry stay Vercel's own.
     pub fn oidc_url(mut self, url: impl Into<String>) -> Self {
         self.oidc_url = Some(url.into());
         self
@@ -102,8 +107,9 @@ impl OidcClientBuilder {
         let url = self
             .oidc_url
             .unwrap_or_else(|| OidcClient::DEFAULT_OIDC_URL.to_owned());
-        let invalid = || Error::config(format!("invalid Vercel OIDC URL: {url}"));
-        let mut token_url = reqwest::Url::parse(&url).map_err(|_| invalid())?;
+        let invalid = || vercel_core::Error::config(format!("invalid Vercel OIDC URL: {url}"));
+        let oidc_url = reqwest::Url::parse(&url).map_err(|_| invalid())?;
+        let mut token_url = oidc_url.clone();
         token_url
             .path_segments_mut()
             .map_err(|_| invalid())?
@@ -112,6 +118,8 @@ impl OidcClientBuilder {
         Ok(OidcClient {
             inner: Arc::new(Inner {
                 token_url: token_url.into(),
+                #[cfg(feature = "verify")]
+                verifier: crate::verify::verifier(&http, &oidc_url),
                 http,
             }),
             context: self.context,
@@ -128,7 +136,10 @@ mod tests {
         let ctx = Context::builder().env(Default::default()).build().unwrap();
         for url in ["not a url", "mailto:oidc@vercel.com"] {
             let err = OidcClient::builder(&ctx).oidc_url(url).build().unwrap_err();
-            assert!(matches!(err, Error::Config(_)), "{url}: {err}");
+            assert!(
+                matches!(err, crate::Error::Core(vercel_core::Error::Config(_))),
+                "{url}: {err}"
+            );
         }
         let oidc = OidcClient::new(&ctx).unwrap();
         assert_eq!(oidc.inner.token_url, "https://oidc.vercel.com/~token");

@@ -9,7 +9,7 @@ use serde::Deserialize;
 use serde::de::Error as _;
 use vercel_core::retry::{self, RetryDecision};
 use vercel_core::token::BoxFuture;
-use vercel_core::{ApiError, Context, Error, Result, RetryPolicy, Token};
+use vercel_core::{ApiError, Context, Error, RetryPolicy, Token};
 
 const TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_RESPONSE_BYTES: usize = 64 * 1024;
@@ -70,14 +70,15 @@ impl ExchangeRequest {
     /// Fails with [`Error::MissingCredentials`] when there is none; a failed
     /// exchange keeps the issuer's status ([`Error::Api`]), or is
     /// [`Error::CredentialsUnavailable`] when it failed transiently; a
-    /// response without a token is [`Error::Decode`]. The
-    /// future owns everything it uses, so it is `Send + 'static`.
-    pub fn send(self) -> impl Future<Output = Result<Token>> + Send + 'static {
+    /// response without a token is [`Error::Decode`]. Each comes as
+    /// [`crate::Error::Core`]. The future owns everything it uses, so it is
+    /// `Send + 'static`.
+    pub fn send(self) -> impl Future<Output = crate::Result<Token>> + Send + 'static {
         self.run()
     }
 
     // @lat: [[oidc#Token Exchange]]
-    async fn run(self) -> Result<Token> {
+    async fn run(self) -> crate::Result<Token> {
         let http = &self.http;
         let user_agent = &vercel_core::http::user_agent("oidc", env!("CARGO_PKG_VERSION"));
         let (context, given, audience, jti) =
@@ -111,13 +112,13 @@ impl ExchangeRequest {
                 Failure::decision,
             )
             .await
-            .map_err(Failure::into_error)
+            .map_err(|failure| failure.into_error().into())
     }
 }
 
 impl IntoFuture for ExchangeRequest {
-    type Output = Result<Token>;
-    type IntoFuture = BoxFuture<'static, Result<Token>>;
+    type Output = crate::Result<Token>;
+    type IntoFuture = BoxFuture<'static, crate::Result<Token>>;
 
     fn into_future(self) -> Self::IntoFuture {
         Box::pin(self.send())
