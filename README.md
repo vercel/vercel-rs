@@ -19,7 +19,8 @@ portable static binaries.
 | [`vercel-drives`](crates/vercel-drives) | Vercel Drives: persistent filesystems that sandboxes mount |
 | [`vercel-sandbox`](crates/vercel-sandbox) | [Vercel Sandbox](https://vercel.com/docs/vercel-sandbox): isolated microVMs for running untrusted code |
 | [`vercel-core`](crates/vercel-core) | Shared HTTP, TLS, retry, credential and error plumbing |
-| [`vercel-oidc`](crates/vercel-oidc) | Exchanging [Vercel OIDC](https://vercel.com/docs/oidc) tokens for other audiences |
+| [`vercel-oidc`](crates/vercel-oidc) | Exchanging [Vercel OIDC](https://vercel.com/docs/oidc) tokens for other audiences, and verifying received ones |
+| [`vercel-jwt`](crates/vercel-jwt) | Verifying RS256 JWTs against a published key set |
 
 Start with [`vercel-blob`](crates/vercel-blob/README.md) and its
 [examples](crates/vercel-blob/examples).

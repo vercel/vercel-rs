@@ -13,8 +13,9 @@ use hyper::{Request, Response, server::conn::http1, service::service_fn};
 use hyper_util::rt::TokioIo;
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
+use vercel_core::Context;
 use vercel_core::context::{OIDC_HEADER, OIDC_TOKEN_VAR};
-use vercel_core::{Context, Error};
+use vercel_oidc::Error;
 use vercel_oidc::OidcClient;
 
 struct Recorded {
@@ -184,7 +185,13 @@ async fn exchange_failures_keep_their_status() {
     // One that outlasts the retries is `CredentialsUnavailable`.
     let issuer = Issuer::start(|_| (503, json!({ "error": "busy" }))).await;
     let err = client(&issuer, &ctx).exchange("api://x").await.unwrap_err();
-    assert!(matches!(err, Error::CredentialsUnavailable(_)), "{err}");
+    assert!(
+        matches!(
+            err,
+            Error::Core(vercel_core::Error::CredentialsUnavailable(_))
+        ),
+        "{err}"
+    );
     assert_eq!(issuer.count(), 3);
 }
 
@@ -225,7 +232,10 @@ async fn malformed_responses_are_decode_errors() {
         let body = body.to_owned();
         let issuer = Issuer::start_raw(move |_| reply(200, body.clone())).await;
         let err = client(&issuer, &ctx).exchange("api://x").await.unwrap_err();
-        assert!(matches!(err, Error::Decode(_)), "{err}");
+        assert!(
+            matches!(err, Error::Core(vercel_core::Error::Decode(_))),
+            "{err}"
+        );
         assert_eq!(issuer.count(), 1);
     }
 

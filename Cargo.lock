@@ -2143,20 +2143,43 @@ dependencies = [
 ]
 
 [[package]]
-name = "vercel-oidc"
+name = "vercel-jwt"
 version = "0.1.0-alpha.1"
 dependencies = [
+ "aws-lc-rs",
+ "base64",
  "bytes",
  "http",
  "http-body-util",
  "hyper",
  "hyper-util",
  "reqwest",
+ "ring",
+ "serde_json",
+ "thiserror",
+ "tokio",
+]
+
+[[package]]
+name = "vercel-oidc"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "aws-lc-rs",
+ "base64",
+ "bytes",
+ "http",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "reqwest",
+ "ring",
  "secrecy",
  "serde",
  "serde_json",
+ "thiserror",
  "tokio",
  "vercel-core",
+ "vercel-jwt",
 ]
 
 [[package]]
