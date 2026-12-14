@@ -35,13 +35,11 @@ fastrand.workspace = true
 futures-core.workspace = true
 futures-util.workspace = true
 http.workspace = true
-http-body.workspace = true
 httpdate.workspace = true
 percent-encoding.workspace = true
 reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-sync_wrapper.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true
 time = { workspace = true, features = ["parsing"] }
@@ -54,6 +52,7 @@ vercel-core.workspace = true
 
 [dev-dependencies]
 flate2.workspace = true
+http-body.workspace = true
 http-body-util.workspace = true
 hyper.workspace = true
 hyper-util.workspace = true

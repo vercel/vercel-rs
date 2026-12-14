@@ -283,6 +283,18 @@ fn effective_code(api: &ApiError) -> &str {
     }
 }
 
+impl From<vercel_core::transfer::Stalled> for Error {
+    fn from(stalled: vercel_core::transfer::Stalled) -> Self {
+        Self::Timeout(stalled.0)
+    }
+}
+
+impl From<vercel_core::transfer::SizeChanged> for Error {
+    fn from(err: vercel_core::transfer::SizeChanged) -> Self {
+        Self::Body(Box::new(std::io::Error::other(err)))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
