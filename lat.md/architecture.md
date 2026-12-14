@@ -26,6 +26,7 @@ vercel-rs/
     │   ├── tests/        # wire-level tests against a scripted local server
     │   └── examples/     # one small runnable program per feature area
     ├── vercel-drives/    # Drives SDK (async + `blocking` feature)
+    ├── vercel-jwt/       # RS256 JWT verification against a key set
     ├── vercel-oidc/      # OIDC token exchange
     ├── vercel-sandbox/   # Sandbox SDK (async; lifecycle, commands and output so far)
     └── vercel/           # facade, re-exports behind features
@@ -35,7 +36,7 @@ This mirrors google-cloud-rust (shared `gax` core + per-service crates) and asyn
 
 ## Crates
 
-Each crate has a single responsibility; the dependency graph is `vercel` → `vercel-blob`, `vercel-drives`, `vercel-oidc` → `vercel-core`.
+Each crate has a single responsibility; the dependency graph is `vercel` → `vercel-blob`, `vercel-drives`, `vercel-oidc` → `vercel-core`; `vercel-jwt` depends on no vercel crate.
 
 ### vercel-core
 
@@ -216,6 +217,17 @@ It takes vercel-core's [[crates/vercel-core/src/region.rs#Region]], re-exported 
 Vercel OIDC for applications: exchanging the context's OIDC token for one with another audience; behaviour follows [[oidc]].
 
 It lives in `crates/vercel-oidc` and is imported as `vercel_oidc`. No service crate depends on it: core finds the token SDK clients authenticate with, and exchanging it is what applications do. It has `publish = false` until the crates.io token covers the name.
+
+### vercel-jwt
+
+Generic RS256 JWT verification against a published key set: [[crates/vercel-jwt/src/verifier.rs#Verifier]] is given a `reqwest::Client`, the key set's URL and an [[crates/vercel-jwt/src/verifier.rs#Issuer]].
+
+It lives in `crates/vercel-jwt` and is imported as `vercel_jwt`. It depends on no vercel crate, so it serves any OIDC-style issuer with an RS256 key set, and is runtime-agnostic apart from the client's own needs (reqwest's async client needs tokio).
+
+- `verifier`: `Verifier` and its builder (an optional key-fetch `User-Agent`), `Issuer` (exact, or scoped: the root or `<root>/<slug>`), `Expect` and [[crates/vercel-jwt/src/verifier.rs#Validation]] (the required audience and the leeway). `verify` returns the claims as a JSON map.
+- `jwks`: the key-set cache. Keys are trusted for 10 minutes; an unknown `kid` triggers a refetch, a fetch that fails or still lacks the key throttles fetching for 30 s, and concurrent misses share one fetch under a `tokio::sync::Mutex`. The key set is capped at 512 KiB. `crypto`: RS256 with aws-lc-rs (default feature) or ring. `error`: `Verification` and `KeysUnavailable`.
+
+There is no default issuer and no default audience: accepting any audience is `Expect::Any`. It has `publish = false`.
 
 ### vercel facade
 
