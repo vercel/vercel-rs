@@ -29,7 +29,7 @@ Both release jobs use the workflow's own `GITHUB_TOKEN`, so the repository store
 
 The Blob SDK publishes as `vercel-blob`, matching its directory and its `vercel_blob` import path; the core crate publishes as `vercel-core`.
 
-`vercel_blob` used to be another project's crate (lancedb/lance), which briefly pushed us to an interim `vercel-blob-rs`. It was deleted from crates.io, so both names start without foreign history, and the first release is `0.1.0-alpha.1`. vercel-drives, vercel-sandbox and vercel-oidc publish under their directory names too. Names for planned crates are claimed early with `0.0.0` placeholders, since crates.io cannot create a crate through trusted publishing.
+`vercel_blob` used to be another project's crate (lancedb/lance), which briefly pushed us to an interim `vercel-blob-rs`. It was deleted from crates.io, so both names start without foreign history, and the first release is `0.1.0-alpha.1`. vercel-drives, vercel-sandbox, vercel-oidc and vercel-jwt publish under their directory names too. Names for planned crates are claimed early with `0.0.0` placeholders, since crates.io cannot create a crate through trusted publishing.
 
 ## Experimental Notice
 

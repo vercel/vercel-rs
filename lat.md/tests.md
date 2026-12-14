@@ -314,6 +314,28 @@ The shared wire-key vectors (SHA-256 hex, namespace and separator) produce the s
 
 Operation futures can be `tokio::spawn`ed after the client is dropped ([[api-design#Rust Idioms]]).
 
+## vercel-jwt
+
+Generic RS256 verification ([[architecture#Crates#vercel-jwt]]) of tokens signed by test keys, against a scripted local key server.
+
+### Verifies signature, time, issuer and audience
+
+A token signed by a published key verifies for an expected audience, any of several, an array `aud`, or `Expect::Any`; another audience is a `Verification` failure, an exact issuer rejects a scoped one, and each verifier fetches the keys once.
+
+### Rejects forged, stale and confused tokens
+
+Expired, not-yet-valid, future-issued, lookalike-issuer, Passport-issuer, `exp`-less and tampered tokens are `Verification` failures; a missing `kid`, `crit`, a non-RS256 `alg` or a non-JWT fail before any key is fetched.
+
+A wide leeway accepts the expired token.
+
+### Key rotations are fetched, unknown keys throttled
+
+A token naming a newly published key triggers one refetch and verifies; a key that is never published costs one fetch per throttle interval; concurrent misses share one fetch, also across clones.
+
+### Unavailable keys are not invalid tokens
+
+A key set that fails to fetch (503) or is unreadable is `KeysUnavailable`, not `Verification`, also during the throttle after it without a request; a key the set does not publish stays a `Verification` failure.
+
 ## vercel-blob
 
 Wire-level behaviour of the Blob client against a scripted local server, so parity with the other Blob SDKs is checked on the actual requests.

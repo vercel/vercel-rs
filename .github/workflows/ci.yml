@@ -136,6 +136,7 @@ jobs:
           cargo clippy -p vercel --all-targets --locked --features drives -- -D warnings
           cargo clippy -p vercel-oidc --all-targets --locked --no-default-features --features rustls-aws-lc-rs,webpki-roots -- -D warnings
           cargo clippy -p vercel-oidc --all-targets --locked --no-default-features --features rustls-ring,native-roots,webpki-roots -- -D warnings
+          cargo clippy -p vercel-jwt --all-targets --locked --no-default-features --features ring -- -D warnings
           cargo clippy -p vercel --all-targets --locked --features oidc -- -D warnings
           cargo clippy -p vercel-cache --all-targets --locked --no-default-features --features rustls-aws-lc-rs,webpki-roots -- -D warnings
           cargo clippy -p vercel-cache --all-targets --locked --no-default-features --features rustls-ring,native-roots,webpki-roots -- -D warnings
@@ -147,6 +148,7 @@ jobs:
         run: |
           cargo doc --workspace --no-deps --locked
           cargo doc -p vercel-core --features local-refresh,oidc-exchange --no-deps --locked
+          cargo doc -p vercel-jwt --no-deps --locked
         env:
           RUSTDOCFLAGS: -D warnings
 
@@ -168,6 +170,8 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Test (default features)
         run: cargo test --workspace --locked --profile ci
+      - name: Test (JWT verification)
+        run: cargo test -p vercel-jwt --locked --profile ci --no-default-features --features ring
       - name: Test (bundled roots only)
         run: |
           cargo test -p vercel-core --locked --profile ci --no-default-features --features rustls-aws-lc-rs,webpki-roots

@@ -22,10 +22,15 @@ vercel-core = { path = "crates/vercel-core", version = "=0.1.0-alpha.2", default
 vercel-blob = { path = "crates/vercel-blob", version = "=0.1.0-alpha.2", default-features = false }
 vercel-cache = { path = "crates/vercel-cache", version = "=0.1.0-alpha.2", default-features = false }
 vercel-drives = { path = "crates/vercel-drives", version = "=0.1.0-alpha.2", default-features = false }
+vercel-jwt = { path = "crates/vercel-jwt", version = "=0.1.0-alpha.2", default-features = false }
 vercel-oidc = { path = "crates/vercel-oidc", version = "=0.1.0-alpha.2", default-features = false }
 vercel-sandbox = { path = "crates/vercel-sandbox", version = "=0.1.0-alpha.2", default-features = false }
 
 # --- third party (pure Rust, musl-friendly) ---------------------------------
+# RSA signatures and SHA-256 for OIDC verification: the TLS provider's crypto
+# crates, already built for rustls.
+aws-lc-rs = { version = "1", default-features = false, features = ["aws-lc-sys"] }
+ring = { version = "0.17", default-features = false, features = ["alloc"] }
 # Decoding JWT segments (already in the graph via hyper-util).
 base64 = { version = "0.23", default-features = false, features = ["alloc"] }
 # Retry loop + exponential backoff with jitter (deps: fastrand, tokio timer).
