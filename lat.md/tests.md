@@ -314,9 +314,29 @@ The shared wire-key vectors (SHA-256 hex, namespace and separator) produce the s
 
 Operation futures can be `tokio::spawn`ed after the client is dropped ([[api-design#Rust Idioms]]).
 
+## vercel-oidc
+
+The Vercel side of verification ([[oidc#Verification]]): claim expectations, failing closed, error mapping and identities, with vercel-jwt's fixtures and key server. The exchange's tests are core's.
+
+### Verifies signature, issuer, time and claims
+
+A token signed by a published key verifies with the context's project and environment, narrows by owner, audience and accepted values, rejects Passport tokens signed with the same key, and all of it costs one key fetch.
+
+### Verification fails closed without expectations
+
+Without a known audience, project or environment, verification fails before any request; the audience defaults from the own token's `owner`; `Expect::Any` for the project needs an owner or a given audience, not the default.
+
+### Unavailable keys are not invalid tokens
+
+vercel-jwt's `KeysUnavailable` (a key set that cannot be fetched or read) arrives as vercel-oidc's `KeysUnavailable`, never `Verification`; a key Vercel does not publish stays a `Verification` failure.
+
+### Identities match the other SDKs
+
+`identity` returns the digest the reference implementation computes, including sorted audiences and escaped non-ASCII claims, and still rejects expired or tampered tokens.
+
 ## vercel-jwt
 
-Generic RS256 verification ([[architecture#Crates#vercel-jwt]]) of tokens signed by test keys, against a scripted local key server.
+Generic RS256 verification ([[architecture#Crates#vercel-jwt]]) of tokens signed by test keys, against a scripted local key server; vercel-oidc's verification tests share these fixtures.
 
 ### Verifies signature, time, issuer and audience
 

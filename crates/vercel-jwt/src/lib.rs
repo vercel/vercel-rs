@@ -19,7 +19,8 @@
 //! <div class="warning">
 //!
 //! **Experimental alpha.** Any release may change the API or behaviour
-//! incompatibly.
+//! incompatibly. vercel-oidc's feature `verify` builds Vercel OIDC token
+//! verification on it.
 //!
 //! </div>
 //!
