@@ -26,6 +26,7 @@ import os
 import pwd
 import shutil
 import signal
+import stat
 import sys
 import tempfile
 
@@ -102,10 +103,12 @@ def replace(source, dest):
     """Copies `source` beside `dest` and renames the copy over it, so that
     `dest` is replaced as a `rename` of `source` would have replaced it."""
     fd, part = tempfile.mkstemp(dir=os.path.dirname(dest))
-    os.close(fd)
     try:
-        shutil.copyfile(source, part)
-        shutil.copymode(source, part)
+        # Through `fd`, not `part`: another account that can write the
+        # directory could swap `part` for a link.
+        with os.fdopen(fd, "wb") as out, open(source, "rb") as src:
+            shutil.copyfileobj(src, out)
+            os.fchmod(out.fileno(), stat.S_IMODE(os.fstat(src.fileno()).st_mode))
         os.rename(part, dest)
     except OSError:
         os.unlink(part)
