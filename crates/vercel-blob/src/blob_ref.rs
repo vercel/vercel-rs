@@ -232,13 +232,6 @@ impl From<&crate::GetBlob> for BlobRef {
     }
 }
 
-#[cfg(feature = "blocking")]
-impl From<&crate::blocking::GetBlob> for BlobRef {
-    fn from(download: &crate::blocking::GetBlob) -> Self {
-        Self::from(download.url())
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

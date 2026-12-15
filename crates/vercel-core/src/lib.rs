@@ -44,7 +44,6 @@
 //! | `http2` | | HTTP/2 negotiation |
 //! | `hickory-dns` | | pure-Rust DNS resolver |
 //! | `system-proxy` | | macOS/Windows system proxy settings |
-//! | `blocking` | | `blocking::Context` for the service crates' synchronous APIs |
 //! | `local-refresh` | | mint OIDC tokens with the Vercel CLI in local development |
 //!
 //! No feature links a system dynamic library, so applications can ship fully
@@ -53,9 +52,6 @@
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
 pub mod agent;
-#[cfg(feature = "blocking")]
-#[cfg_attr(docsrs, doc(cfg(feature = "blocking")))]
-pub mod blocking;
 pub mod context;
 pub mod credentials;
 pub mod env;

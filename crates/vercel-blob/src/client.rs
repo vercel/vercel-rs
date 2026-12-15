@@ -367,8 +367,7 @@ impl BlobClientBuilder {
     ///
     /// This is **not** a deadline for the whole `send()`: retries, backoff,
     /// preliminary lookups and multipart steps can add time. To cap an entire
-    /// operation, wrap its future in `tokio::time::timeout` (or a blocking
-    /// call in your own deadline). Cancelling locally does not prove that the
+    /// operation, wrap its future in `tokio::time::timeout`. Cancelling locally does not prove that the
     /// service did not complete the request.
     ///
     /// ```no_run

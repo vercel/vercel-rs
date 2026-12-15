@@ -74,8 +74,7 @@ impl PutStreamRequest {
     /// is **not retried**: a stream cannot be replayed from the start. An
     /// error from the stream is returned as [`Error::Body`](crate::Error::Body).
     /// Waiting too long for the next chunk is a timeout, with or without
-    /// multipart. A blocking reader already inside `read()` may finish later
-    /// in the background.
+    /// multipart.
     pub async fn send(self) -> Result<PutBlob> {
         pathname::validate(&self.pathname)?;
         let tracker = self.on_progress.as_ref().map(|p| p.start(None));

@@ -26,7 +26,7 @@ Credentials are resolved where they are used, as late as possible: API calls per
 
 Options left unset on [[crates/vercel-blob/src/client.rs#BlobClientBuilder]] fall back to the environment, then to the defaults the other SDKs use. Settings are read from the context's environment snapshot once, at build time; the default credentials are read from it before every attempt ([[blob#Authentication]]).
 
-The environment is the one of the client's required [[architecture#Crates#vercel-core#Context]] (`BlobClient::new(&ctx)` or `BlobClient::builder(&ctx)`), shared with the app's other SDK clients. The async client uses the context's connection pool; the blocking one takes a [[architecture#Crates#vercel-core#Blocking Context]] instead (`blocking::BlobClient::new(&ctx)`), and uses its runtime and pool.
+The environment is the one of the client's required [[architecture#Crates#vercel-core#Context]] (`BlobClient::new(&ctx)` or `BlobClient::builder(&ctx)`), shared with the app's other SDK clients. The client uses the context's connection pool.
 
 | Setting | Builder | Environment | Default |
 |---|---|---|---|
@@ -48,7 +48,7 @@ Timeouts apply per HTTP request and per attempt, not to a whole operation. Bodyl
 - Uploads in one request (`put`, `put_file`, `put_stream`) and each multipart part or completion: [[crates/vercel-core/src/transfer.rs#watch]] fails with `Error::Timeout` once no body frame has been handed to the connection, and no response has arrived, for the timeout (retryable for replayable bodies, like reqwest timeouts). Bodies go out in frames of at most 64 KiB, even in-memory ones, so progress follows the network: eight parallel 8 MiB parts on a slow link no longer fail every attempt.
 - The service stores a body before answering, silently and in time proportional to its size (measured live: ~1.1 s after 24 MiB, 3.3 s after 96 MiB, 6 s after 192 MiB). So once the whole body is sent, the wait for the response may take the timeout plus 1 s per 8 MiB sent (a 4x margin). The response arriving ends the allowance; a small body against a server that never answers still fails after about the timeout. While an allowance is active, the watcher rechecks at least once per timeout, so a delayed response that ends the allowance shortens the active timer without a lock or notifier.
 - hyper stops polling a known-length body once its `Content-Length` is written, so core's `RequestBody` holds the final frame until the source confirms its end; only then does the body count as sent. A source that grew fails as `Error::Body` instead of being cut short.
-- Single-request stream uploads time out when the source produces no frame. Multipart sources (`put_stream`/`put_reader` with `.multipart(true)`) are read between part requests and are watched separately. A blocking reader stuck in `read` cannot be interrupted; the upload fails and the read finishes in the background.
+- Single-request stream uploads time out when the source produces no frame. Multipart sources (`put_stream` with `.multipart(true)`) are read between part requests and are watched separately.
 - Multipart creation, every part and completion each have their own timer; there is no shared upload deadline.
 - Downloads: the wait for the response headers, then each wait for the next body chunk (`BodyStream`, `bytes`, `chunk`, `save_to`), is bounded. The timer runs only while waiting on the network, so a slow consumer never trips it. Measured live, headers arrive within 0.3 s regardless of size and chunk gaps stay under 0.2 s, even for a 192 MiB cold download taking 37 s.
 - Each request has its own timeout: a get by pathname whose token lacks a store id, and a copy from a pathname, bound the preliminary `head` and later request separately.
@@ -139,16 +139,16 @@ Multipart is always opt-in, as in `@vercel/blob`; vercel-py's `upload_file` swit
 | any, `.multipart(true)` | create, parts, complete | per part, from its buffered bytes |
 
 - Chunked uploads without a length are accepted by the service (verified live, 9 MiB).
-- Streams take any `Stream<Item = Result<impl Into<Bytes>, impl Into<BoxError>>> + Send`, e.g. an axum body's `into_data_stream()`; the blocking API takes any `io::Read` (`put_reader`).
+- Streams take any `Stream<Item = Result<impl Into<Bytes>, impl Into<BoxError>>> + Send`, e.g. an axum body's `into_data_stream()`.
 - A failure reading the source is `Error::Body` and is not retried; for multipart it abandons the upload. In a single request reqwest would wrap the body error into a retryable transport error, so `RequestBody` hands the original error to the request through a oneshot and reqwest sees only a marker.
 - File chunks come from `tokio-util::io::ReaderStream` with a 1 MiB read capacity, avoiding a separate scratch-to-chunk copy; reader failures still map to non-retryable `Error::Body`.
 - Memory: chunks larger than a part are cut into parts without copying; only bytes topping up a partly filled part are copied. A zero-copy part keeps its source chunk's allocation alive until uploaded, so the bound is the in-flight parts plus the caller's current chunk.
 - `GetBlob::save_to(path)` streams to an exclusively owned `tempfile` beside the target (`<name>.<random>.part`, with `<name>` cut to its first 100 bytes so the temporary name fits a 255-byte limit wherever the target does), syncs the file and atomically persists it over the target. A `304` (from `if_none_match`) has no body: the target is left untouched and `0` returned. On Windows, tempfile's rename uses plain Win32 paths, so whole paths stay within 260 characters (`MAX_PATH`). Concurrent saves never share a file: the last complete one wins. `TempPath` cleans only the owned file on failure or cancellation, leaving an existing target intact.
-- Creation and persistence are synchronous so neither can outlive a cancelled future; writes and syncing remain asynchronous. The file closes before its cleanup guard drops, including on Windows. On Unix, partial downloads and new destinations are owner-only (`0600`, further restricted by umask). After writing finishes, an existing regular destination's read/write/execute permission bits are copied through the temporary file's open handle before syncing and replacement; symlinks are replaced without following them. Blocking in-memory test doubles share these rules without requiring a runtime. File system failures are `Error::Io`.
+- Creation and persistence are synchronous so neither can outlive a cancelled future; writes and syncing remain asynchronous. The file closes before its cleanup guard drops, including on Windows. On Unix, partial downloads and new destinations are owner-only (`0600`, further restricted by umask). After writing finishes, an existing regular destination's read/write/execute permission bits are copied through the temporary file's open handle before syncing and replacement; symlinks are replaced without following them. File system failures are `Error::Io`.
 
 ## Upload Progress
 
-`put`, `put_file` and `put_stream` (and the blocking `put_reader`) take `.on_progress(f)`, reporting [[crates/vercel-blob/src/progress.rs#UploadProgress]] as `@vercel/blob` and vercel-py do.
+`put`, `put_file` and `put_stream` take `.on_progress(f)`, reporting [[crates/vercel-blob/src/progress.rs#UploadProgress]] as `@vercel/blob` and vercel-py do.
 
 - Events: `{0, total}` at the start, one per 64 KiB frame handed to the connection (the same frames as [[blob#Client Configuration#Timeouts]]), and `{total, total}` once the service has stored the blob. Before that, an event that would read 100% is held back, as in `@vercel/blob`.
 - Multipart sums its parts. Each request counts its own bytes into a shared atomic total, and a retried request (or part) first takes back what its failed attempt counted, like the per-part maps of the other SDKs, without a lock.
@@ -187,9 +187,9 @@ Every example is also run against real stores before it changes; `sync` mirrors 
 
 ## Implementation Status
 
-vercel-blob covers the full API: single-request, file and stream uploads, multipart, downloads to disk, and the blocking facade.
+vercel-blob covers the full API: single-request, file and stream uploads, multipart and downloads to disk.
 
-Done: client and builder, put (in-memory bodies, multipart), the manual multipart API, head, list (pages and a cursor-following stream), delete, copy, create_folder, streaming get, error mapping, retries, the [[runtime#Blocking API]], and one example per feature area ([[architecture#Crates#vercel-blob]]).
+Done: client and builder, put (in-memory bodies, multipart), the manual multipart API, head, list (pages and a cursor-following stream), delete, copy, create_folder, streaming get, error mapping, retries, and one example per feature area ([[architecture#Crates#vercel-blob]]).
 
 Also done: upload progress and download URLs.
 

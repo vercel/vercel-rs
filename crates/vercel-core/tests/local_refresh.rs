@@ -471,16 +471,6 @@ async fn opting_out_never_runs_the_cli() {
     assert!(ctx.oidc_token().await.unwrap_err().is_missing_credentials());
     let lookup = dev.context().oidc_token().without_local_refresh().await;
     assert!(lookup.unwrap_err().is_missing_credentials());
-    #[cfg(feature = "blocking")]
-    {
-        let blocking = vercel_core::blocking::Context::builder()
-            .env(dev.env(&[]))
-            .without_local_refresh()
-            .build()
-            .unwrap();
-        let lookup = blocking.context().oidc_token().await;
-        assert!(lookup.unwrap_err().is_missing_credentials());
-    }
     assert!(dev.calls().is_empty());
 }
 

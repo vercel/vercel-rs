@@ -12,8 +12,7 @@
 //!
 //! </div>
 //!
-//! Async on tokio, with an optional synchronous API (`vercel_blob::blocking`,
-//! feature `blocking`). Behaviour (endpoints,
+//! Async on tokio. Behaviour (endpoints,
 //! headers, retries, defaults and error codes) matches Vercel's other Blob
 //! SDKs; the interface is idiomatic Rust: one cloneable [`BlobClient`],
 //! request builders finished with `.send().await` (or just `.await`), typed
@@ -69,7 +68,6 @@
 //! | `multipart` | multipart for in-memory bodies, manual parts, resuming |
 //! | `configure` | explicit tokens, timeouts, retries, a shared context and pool, token providers |
 //! | `oidc` | a Vercel OIDC token and `BLOB_STORE_ID` instead of a read-write token, per request |
-//! | `blocking` | the synchronous API (`--features blocking`) |
 //! | `sync` | a complete program: mirror a directory with concurrent tasks |
 //!
 //! # Layout
@@ -80,8 +78,6 @@
 //!   the error type.
 //! - [`ops`] holds the request builders that client methods return; you rarely
 //!   name them.
-//! - `blocking` (feature `blocking`) mirrors the client with the same names and
-//!   a synchronous `.send()`.
 //!
 //! # Large uploads
 //!
@@ -136,7 +132,6 @@
 //! |---|---|---|
 //! | `rustls-aws-lc-rs`, `native-roots`, `webpki-roots` | yes | TLS (see `vercel-core`) |
 //! | `compression` | yes | decode gzip, deflate and brotli responses; the CDN brotli-encodes compressible blobs |
-//! | `blocking` | | the synchronous `vercel_blob::blocking` API |
 //! | `rustls-ring`, `http2`, `hickory-dns`, `system-proxy` | | forwarded to `vercel-core` |
 //!
 //! No feature links a system library, so applications can ship static musl
@@ -144,8 +139,6 @@
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
 mod blob_ref;
-#[cfg(feature = "blocking")]
-pub mod blocking;
 mod body;
 mod client;
 pub mod credentials;

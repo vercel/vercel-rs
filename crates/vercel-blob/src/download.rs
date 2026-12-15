@@ -43,23 +43,6 @@ impl GetBlob {
         }
     }
 
-    /// Splits off the body; the remaining metadata keeps status and headers.
-    #[cfg(feature = "blocking")]
-    pub(crate) fn into_parts(self) -> (Self, BodyStream) {
-        let mut meta = http::Response::new(reqwest::Body::from(Bytes::new()));
-        *meta.status_mut() = self.response.status();
-        *meta.headers_mut() = self.response.headers().clone();
-        let stream = BodyStream::new(reqwest::Body::from(self.response), self.idle);
-        let meta = Self {
-            url: self.url,
-            download_url: self.download_url,
-            pathname: self.pathname,
-            response: reqwest::Response::from(meta),
-            idle: self.idle,
-        };
-        (meta, stream)
-    }
-
     /// Builds a download from an HTTP response, e.g. for a test double that
     /// stands in for [`BlobClient::get`](crate::BlobClient::get). The
     /// pathname and download URL are derived from `url`.
@@ -194,7 +177,7 @@ impl GetBlob {
             return Ok(0);
         }
         let path = path.as_ref();
-        save_stream(path, Bytes::new(), Some(self.into_stream())).await
+        save_stream(path, self.into_stream()).await
     }
 
     /// Reads the next chunk of the body; `None` at the end.
@@ -292,47 +275,26 @@ fn replacement_permissions(path: &Path) -> Result<Option<std::fs::Permissions>> 
     }
 }
 
-/// Both async downloads and blocking test doubles use the same persistence
-/// and ownership rules. On error the returned TempPath is dropped and cleaned.
+/// On error the returned TempPath is dropped and cleaned.
 fn persist_part(part: tempfile::TempPath, path: &Path) -> Result<()> {
     part.persist(path).map_err(|err| Error::Io(err.error))
 }
 
-/// Saves a buffered blocking test double without requiring a runtime.
-#[cfg(feature = "blocking")]
-pub(crate) fn save_bytes(path: &Path, bytes: &[u8]) -> Result<u64> {
-    use std::io::Write;
-
-    let (part, mut file) = create_part(path)?;
-    file.write_all(bytes).map_err(Error::Io)?;
-    #[cfg(unix)]
-    if let Some(permissions) = replacement_permissions(path)? {
-        file.set_permissions(permissions).map_err(Error::Io)?;
-    }
-    file.sync_all().map_err(Error::Io)?;
-    drop(file);
-    persist_part(part, path)?;
-    Ok(bytes.len() as u64)
-}
-
-/// Writes `head` and then `body` to a temporary file of its own, then renames
+/// Writes `body` to a temporary file of its own, then renames
 /// it over `path`. However this ends (error, or the future being dropped), the
 /// temporary file is removed unless the rename succeeded.
-pub(crate) async fn save_stream(path: &Path, head: Bytes, body: Option<BodyStream>) -> Result<u64> {
+async fn save_stream(path: &Path, mut body: BodyStream) -> Result<u64> {
     use tokio::io::AsyncWriteExt;
 
     // `part` is declared before `file`, so on drop the handle closes first
     // and the removal also works where open files cannot be deleted (Windows).
     let (part, file) = create_part(path)?;
     let mut file = tokio::fs::File::from_std(file);
-    file.write_all(&head).await.map_err(Error::Io)?;
-    let mut written = head.len() as u64;
-    if let Some(mut body) = body {
-        while let Some(chunk) = body.next().await {
-            let chunk = chunk?;
-            file.write_all(&chunk).await.map_err(Error::Io)?;
-            written += chunk.len() as u64;
-        }
+    let mut written = 0;
+    while let Some(chunk) = body.next().await {
+        let chunk = chunk?;
+        file.write_all(&chunk).await.map_err(Error::Io)?;
+        written += chunk.len() as u64;
     }
     file.flush().await.map_err(Error::Io)?;
     #[cfg(unix)]
