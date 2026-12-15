@@ -22,6 +22,7 @@ vercel-core = { path = "crates/vercel-core", version = "=0.1.0-alpha.1", default
 vercel-blob = { path = "crates/vercel-blob", version = "=0.1.0-alpha.1", default-features = false }
 vercel-drives = { path = "crates/vercel-drives", version = "=0.1.0-alpha.1", default-features = false }
 vercel-oidc = { path = "crates/vercel-oidc", version = "=0.1.0-alpha.1", default-features = false }
+vercel-runtime-cache = { path = "crates/vercel-runtime-cache", version = "=0.1.0-alpha.1", default-features = false }
 vercel-sandbox = { path = "crates/vercel-sandbox", version = "=0.1.0-alpha.1", default-features = false }
 
 # --- third party (pure Rust, musl-friendly) ---------------------------------
@@ -56,6 +57,8 @@ rustls = { version = "0.23", default-features = false, features = ["std", "tls12
 rustls-native-certs = { version = "0.8", default-features = false }
 # Host trust store (`native-roots`): OS verifier on macOS/iOS and Windows.
 rustls-platform-verifier = { version = "0.7", default-features = false }
+# SHA-256 of Runtime Cache keys (RustCrypto, pure Rust).
+sha2 = { version = "0.11", default-features = false }
 # Secret storage: zeroize-on-drop + redaction (RustCrypto, pure Rust, forbid(unsafe)).
 secrecy = { version = "0.10", default-features = false }
 # Typed response decoding in service crates (vercel-core stays derive-free).

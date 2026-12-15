@@ -139,6 +139,9 @@ jobs:
           cargo clippy -p vercel-oidc --all-targets --locked --no-default-features --features rustls-aws-lc-rs,webpki-roots -- -D warnings
           cargo clippy -p vercel-oidc --all-targets --locked --no-default-features --features rustls-ring,native-roots,webpki-roots -- -D warnings
           cargo clippy -p vercel --all-targets --locked --features oidc -- -D warnings
+          cargo clippy -p vercel-runtime-cache --all-targets --locked --no-default-features --features rustls-aws-lc-rs,webpki-roots -- -D warnings
+          cargo clippy -p vercel-runtime-cache --all-targets --locked --no-default-features --features rustls-ring,native-roots,webpki-roots -- -D warnings
+          cargo clippy -p vercel --all-targets --locked --features runtime-cache -- -D warnings
           cargo clippy -p vercel-sandbox --all-targets --locked --no-default-features --features rustls-aws-lc-rs,webpki-roots -- -D warnings
           cargo clippy -p vercel-sandbox --all-targets --locked --no-default-features --features rustls-ring,native-roots,webpki-roots -- -D warnings
           cargo clippy -p vercel --all-targets --locked --features sandbox -- -D warnings
@@ -177,6 +180,7 @@ jobs:
           cargo test -p vercel-blob --locked --profile ci --no-default-features --features rustls-aws-lc-rs,webpki-roots
           cargo test -p vercel-drives --locked --profile ci --no-default-features --features rustls-aws-lc-rs,webpki-roots
           cargo test -p vercel-oidc --locked --profile ci --no-default-features --features rustls-aws-lc-rs,webpki-roots
+          cargo test -p vercel-runtime-cache --locked --profile ci --no-default-features --features rustls-aws-lc-rs,webpki-roots
           cargo test -p vercel-sandbox --locked --profile ci --no-default-features --features rustls-aws-lc-rs,webpki-roots
       - name: Test (ring provider)
         run: |
@@ -184,6 +188,7 @@ jobs:
           cargo test -p vercel-blob --locked --profile ci --no-default-features --features rustls-ring,native-roots,webpki-roots
           cargo test -p vercel-drives --locked --profile ci --no-default-features --features rustls-ring,native-roots,webpki-roots
           cargo test -p vercel-oidc --locked --profile ci --no-default-features --features rustls-ring,native-roots,webpki-roots
+          cargo test -p vercel-runtime-cache --locked --profile ci --no-default-features --features rustls-ring,native-roots,webpki-roots
           cargo test -p vercel-sandbox --locked --profile ci --no-default-features --features rustls-ring,native-roots,webpki-roots
       - name: Test (optional features)
         run: |

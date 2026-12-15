@@ -22,6 +22,7 @@ blob = ["dep:vercel-blob"]
 blob-blocking = ["blob", "vercel-blob/blocking"]
 drives = ["dep:vercel-drives"]
 oidc = ["dep:vercel-oidc"]
+runtime-cache = ["dep:vercel-runtime-cache"]
 sandbox = ["dep:vercel-sandbox"]
 
 # --- forwarded to vercel-core (see its docs) --------------------------------
@@ -38,6 +39,7 @@ system-proxy = ["vercel-core/system-proxy"]
 vercel-blob = { workspace = true, optional = true }
 vercel-drives = { workspace = true, optional = true }
 vercel-oidc = { workspace = true, optional = true }
+vercel-runtime-cache = { workspace = true, optional = true }
 vercel-sandbox = { workspace = true, optional = true }
 vercel-core.workspace = true
 

@@ -1,0 +1,51 @@
+[package]
+name = "vercel-runtime-cache"
+description = "Experimental alpha Vercel Runtime Cache SDK: a key-value cache shared by a project's builds and functions"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+keywords = ["vercel", "sdk", "cache"]
+categories.workspace = true
+# Not published yet: the crates.io token is scoped to the published crates.
+publish = false
+
+[features]
+default = ["rustls-aws-lc-rs", "native-roots", "webpki-roots", "compression"]
+
+# TLS and protocol features are forwarded to vercel-core; see its docs and
+# lat.md/portability.md for the trade-offs.
+rustls-aws-lc-rs = ["vercel-core/rustls-aws-lc-rs"]
+rustls-ring = ["vercel-core/rustls-ring"]
+native-roots = ["vercel-core/native-roots"]
+webpki-roots = ["vercel-core/webpki-roots"]
+compression = ["vercel-core/compression"]
+http2 = ["vercel-core/http2"]
+hickory-dns = ["vercel-core/hickory-dns"]
+system-proxy = ["vercel-core/system-proxy"]
+
+[dependencies]
+bytes.workspace = true
+http.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+vercel-core.workspace = true
+
+[dev-dependencies]
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+tokio = { workspace = true, features = ["macros", "rt", "net", "time"] }
+
+[lints]
+workspace = true
+
+[package.metadata.docs.rs]
+features = ["rustls-aws-lc-rs", "native-roots", "webpki-roots", "compression", "http2"]
+rustdoc-args = ["--cfg", "docsrs"]

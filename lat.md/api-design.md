@@ -133,3 +133,9 @@ Intentional interface differences from other-language Vercel SDKs, so future wor
 | vercel-py `create_command(stdin=PIPE)` with an anyio `ByteSendStream`, `send` and `aclose` | `.stdin(Stdio::piped())` and `child.stdin`: `AsyncWrite`, closed by `shutdown()` | tokio's `ChildStdin`; each write returns once delivered, as a pipe write does ([[sandbox#Rust Design#Process API#Stdin]]) |
 | vercel-py `run_command(.., input=b"..")` | `spawn()`, write `child.stdin`, `wait_with_output()` | tokio's `output()` takes no input; the spawned form costs a logs request and a waiting GET |
 | vercel-py retries stdin writes five times at 400 ms × 2ⁿ | The client's `RetryPolicy` | One setting governs every retry |
+| `getCache()` returning a cache that logs errors and returns `undefined`/`None` | `RuntimeCacheClient` whose `get` returns `Result<Option<T>>` and other operations `Result<()>` | A miss is `None`; an outage is an error the caller sees ([[runtime-cache]]) |
+| `getCache` falls back to an in-memory cache when unconfigured | `build()` fails | A per-instance fallback silently never shares entries |
+| `get` returns untyped JSON | `get::<T>()` decodes into any `DeserializeOwned` type (`serde_json::Value` for untyped) | Typed results |
+| `set` options `{ ttl, tags, name }` with `ttl` in seconds | `.ttl(Duration)`, `.tag(..)`/`.tags(..)`, `.name(..)` | Builder setters; `Duration` rounded up to whole seconds |
+| `expireTag(tag \| tag[])` | `expire_tags(tags)` | One method taking any iterator of tags |
+| `@vercel/functions` sends the key as the display name by default | No display name unless `.name(..)` is set (as vercel-go) | The key may be private; only its hash leaves the process |

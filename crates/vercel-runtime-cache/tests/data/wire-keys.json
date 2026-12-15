@@ -1,0 +1,86 @@
+[
+  {
+    "key": "",
+    "namespace": "",
+    "separator": "",
+    "wire": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  {
+    "key": "key",
+    "namespace": "",
+    "separator": "",
+    "wire": "2c70e12b7a0646f92279f427c7b38e7334d8e5389cff167a1dc30e73f826b683"
+  },
+  {
+    "key": "my-key",
+    "namespace": "",
+    "separator": "",
+    "wire": "5e78863ed1ffb9fc66b1d61634b126bf8eb20267e7996297eeeb9b19c8c0f732"
+  },
+  {
+    "key": "hello",
+    "namespace": "",
+    "separator": "",
+    "wire": "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
+  },
+  {
+    "key": "café",
+    "namespace": "",
+    "separator": "",
+    "wire": "850f7dc43910ff890f8879c0ed26fe697c93a067ad93a7d50f466a7028a9bf4e"
+  },
+  {
+    "key": "héllo wörld",
+    "namespace": "",
+    "separator": "",
+    "wire": "a1003f7d04a4115711d0b48a2eaf1359ce565d2d2a6fd65098dfcffadeeef59f"
+  },
+  {
+    "key": "中文",
+    "namespace": "",
+    "separator": "",
+    "wire": "72726d8818f693066ceb69afa364218b692e62ea92b385782363780f47529c21"
+  },
+  {
+    "key": "日本語のキャッシュキー",
+    "namespace": "",
+    "separator": "",
+    "wire": "f8bf4d1e6fe2cf74267bc7ff16ac8165f4bc50bdef92acffe8059ea3dcb4b2a4"
+  },
+  {
+    "key": "😀",
+    "namespace": "",
+    "separator": "",
+    "wire": "f0443a342c5ef54783a111b51ba56c938e474c32324d90c3a60c9c8e3a37e2d9"
+  },
+  {
+    "key": "🚀 emoji key 🔑",
+    "namespace": "",
+    "separator": "",
+    "wire": "51667eebfa1561b4d2babc81a5063ae2070794c5cea379a234c3e6ece68e3673"
+  },
+  {
+    "key": "a😀𐐀z",
+    "namespace": "",
+    "separator": "",
+    "wire": "ddcc56f466c6f60f1e70ad34109549238e82649c6d9326f7d959cc1565be88d1"
+  },
+  {
+    "key": "key",
+    "namespace": "products",
+    "separator": "",
+    "wire": "products$2c70e12b7a0646f92279f427c7b38e7334d8e5389cff167a1dc30e73f826b683"
+  },
+  {
+    "key": "😀",
+    "namespace": "products",
+    "separator": ":",
+    "wire": "products:f0443a342c5ef54783a111b51ba56c938e474c32324d90c3a60c9c8e3a37e2d9"
+  },
+  {
+    "key": "中文",
+    "namespace": "商店",
+    "separator": "/",
+    "wire": "商店/72726d8818f693066ceb69afa364218b692e62ea92b385782363780f47529c21"
+  }
+]
