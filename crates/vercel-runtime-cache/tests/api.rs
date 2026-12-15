@@ -155,6 +155,7 @@ async fn operations_send_the_cache_wire_format() {
     assert_eq!(got, Some(json!({ "value": 42 })));
     cache.delete("key").await.unwrap();
     cache.expire_tags(["a&b", "c?d é"]).await.unwrap();
+    cache.expire_tags(Vec::<String>::new()).await.unwrap();
 
     let requests = service.requests();
     let item = format!("/v1/suspense-cache/ns${KEY_HASH}");

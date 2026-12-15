@@ -52,7 +52,8 @@ Nothing is retried by default, to match the other SDKs: `@vercel/functions`, ver
 
 - Parity is the reason for the default, so the same outage looks the same from every SDK ([[api-design#Behaviour Parity, Not Interface Parity]]). It is also a reasonable default on its own: a failed `get` usually means computing the value, which a retry would only delay. If the other SDKs start retrying, this default should follow.
 - Every operation is idempotent (`set` replaces, `delete` and `expire_tags` repeat harmlessly), so opting in is safe. It matters most for `set` and `expire_tags`, whose silent failure leaves stale data.
-- Transport failures classified transient by `retry::is_transient`, `429` (honouring a numeric `Retry-After`, capped by the policy) and `5xx` are retried; other statuses are returned at once. A body that fails mid-read in `get` is not retried.
+- Transport failures classified transient by `retry::is_transient`, `429` and `5xx` are retried with the policy's backoff; other statuses are returned at once. A body that fails mid-read in `get` is not retried.
+- `Retry-After` is ignored: the service sends it in milliseconds rather than seconds, and no other SDK reads it yet. Honour it once the service is fixed.
 - Each attempt has the client's timeout; a deadline on the whole operation is the caller's `tokio::time::timeout`, as elsewhere ([[api-design#Connection Pools And Timeouts]]).
 
 ## Keys
@@ -97,7 +98,7 @@ Each operation is a request builder ending in `.send().await` or `.await`; only 
 
 `expire_tags(tags)` posts to `<endpoint>/revalidate?tags=<comma-joined>`, form-encoded, expiring matching entries in every namespace.
 
-Tags with commas are refused, as for `set`; nothing else is checked, as in the other SDKs. Success means the service accepted the request, not that every region has applied it.
+With no tags, nothing is sent. Tags with commas are refused, as for `set`; nothing else is checked, as in the other SDKs. Success means the service accepted the request, not that every region has applied it.
 
 ## Open Questions
 

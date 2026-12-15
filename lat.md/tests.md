@@ -284,6 +284,8 @@ The Runtime Cache client against a scripted local cache service, plus unit tests
 
 Set, get, delete and expire-tags hit the namespaced, hashed item path and `revalidate?tags=`, with the platform's headers and the SDK user agent on every request, and set's TTL (rounded up), tags, name and unescaped JSON body.
 
+Expire-tags with no tags sends nothing.
+
 ### Only fresh entries are hits
 
 A `200` marked `fresh` (in any case) is a hit, including a cached `null`; `stale`, `expired`, no state and `404` are misses, whatever the body.

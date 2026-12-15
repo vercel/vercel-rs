@@ -263,8 +263,11 @@ impl ExpireTagsRequest {
     }
 
     // @lat: [[runtime-cache#Operations#Expire tags]]
-    /// Sends the request.
+    /// Sends the request. With no tags, nothing is sent.
     pub async fn send(self) -> Result<()> {
+        if self.tags.is_empty() {
+            return Ok(());
+        }
         let tags = joined_tags(&self.tags)?;
         let response = self
             .client
@@ -362,16 +365,11 @@ async fn send_once(request: reqwest::RequestBuilder) -> Result<reqwest::Response
         error: Error::Http(err.without_url()),
     })?;
     let status = response.status();
-    let decision = match status {
-        StatusCode::TOO_MANY_REQUESTS => match retry::retry_after(response.headers()) {
-            Some(delay) if !delay.is_zero() => RetryDecision::RetryAfter(delay),
-            _ => RetryDecision::Retry,
-        },
-        _ if status.is_server_error() => RetryDecision::Retry,
-        _ => return Ok(response),
-    };
+    if status != StatusCode::TOO_MANY_REQUESTS && !status.is_server_error() {
+        return Ok(response);
+    }
     Err(Failure {
         error: Error::Status { status },
-        decision,
+        decision: RetryDecision::Retry,
     })
 }
