@@ -286,7 +286,7 @@ impl RuntimeCacheClientBuilder {
         let endpoint = env
             .get(ENDPOINT_VAR)
             .ok_or_else(|| unavailable(ENDPOINT_VAR, "is not set"))?;
-        // The headers may hold credentials: errors name the problem, never them.
+        // The headers may hold credentials, so the errors should never include them.
         let headers = env
             .token(HEADERS_VAR)?
             .ok_or_else(|| unavailable(HEADERS_VAR, "is not set"))?;
