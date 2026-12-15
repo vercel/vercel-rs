@@ -6,7 +6,9 @@ vercel-rs is a Cargo workspace of small, focused SDK crates for Vercel services.
 
 The first milestone ships only Vercel Blob: [[architecture#Crates#vercel-core]], [[architecture#Crates#vercel-blob]] and the [[architecture#Crates#vercel facade]]. [[architecture#Crates#vercel-oidc]] (OIDC token exchange) is in the workspace but not yet published.
 
-Other Vercel services offered by other-language SDKs (cache, functions, projects/deployments API, sandbox, queue, workflow, connect) are deferred. Every SDK client is configured from one shared [[architecture#Crates#vercel-core#Context]]: the environment snapshot, the connection pool, the request being handled and the OIDC token they lead to. OIDC token verification is deferred. vercel-drives manages Drives ([[drives]]), the persistent filesystems sandboxes mount. Blob uses the context's OIDC token with `BLOB_STORE_ID`, or a read-write token ([[blob#Authentication]]).
+Other Vercel services offered by other-language SDKs (functions, projects/deployments API, sandbox, queue, workflow, connect) are deferred. Every SDK client is configured from one shared [[architecture#Crates#vercel-core#Context]]: the environment snapshot, the connection pool, the request being handled and the OIDC token they lead to. OIDC token verification is deferred. vercel-drives manages Drives ([[drives]]), the persistent filesystems sandboxes mount. Blob uses the context's OIDC token with `BLOB_STORE_ID`, or a read-write token ([[blob#Authentication]]).
+
+vercel-runtime-cache reads and writes [[runtime-cache]] entries, configured by the platform's environment.
 
 vercel-sandbox manages sandboxes and their sessions, runs commands in them, writes their input and streams their output ([[sandbox]]); files, snapshots and PTYs follow the plan there.
 
@@ -27,6 +29,7 @@ vercel-rs/
     │   └── examples/     # one small runnable program per feature area
     ├── vercel-drives/    # Drives SDK (async + `blocking` feature)
     ├── vercel-oidc/      # OIDC token exchange
+    ├── vercel-runtime-cache/ # Runtime Cache SDK (async)
     ├── vercel-sandbox/   # Sandbox SDK (async; lifecycle, commands and output so far)
     └── vercel/           # facade, re-exports behind features
 ```
@@ -35,7 +38,7 @@ This mirrors google-cloud-rust (shared `gax` core + per-service crates) and asyn
 
 ## Crates
 
-Each crate has a single responsibility; the dependency graph is `vercel` → `vercel-blob`, `vercel-drives`, `vercel-oidc` → `vercel-core`.
+Each crate has a single responsibility; the dependency graph is `vercel` → `vercel-blob`, `vercel-drives`, `vercel-oidc`, `vercel-runtime-cache` → `vercel-core`.
 
 ### vercel-core
 
@@ -217,13 +220,23 @@ Vercel OIDC for applications: exchanging the context's OIDC token for one with a
 
 It lives in `crates/vercel-oidc` and is imported as `vercel_oidc`. No service crate depends on it: core finds the token SDK clients authenticate with, and exchanging it is what applications do. It has `publish = false` until the crates.io token covers the name.
 
+### vercel-runtime-cache
+
+The Vercel Runtime Cache SDK, behaviour in [[runtime-cache]]. It lives in `crates/vercel-runtime-cache` and is imported as `vercel_runtime_cache`.
+
+- `client`: [[crates/vercel-runtime-cache/src/client.rs#RuntimeCacheClient]] and its builder, the environment configuration and key hashing.
+- `ops`: one request builder per operation (`get`, `set`, `delete`, `expire_tags`), each with `send()` and `IntoFuture`, and the one request path they share (platform headers, timeout, no retries).
+- `error`: one `Error` enum.
+
+It depends on `sha2` (RustCrypto, pure Rust) for key hashing: the TLS provider's digest cannot be relied on, since aws-lc-rs and ring are alternatives. There is no blocking mirror yet, and it has `publish = false`.
+
 ### vercel facade
 
-The `vercel` crate re-exports service crates behind cargo features (`blob`, default, `drives`, `oidc` and `sandbox`), so users can depend on one crate and pick services.
+The `vercel` crate re-exports service crates behind cargo features (`blob`, default, `drives`, `oidc`, `runtime-cache` and `sandbox`), so users can depend on one crate and pick services.
 
 It currently has `publish = false`: initial [[releases]] ship only vercel-core and vercel-blob. The facade remains available inside the workspace until its publication is explicitly enabled.
 
-It contains no logic of its own: `vercel::blob` is `vercel_blob`, `vercel::drives` is `vercel_drives`, `vercel::oidc` is `vercel_oidc` and `vercel::core` is `vercel_core`. `blob-blocking` enables Blob's blocking API; TLS, compression and protocol features are forwarded to vercel-core.
+It contains no logic of its own: `vercel::blob` is `vercel_blob`, `vercel::drives` is `vercel_drives`, `vercel::oidc` is `vercel_oidc`, `vercel::runtime_cache` is `vercel_runtime_cache` and `vercel::core` is `vercel_core`. `blob-blocking` enables Blob's blocking API; TLS, compression and protocol features are forwarded to vercel-core.
 
 ## Interface Shape
 

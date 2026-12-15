@@ -284,6 +284,48 @@ A `429` with `Retry-After` is retried after the server's delay, not the backoff'
 
 An exchange request's `Debug` shows its audience but not a token given with `.token(t)`.
 
+## vercel-runtime-cache
+
+The Runtime Cache client against a scripted local cache service, plus unit tests of configuration and keys; behaviour follows [[runtime-cache]].
+
+### Operations send the cache wire format
+
+Set, get, delete and expire-tags hit the namespaced, hashed item path and `revalidate?tags=`, with the platform's headers and the SDK user agent on every request, and set's TTL (rounded up), tags, name and unescaped JSON body.
+
+Expire-tags with no tags sends nothing.
+
+### Only fresh entries are hits
+
+A `200` marked `fresh` (in any case) is a hit, including a cached `null`; `stale`, `expired`, no state and `404` are misses, whatever the body.
+
+### Failures are errors, not misses
+
+A `503` is `Error::Status` for every operation, without the body and, by default, without a retry; an invalid or trailing JSON body, or one that does not decode as the requested type, is `Error::Json`.
+
+### Retries are opt-in
+
+Without a policy the first `503` is returned; with one, `503`s are retried until success for every operation, and a `400` is returned at once.
+
+### Requests time out
+
+`RUNTIME_CACHE_TIMEOUT` bounds a request to a stalled service, the builder's timeout wins over it, and the timeout error leaves the endpoint URL out.
+
+### Invalid input fails before sending
+
+Tags with commas (for set and expire-tags), set tags or a display name with CR/LF, and an unserializable value fail without sending anything.
+
+### Invalid configuration names the variable
+
+Missing or malformed endpoint, headers or timeout, and the disable switch, fail with an error that names the variable and never echoes a value.
+
+### Keys hash like the other SDKs
+
+The shared wire-key vectors (SHA-256 hex, namespace and separator) produce the same item path segment as vercel-go and the other SDKs.
+
+### Futures are Send and 'static
+
+Operation futures can be `tokio::spawn`ed after the client is dropped ([[api-design#Rust Idioms]]).
+
 ## vercel-blob
 
 Wire-level behaviour of the Blob client against a scripted local server, so parity with the other Blob SDKs is checked on the actual requests.
