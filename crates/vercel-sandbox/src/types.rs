@@ -9,6 +9,7 @@ use serde_json::{Map, Value};
 use vercel_drives::MountMode;
 
 use crate::network_policy::{self, NetworkPolicyInfo};
+use crate::snapshots::{SnapshotRetention, WireRetention};
 use crate::{Error, Result};
 
 /// The lifecycle status of a sandbox or one of its sessions.
@@ -238,6 +239,11 @@ pub struct SandboxInfo {
     /// subnets here; a session's [`network_policy`](SessionInfo::network_policy)
     /// also lists its rules.
     pub network_policy: Option<NetworkPolicyInfo>,
+    /// How long its snapshots last unless one is given its own expiration;
+    /// [`Duration::ZERO`] if they never expire.
+    pub snapshot_expiration: Option<Duration>,
+    /// How many of its latest snapshots are kept, and for how long.
+    pub snapshot_retention: Option<SnapshotRetention>,
     /// How long before a session's time limit the
     /// `sandbox.session.expiring` webhook fires.
     pub expiry_notification_lead_time: Option<Duration>,
@@ -282,6 +288,8 @@ impl SandboxInfo {
             execution_time_limit: None,
             network_id: None,
             network_policy: None,
+            snapshot_expiration: None,
+            snapshot_retention: None,
             expiry_notification_lead_time: None,
             status_updated_at: None,
             created_at: None,
@@ -353,12 +361,24 @@ pub enum Source {
         /// The tarball's URL.
         url: String,
     },
+    /// A snapshot of another session ([`SnapshotInfo`](crate::snapshots::SnapshotInfo)).
+    Snapshot {
+        /// The snapshot's id.
+        snapshot_id: String,
+    },
 }
 
 impl Source {
     /// A tarball at `url`.
     pub fn tarball(url: impl Into<String>) -> Self {
         Self::Tarball { url: url.into() }
+    }
+
+    /// The snapshot with this id.
+    pub fn snapshot(snapshot_id: impl Into<String>) -> Self {
+        Self::Snapshot {
+            snapshot_id: snapshot_id.into(),
+        }
     }
 
     pub(crate) fn to_json(&self) -> Value {
@@ -381,6 +401,10 @@ impl Source {
             Self::Tarball { url } => {
                 source.insert("type".into(), "tarball".into());
                 source.insert("url".into(), url.as_str().into());
+            }
+            Self::Snapshot { snapshot_id } => {
+                source.insert("type".into(), "snapshot".into());
+                source.insert("snapshotId".into(), snapshot_id.as_str().into());
             }
         }
         Value::Object(source)
@@ -584,7 +608,6 @@ struct WireMount {
     #[serde(default)]
     mode: Option<String>,
 }
-
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct WireSandbox {
@@ -616,6 +639,10 @@ pub(crate) struct WireSandbox {
     network_id: Option<String>,
     #[serde(default, deserialize_with = "network_policy::deserialize_info")]
     network_policy: Option<NetworkPolicyInfo>,
+    #[serde(default)]
+    snapshot_expiration: Option<u64>,
+    #[serde(default)]
+    keep_last_snapshots: Option<WireRetention>,
     #[serde(default)]
     expiry_notification_lead_time: Option<u64>,
     #[serde(default)]
@@ -736,6 +763,8 @@ pub(crate) fn sandbox_info(wire: WireSandbox, project_id: &str) -> Result<Sandbo
         execution_time_limit: wire.timeout.map(Duration::from_millis),
         network_id: wire.network_id,
         network_policy: wire.network_policy,
+        snapshot_expiration: wire.snapshot_expiration.map(Duration::from_millis),
+        snapshot_retention: wire.keep_last_snapshots.map(SnapshotRetention::from),
         expiry_notification_lead_time: wire
             .expiry_notification_lead_time
             .map(Duration::from_millis),
@@ -753,7 +782,7 @@ pub(crate) fn sandbox_info(wire: WireSandbox, project_id: &str) -> Result<Sandbo
 #[derive(Deserialize)]
 pub(crate) struct SessionResponse {
     #[serde(default)]
-    session: Option<WireSession>,
+    pub(crate) session: Option<WireSession>,
     #[serde(default)]
     pub(crate) sandbox: Option<WireSandbox>,
 }
@@ -777,9 +806,9 @@ impl SessionResponse {
 }
 
 #[derive(Deserialize)]
-struct Pagination {
+pub(crate) struct Pagination {
     #[serde(default)]
-    next: Option<String>,
+    pub(crate) next: Option<String>,
 }
 
 /// `{"sandboxes": [...], "pagination": {"next": ...}}`.
@@ -810,7 +839,7 @@ impl SessionsResponse {
     }
 }
 
-fn from_millis(ms: u64) -> SystemTime {
+pub(crate) fn from_millis(ms: u64) -> SystemTime {
     UNIX_EPOCH
         .checked_add(Duration::from_millis(ms))
         .unwrap_or(UNIX_EPOCH)

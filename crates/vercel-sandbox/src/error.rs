@@ -209,8 +209,8 @@ impl Error {
         }
     }
 
-    /// `true` if the sandbox, session or fork source does not exist, or a
-    /// file or directory was not found: a `404`, one of the codes
+    /// `true` if the sandbox, session, snapshot or fork source does not
+    /// exist, or a file or directory was not found: a `404`, one of the codes
     /// `not_found`, `path_not_found`, `file_not_found` and `ENOENT`, or a file
     /// failure whose [`io_error_kind`](Self::io_error_kind) is
     /// [`NotFound`](std::io::ErrorKind::NotFound).

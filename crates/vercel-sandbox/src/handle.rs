@@ -7,8 +7,11 @@ use std::time::Duration;
 use http::Method;
 use serde_json::{Map, Value};
 
-use crate::ops::{DeleteRequest, ListSessionsRequest, UpdateRequest};
-use crate::request::{ApiCall, check_name};
+use crate::ops::{
+    DeleteRequest, ListSessionsRequest, ListSnapshotsRequest, SnapshotRequest, UpdateRequest,
+};
+use crate::request::{ApiCall, Retries, check_name};
+use crate::snapshots::{SnapshotInfo, SnapshotResponse};
 use crate::types::{SandboxResponse, SessionResponse, WireSandbox, to_millis};
 use crate::{
     Error, NetworkPolicy, Result, SandboxClient, SandboxInfo, SessionInfo, Status, network_policy,
@@ -197,11 +200,36 @@ impl Sandbox {
             .project(self.project_id())
     }
 
+    /// Snapshots the current session's filesystem, resuming the sandbox if
+    /// it has stopped. Taking the snapshot stops the session, and the
+    /// sandbox's next session starts from the snapshot.
+    pub fn snapshot(&self) -> SnapshotRequest {
+        SnapshotRequest::of_sandbox(self.clone())
+    }
+
+    /// Lists the sandbox's snapshots.
+    pub fn snapshots(&self) -> ListSnapshotsRequest {
+        ListSnapshotsRequest::new(self.client.clone())
+            .sandbox(self.name())
+            .project(self.project_id())
+    }
+
     /// Records `session` if it is still the current one.
     pub(crate) fn apply_session(&self, session: &SessionInfo) {
         let mut info = lock(&self.shared.info);
         if info.current_session_id == session.id {
             info.attach(session.clone());
+        }
+    }
+
+    /// Records a snapshot of `session` if that is still the current
+    /// session: the session as the snapshot left it, and the snapshot as
+    /// the one the sandbox now resumes from.
+    pub(crate) fn apply_snapshot(&self, snapshot: &SnapshotInfo, session: SessionInfo) {
+        let mut info = lock(&self.shared.info);
+        if info.current_session_id == session.id {
+            info.attach(session);
+            info.current_snapshot_id = Some(snapshot.id.clone());
         }
     }
 
@@ -353,6 +381,25 @@ pub(crate) async fn update_session_policy(
     Ok(response.into_session(id)?.0)
 }
 
+/// `POST …/{id}/snapshot`, with no body unless an expiration is given, as
+/// in vercel-py. Only retried when it was surely not sent: a repeat would
+/// find the session stopped, and a sandbox would resume and snapshot again.
+pub(crate) async fn take_snapshot(
+    client: &SandboxClient,
+    id: &str,
+    expiration: Option<Duration>,
+) -> Result<(SnapshotInfo, SessionInfo)> {
+    let mut call = session_call(Method::POST, id, Some("snapshot"))?.retries(Retries::Unsent);
+    if let Some(expiration) = expiration {
+        call = call.body(Map::from_iter([(
+            "expiration".to_owned(),
+            Value::from(to_millis(expiration)),
+        )]));
+    }
+    let response: SnapshotResponse = client.call(call).await?;
+    response.into_taken(id)
+}
+
 /// A handle to one session: one boot of a sandbox.
 ///
 /// Cheap to clone; clones share what is known about the session
@@ -398,7 +445,7 @@ impl Session {
         lock(&self.info).clone()
     }
 
-    fn updated(&self, info: SessionInfo) -> SessionInfo {
+    pub(crate) fn updated(&self, info: SessionInfo) -> SessionInfo {
         lock(&self.info).clone_from(&info);
         info
     }
@@ -437,6 +484,12 @@ impl Session {
             let session = update_session_policy(&this.client, &this.id, body?).await?;
             Ok(this.updated(session))
         }
+    }
+
+    /// Snapshots the session's filesystem, which stops it. Its sandbox's
+    /// next session starts from the snapshot.
+    pub fn snapshot(&self) -> SnapshotRequest {
+        SnapshotRequest::of_session(self.clone())
     }
 }
 

@@ -12,8 +12,8 @@
 //!
 //! </div>
 //!
-//! This version manages sandboxes and their sessions, runs commands in them,
-//! writes their input and reads their output as it is written, and reads,
+//! This version manages sandboxes, their sessions and snapshots, runs commands
+//! in them, writes their input and reads their output as it is written, and reads,
 //! writes, lists, inspects, removes, renames and copies files.
 //!
 //! ```no_run
@@ -55,7 +55,7 @@
 //! |---|---|
 //! | Client | [`SandboxClient`], configured with [`SandboxClientBuilder`] |
 //! | Handles | [`Sandbox`] and [`Session`]: what operations are called on |
-//! | Snapshots of state | [`SandboxInfo`] and [`SessionInfo`], with [`Status`], [`StopReason`], [`Route`] and [`Mount`] |
+//! | State as last fetched | [`SandboxInfo`] and [`SessionInfo`], with [`Status`], [`StopReason`], [`Route`] and [`Mount`]; [`SnapshotInfo`] |
 //! | Inputs | [`Source`] and [`GitSource`] for a new sandbox; [`SortBy`] and [`SortOrder`] for listings |
 //! | Results | [`GetOrCreateSandbox`]; one page of a listing, [`ListPage`] or [`SessionPage`] |
 //! | Streams | [`ListSandboxes`] and [`ListSessions`] over every item; [`ListPages`] and [`SessionPages`] over pages |
@@ -226,6 +226,37 @@
 //! # Ok(()) }
 //! ```
 //!
+//! # Snapshots
+//!
+//! [`Sandbox::snapshot`] saves the current session's filesystem and stops
+//! the session; the sandbox's next session starts from the snapshot, and
+//! [`Source::snapshot`] starts a new sandbox from it. Snapshots expire after
+//! the [`snapshot_expiration`](ops::CreateRequest::snapshot_expiration) set
+//! on their sandbox unless given their own, and
+//! [`snapshot_retention`](ops::CreateRequest::snapshot_retention) keeps only
+//! a sandbox's latest ones. List, look up and delete them with
+//! [`SandboxClient::snapshots`], [`SandboxClient::snapshot`] and
+//! [`SandboxClient::delete_snapshot`]. The [`snapshots`] module has the
+//! rest of their types.
+//!
+//! ```no_run
+//! # async fn run(sandbox: vercel_sandbox::Sandbox, sandboxes: vercel_sandbox::SandboxClient) -> vercel_sandbox::Result<()> {
+//! use std::time::Duration;
+//!
+//! use vercel_sandbox::Source;
+//!
+//! let snapshot = sandbox
+//!     .snapshot()
+//!     .expiration(Duration::from_secs(7 * 86_400))
+//!     .await?;
+//! let copy = sandboxes
+//!     .create()
+//!     .source(Source::snapshot(&snapshot.id))
+//!     .await?;
+//! # drop(copy);
+//! # Ok(()) }
+//! ```
+//!
 //! # Credentials
 //!
 //! Requests use the context's Vercel OIDC token, for the project and team it
@@ -259,6 +290,7 @@ pub mod ops;
 mod pages;
 mod process;
 mod request;
+pub mod snapshots;
 mod types;
 mod user;
 
@@ -272,6 +304,7 @@ pub use process::{
     Child, ChildStderr, ChildStdin, ChildStdout, Command, CommandInfo, ExitStatus, Output,
     OutputStream, Signal, Stdio,
 };
+pub use snapshots::SnapshotInfo;
 pub use types::{
     GitSource, Mount, Route, SandboxInfo, SessionInfo, SortBy, SortOrder, Source, Status,
     StopReason,
