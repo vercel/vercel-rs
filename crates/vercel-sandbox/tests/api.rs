@@ -311,7 +311,7 @@ async fn get_decodes_the_sandbox_its_session_and_routes() {
     );
     assert_eq!(get.headers["authorization"], "Bearer token");
     let agent = get.headers["user-agent"].to_str().unwrap();
-    assert!(agent.starts_with("vercel-rs-sandbox/"), "{agent}");
+    assert!(agent.starts_with("vercel-sandbox/"), "{agent}");
 
     let info = sandbox.info();
     assert_eq!(
@@ -412,7 +412,7 @@ async fn create_sends_the_sandbox_wire_format() {
     assert_eq!(create.headers["authorization"], "Bearer token");
     assert_eq!(create.headers["content-type"], "application/json");
     let agent = create.headers["user-agent"].to_str().unwrap();
-    assert!(agent.starts_with("vercel-rs-sandbox/"), "{agent}");
+    assert!(agent.starts_with("vercel-sandbox/"), "{agent}");
     assert_eq!(
         create.body,
         json!({

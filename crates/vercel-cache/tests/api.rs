@@ -180,7 +180,7 @@ async fn operations_send_the_cache_wire_format() {
         assert_eq!(request.headers["x-runtime-routing"], "route");
         assert_eq!(request.headers["authorization"], "Bearer platform");
         let user_agent = request.headers["user-agent"].to_str().unwrap();
-        assert!(user_agent.starts_with("vercel-rs-cache/"), "{user_agent}");
+        assert!(user_agent.starts_with("vercel-cache/"), "{user_agent}");
     }
     let set = &requests[0];
     assert_eq!(set.headers["content-type"], "application/json");

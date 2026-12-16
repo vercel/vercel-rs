@@ -54,7 +54,7 @@ async fn put_sends_wire_format() {
     assert!(
         req.header("user-agent")
             .unwrap()
-            .starts_with("vercel-rs-blob/")
+            .starts_with("vercel-blob/")
     );
     assert_eq!(req.header("x-content-length"), None);
 }

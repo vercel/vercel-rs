@@ -102,7 +102,7 @@ Every API request carries versioning and tracing headers so the service can dedu
 - `x-api-version: 12` (override: `VERCEL_BLOB_API_VERSION_OVERRIDE`), as `@vercel/blob` sends; vercel-py still sends 11. Version 12 adds `etag` to put, copy, head and list results.
 - `x-vercel-blob-store-id: <storeId>`, as `@vercel/blob` sends, for read-write and OIDC tokens alike; never sent empty, for a token without a store id.
 - `x-api-blob-request-id: <storeId>:<unix ms>:<8 hex>`, fixed for one logical call, and `x-api-blob-request-attempt: <n>` counting from 0.
-- `authorization: Bearer <token>` and `user-agent: vercel-rs-blob/<version>`.
+- `authorization: Bearer <token>` and `user-agent: vercel-blob/<version>`.
 - Put options: `x-content-type`, `x-add-random-suffix`, `x-allow-overwrite`, `x-cache-control-max-age`, `x-vercel-blob-access`.
 - Optional `x-proxy-through-alternative-api` from env, and `x-content-length` for non-empty bodies when `VERCEL_BLOB_USE_X_CONTENT_LENGTH=1`.
 

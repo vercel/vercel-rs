@@ -221,7 +221,7 @@ async fn get_or_create_sends_the_drives_wire_format() {
     assert_eq!(request.headers["authorization"], "Bearer token");
     assert_eq!(request.headers["content-type"], "application/json");
     let user_agent = request.headers["user-agent"].to_str().unwrap();
-    assert!(user_agent.starts_with("vercel-rs-drives/"), "{user_agent}");
+    assert!(user_agent.starts_with("vercel-drives/"), "{user_agent}");
     // The project goes in the body of get-or-create, not the query.
     assert_eq!(request.query, query(&[("teamId", "team_123")]));
     assert_eq!(
