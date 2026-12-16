@@ -65,15 +65,33 @@ pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(60);
 /// Default connect timeout.
 pub const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// Builds a `User-Agent` value: `vercel-rs-<product>/<version>`, plus the
-/// detected coding agent, if any.
+/// Identifies the SDK product first and Rust in the runtime comment.
 pub fn user_agent(product: &str, version: &str) -> String {
-    let mut ua = format!("vercel-rs-{product}/{version}");
-    if let Some(agent) = crate::agent::detect_agent_name() {
+    let key = product.to_ascii_uppercase().replace('-', "_");
+    let disabled = crate::env::is_set("VERCEL_TELEMETRY_DISABLED")
+        || crate::env::is_set(&format!("VERCEL_{key}_TELEMETRY_DISABLED"));
+    let agent = if disabled {
+        None
+    } else {
+        crate::agent::detect_agent_name()
+    };
+    format_user_agent(product, version, agent.as_deref())
+}
+
+fn format_user_agent(product: &str, version: &str, agent: Option<&str>) -> String {
+    use std::env::consts::{ARCH, OS};
+    let mut ua = format!("vercel-{product}/{version}");
+    if let Some(name) = agent {
         ua.push_str(" agent/");
-        ua.push_str(&agent);
+        ua.extend(name.chars().map(|c| match c {
+            'a'..='z' | 'A'..='Z' | '0'..='9' | '-' | '_' | '.' => c,
+            _ => '_',
+        }));
     }
-    ua
+    format!(
+        "{ua} (Rust/{}; {OS}/{ARCH})",
+        env!("DETECTED_RUSTC_VERSION")
+    )
 }
 
 /// A [`reqwest::ClientBuilder`] with the SDK's defaults: TLS configuration,
@@ -187,8 +205,20 @@ mod tests {
 
     #[test]
     fn user_agent_format() {
-        let ua = user_agent("blob", "1.2.3");
-        assert!(ua.starts_with("vercel-rs-blob/1.2.3"), "{ua}");
+        let runtime = format!(
+            "(Rust/{}; {}/{})",
+            env!("DETECTED_RUSTC_VERSION"),
+            std::env::consts::OS,
+            std::env::consts::ARCH
+        );
+        assert_eq!(
+            format_user_agent("blob", "1.2.3", None),
+            format!("vercel-blob/1.2.3 {runtime}")
+        );
+        assert_eq!(
+            format_user_agent("sandbox", "2.0.0", Some("claude-code/1 test")),
+            format!("vercel-sandbox/2.0.0 agent/claude-code_1_test {runtime}")
+        );
     }
 
     #[test]

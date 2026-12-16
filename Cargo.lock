@@ -2181,6 +2181,7 @@ dependencies = [
  "hyper-util",
  "rcgen",
  "reqwest",
+ "rustc_version",
  "rustls",
  "rustls-native-certs",
  "rustls-platform-verifier",

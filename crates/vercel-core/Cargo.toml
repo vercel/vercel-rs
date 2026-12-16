@@ -110,3 +110,6 @@ workspace = true
 [package.metadata.docs.rs]
 features = ["rustls-aws-lc-rs", "native-roots", "webpki-roots", "compression", "http2", "local-refresh"]
 rustdoc-args = ["--cfg", "docsrs"]
+
+[build-dependencies]
+rustc_version = "0.4"
