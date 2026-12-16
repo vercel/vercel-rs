@@ -124,7 +124,8 @@ The `User-Agent` is `vercel-sandbox/{version}[ agent/{name}] (…)`; the agent p
 
 Create, fork and update share one set of camelCase fields; the client adds no defaults, so an omitted field is the server's choice.
 
-- Create: `projectId`, `name`, `image`, `source`, `ports`, `timeout`, `resources: {vcpus?, memory?}`, `persistent`, `credentials: {npm: true}`, `networkPolicy`, `networkId`, `env`, `tags`, `mounts`, `snapshotExpiration`, `keepLastSnapshots: {count, expiration?, deleteEvicted}`, `region`, `failoverRegions`, `expiryNotificationLeadTime`.
+- Create: `projectId`, `name`, `image`, `source`, `ports`, `timeout`, `resources: {vcpus?, memory?}`, `persistent`, `credentials: {npm?: true, aiGateway?: true}` (create only: Vercel-managed npm and AI Gateway credentials, no token inside the sandbox), `networkPolicy`, `networkId`, `env`, `tags`, `mounts`, `snapshotExpiration`, `keepLastSnapshots: {count, expiration?, deleteEvicted}`, `region`, `failoverRegions`, `expiryNotificationLeadTime`.
+- Observed live (2026-12-10): with `credentials: {aiGateway: true}`, an unauthenticated `POST https://ai-gateway.vercel.sh/v1/chat/completions` from inside the sandbox succeeds, and without it fails with `Missing Authorization header`; `GET /v1/credits` is not authenticated either way.
 - `source` is `{type: "git", url, depth?, revision?, username?, password?}`, `{type: "tarball", url}` or `{type: "snapshot", snapshotId}`.
 - `mounts` is `{"/abs/path": {drive, mode: "read-write" | "snapshot"}}`. Client checks: at most 4, absolute canonical paths of at most 256 characters, not `/`, `/run/cell` or `/run/vercel/share`, no path an ancestor of another, each Drive once, Drives in the sandbox's project and all in one region equal to an explicit `region`.
 - Fork: the same overrides plus `image`; no `projectId`, `source` or `credentials`.

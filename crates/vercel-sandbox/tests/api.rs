@@ -378,7 +378,8 @@ async fn create_sends_the_sandbox_wire_format() {
         .vcpus(4)
         .memory(8192)
         .persistent(true)
-        .npm_credentials(true)
+        .npm_credentials()
+        .ai_gateway_credentials()
         .network_id("net_1")
         .env("NODE_ENV", "production")
         .tag("env", "preview")
@@ -422,7 +423,7 @@ async fn create_sends_the_sandbox_wire_format() {
             "timeout": 600_000,
             "resources": { "vcpus": 4, "memory": 8192 },
             "persistent": true,
-            "credentials": { "npm": true },
+            "credentials": { "npm": true, "aiGateway": true },
             "networkId": "net_1",
             "env": { "NODE_ENV": "production" },
             "tags": { "env": "preview" },
