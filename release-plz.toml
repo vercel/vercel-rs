@@ -58,8 +58,10 @@ commit_parsers = [
 # - a migration note is the first paragraph of the `BREAKING CHANGE:` footer,
 #   which drops GitHub's squash commit list after it.
 body = """
-## [{{ version }}]({{ release_link }}) - {{ timestamp | date(format="%Y-%m-%d") }}
-{%- if not previous or not previous.version or previous.version == "0.0.0" %}
+{%- set first = not previous or not previous.version or previous.version == "0.0.0" %}
+{%- if first %}{% set link = "https://github.com/vercel/vercel-rs/releases/tag/" ~ package ~ "-v" ~ version %}{% else %}{% set link = release_link %}{% endif -%}
+## [{{ version }}]({{ link }}) - {{ timestamp | date(format="%Y-%m-%d") }}
+{%- if first %}
 
 Initial release.
 {%- else %}
