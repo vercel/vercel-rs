@@ -283,7 +283,7 @@ impl Fs {
     /// Writes `len` bytes read from `reader` to the file `path`, replacing
     /// it, as they stream. The upload declares the size before any data, so
     /// `reader` must yield exactly `len` bytes, or the write fails with
-    /// [`Error::Io`]. Missing parent directories are created, and the mode is
+    /// [`Error::Io`]. Missing parent directories are created. The file's mode is
     /// `0o644`.
     ///
     /// The reader cannot be read twice, so a sandbox is resumed before the
