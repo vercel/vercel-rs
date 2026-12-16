@@ -10,7 +10,7 @@ homepage.workspace = true
 authors.workspace = true
 keywords = ["vercel", "sdk", "sandbox", "microvm"]
 categories.workspace = true
-# Not published yet: the crates.io token is scoped to the published crates.
+# Not published yet: crates.io trusted publishing is not configured for it.
 publish = false
 
 [features]

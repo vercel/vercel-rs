@@ -47,6 +47,7 @@ jobs:
       contents: write # create the per-package git tags and GitHub releases
       pull-requests: read # release_always = false: find the release PR of the commit
       actions: read # verify CI success for the exact requested commit
+      id-token: write # crates.io trusted publishing: exchange GitHub OIDC for a short-lived token
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -79,8 +80,8 @@ jobs:
           command: release
           version: ${{ env.RELEASE_PLZ_VERSION }}
         env:
+          # No CARGO_REGISTRY_TOKEN: release-plz uses crates.io trusted publishing.
           GITHUB_TOKEN: ${{ github.token }}
-          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
 
   prepare:
     name: Prepare release PR

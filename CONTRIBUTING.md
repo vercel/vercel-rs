@@ -72,9 +72,9 @@ There are no custom dismissal/supersession records to clear. Do not reopen old r
 
 Production automation is **disabled by default**. Before setting `RELEASE_ENABLED=true`:
 
-1. **Confirm registry names.** `vercel-core` and `vercel-blob` must be unclaimed or owned by the publishing account, and the crates.io token must be scoped to exactly those names. crates.io treats `-` and `_` as the same name, so `vercel_blob` must be free too. The first upload claims a name; until then anyone can take it.
+1. **Confirm registry names.** Every publishable crate must already exist on crates.io and be owned by us: trusted publishing cannot create a crate, so a new name is first claimed by publishing a `0.0.0` placeholder by hand. crates.io treats `-` and `_` as the same name.
 2. No GitHub token needs configuring: both jobs use the workflow's own `GITHUB_TOKEN`, with job-level write permissions only where needed (`contents`/`pull-requests` to prepare; `contents` for tags and releases when publishing). Keep **Settings → Actions → General → Allow GitHub Actions to create and approve pull requests** enabled, or preparation cannot open the PR. release-plz commits through the GitHub API, so release-branch commits are verified and satisfy the signed-commit rule.
-3. Create the `crates-io` environment and add `CARGO_REGISTRY_TOKEN` with publish rights for the intended crate names. Only publishing receives this credential. Environment reviewers are optional; branch protection and release-PR approval are the normal gate.
+3. Create the `crates-io` environment; it holds no secrets. On crates.io, add a trusted publisher to each publishable crate (**Settings → Trusted Publishing**): repository `vercel/vercel-rs`, workflow `release.yml`, environment `crates-io`. The publish job exchanges its GitHub OIDC token for a short-lived crates.io token. Environment reviewers are optional; branch protection and release-PR approval are the normal gate.
 4. Create the `release-ready` label. Protect main with the existing CI jobs plus **release policy**, **PR policy tests** and **API compatibility**; require maintainer review and stale-approval dismissal. All PRs, including release PRs, are squash-merged (org rules enforce it).
 5. Enable `RELEASE_ENABLED`, then manually run `operation=prepare` on main to bootstrap the first candidate. Preparation never uploads packages.
 

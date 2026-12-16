@@ -14,13 +14,13 @@ Publishable packages are discovered from Cargo metadata: `publish = false` exclu
 
 Publishing remains opt-in until maintainers configure credentials, branch protection and crate ownership; the operational checklist lives in `CONTRIBUTING.md`.
 
-The repository variable `RELEASE_ENABLED` controls automation. Publication alone receives the crates.io credential from the `crates-io` environment.
+The repository variable `RELEASE_ENABLED` controls automation. Publication uses crates.io trusted publishing from the `crates-io` environment; no crates.io token is stored.
 
 ### Workflow Token
 
 Both release jobs use the workflow's own `GITHUB_TOKEN`, so the repository stores no GitHub credential to rotate or leak.
 
-- The workflow default stays `contents: read`. Preparation gets `contents`/`pull-requests: write` for the release branch and PR. Publication gets `contents: write` for tags and releases, plus `pull-requests: read` for `release_always`.
+- The workflow default stays `contents: read`. Preparation gets `contents`/`pull-requests: write` for the release branch and PR. Publication gets `contents: write` for tags and releases, `pull-requests: read` for `release_always`, and `id-token: write` for trusted publishing.
 - release-plz commits through GitHub's API, so release-branch commits are verified under the org's signed-commit rule.
 - GitHub starts no workflows for events caused by this token, so opening or updating the release PR runs no CI. CI also listens for `edited`, and the required acknowledgment is an edit: ticking the [[pr-policy-tests#Release Acknowledgment]] box runs every check on the current head. After a tool update, re-tick (or close and reopen) for fresh checks.
 - Tags and releases it creates trigger nothing either; no workflow depends on them.
@@ -29,7 +29,7 @@ Both release jobs use the workflow's own `GITHUB_TOKEN`, so the repository store
 
 The Blob SDK publishes as `vercel-blob`, matching its directory and its `vercel_blob` import path; the core crate publishes as `vercel-core`.
 
-`vercel_blob` used to be another project's crate (lancedb/lance), which briefly pushed us to an interim `vercel-blob-rs`. It was deleted from crates.io, so both names start without foreign history, and the first release is `0.1.0-alpha.1`. The crates.io token is scoped to these two names; the first upload claims them.
+`vercel_blob` used to be another project's crate (lancedb/lance), which briefly pushed us to an interim `vercel-blob-rs`. It was deleted from crates.io, so both names start without foreign history, and the first release is `0.1.0-alpha.1`. Names for planned crates are claimed early with `0.0.0` placeholders, since crates.io cannot create a crate through trusted publishing.
 
 ## Experimental Notice
 

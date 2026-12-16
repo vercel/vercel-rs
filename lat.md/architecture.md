@@ -190,7 +190,7 @@ The Vercel Drives SDK, behaviour in [[drives]]. It lives in `crates/vercel-drive
 - `ops`: one request builder per operation (`get`, `get_or_create`, `fork`, `delete`, `list`), each with `send()` and `IntoFuture`; `pages` names the `ListPages` and `ListDrives` streams, aliases of core's ([[architecture#Crates#vercel-core]]).
 - `credentials`: `DriveCredentials` and their providers, aliases and re-exports of core's [[architecture#Crates#vercel-core#Project Credentials]] ([[drives#Authentication]]). `types`: `Drive`, `GetOrCreateDrive`, `ListPage`, `SortBy`/`SortOrder`, `DriveMount`/`MountMode`; core's `Region` is re-exported. `error`: one `Error` enum.
 
-It is a crate of its own, not part of the sandbox crate, as in vercel-py and TypeScript: Drives are managed without a sandbox, and vercel-sandbox depends on it for mounts. Example: `manage`. It has `publish = false` until the crates.io token covers its name.
+It is a crate of its own, not part of the sandbox crate, as in vercel-py and TypeScript: Drives are managed without a sandbox, and vercel-sandbox depends on it for mounts. Example: `manage`. It has `publish = false` until crates.io trusted publishing is configured for its name.
 
 ### vercel-sandbox
 
@@ -211,7 +211,7 @@ It takes vercel-core's [[crates/vercel-core/src/region.rs#Region]], re-exported 
 
 Vercel OIDC for applications: a thin wrapper re-exporting vercel-core's `oidc` module with feature `oidc-exchange` on; behaviour follows [[oidc]].
 
-It lives in `crates/vercel-oidc` and is imported as `vercel_oidc`. It has no logic of its own: the exchange is in core so service crates that need a token for their own audience can use it, and no service crate depends on vercel-oidc. It has `publish = false` until the crates.io token covers the name.
+It lives in `crates/vercel-oidc` and is imported as `vercel_oidc`. It has no logic of its own: the exchange is in core so service crates that need a token for their own audience can use it, and no service crate depends on vercel-oidc. It has `publish = false` until crates.io trusted publishing is configured for the name.
 
 ### vercel-cache
 
