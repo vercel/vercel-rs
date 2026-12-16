@@ -113,6 +113,21 @@ pub enum Error {
     #[error("no progress for {0:?}")]
     Timeout(std::time::Duration),
 
+    /// A file operation failed in the sandbox: the command behind one of
+    /// the [`Fs`](crate::Fs) calls that run a command exited with an error.
+    /// `kind` is read from the message, which names the paths;
+    /// [`io_error_kind`](Self::io_error_kind) returns it.
+    #[error("{op} failed: {message}")]
+    Fs {
+        /// The call, such as `"remove_file"`.
+        op: &'static str,
+        /// What went wrong, as `std::fs` would report it, or
+        /// [`Other`](std::io::ErrorKind::Other) for a message not recognised.
+        kind: std::io::ErrorKind,
+        /// What the command printed to stderr.
+        message: String,
+    },
+
     /// A local file could not be read or written, or a
     /// [`write_from`](crate::Fs::write_from) reader yielded a different number
     /// of bytes than declared.
@@ -178,13 +193,57 @@ impl Error {
     }
 
     /// `true` if the sandbox, session or fork source does not exist, or a
-    /// file or directory was not found: a `404`, or one of the codes
-    /// `not_found`, `path_not_found`, `file_not_found` and `ENOENT`.
+    /// file or directory was not found: a `404`, one of the codes
+    /// `not_found`, `path_not_found`, `file_not_found` and `ENOENT`, or a file
+    /// failure whose [`io_error_kind`](Self::io_error_kind) is
+    /// [`NotFound`](std::io::ErrorKind::NotFound).
     pub fn is_not_found(&self) -> bool {
         matches!(
             self.code(),
             Some("not_found" | "path_not_found" | "file_not_found" | "ENOENT")
         ) || self.status() == Some(StatusCode::NOT_FOUND)
+            || self.file_error_kind() == Some(std::io::ErrorKind::NotFound)
+    }
+
+    /// What a file operation's failure was, as `std::fs` reports it: the
+    /// kind of an [`Error::Fs`] or [`Error::Io`]; for a native call's
+    /// `file_error`, the kind its OS message names; and `NotFound` wherever
+    /// else [`is_not_found`](Self::is_not_found) is true, as for a missing
+    /// file from a native read. That includes a session or sandbox that is
+    /// not found, which a native read reports the same way. `None` for other
+    /// errors.
+    ///
+    /// ```no_run
+    /// # async fn run(fs: vercel_sandbox::Fs) -> vercel_sandbox::Result<()> {
+    /// use std::io::ErrorKind;
+    ///
+    /// match fs.remove_dir("build").await {
+    ///     Err(err) if err.io_error_kind() == Some(ErrorKind::DirectoryNotEmpty) => {
+    ///         fs.remove_dir_all("build").await?
+    ///     }
+    ///     result => result?,
+    /// }
+    /// # Ok(()) }
+    /// ```
+    pub fn io_error_kind(&self) -> Option<std::io::ErrorKind> {
+        match self {
+            Self::Io(err) => Some(err.kind()),
+            _ => self
+                .file_error_kind()
+                .or_else(|| self.is_not_found().then_some(std::io::ErrorKind::NotFound)),
+        }
+    }
+
+    /// The kind of an [`Error::Fs`], or of a native call's `file_error`.
+    fn file_error_kind(&self) -> Option<std::io::ErrorKind> {
+        match self {
+            Self::Fs { kind, .. } => Some(*kind),
+            _ => {
+                let api = self.api_error()?;
+                (api.code.as_deref() == Some("file_error"))
+                    .then(|| crate::fs::classify(&api.message))
+            }
+        }
     }
 
     // @lat: [[sandbox#Wire Protocol#Errors And Lifecycle]]

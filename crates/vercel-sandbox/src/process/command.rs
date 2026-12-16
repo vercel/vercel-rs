@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::sync::Arc;
 use std::time::Duration;
 
 use http::Method;
@@ -51,8 +52,13 @@ pub struct Command {
     stdin: Stdio,
     stdout: Stdio,
     stderr: Stdio,
+    resolve_cwd: Option<ResolveCwd>,
     output_limit: Option<usize>,
 }
+
+/// Works out the directory to run in when a request is about to be sent, so
+/// a resume that changes the session's directory is seen.
+pub(crate) type ResolveCwd = Arc<dyn Fn() -> Option<String> + Send + Sync>;
 
 /// Environment values are often secrets: only their names are printed.
 impl fmt::Debug for Command {
@@ -68,6 +74,7 @@ impl fmt::Debug for Command {
             .field("stdin", &self.stdin)
             .field("stdout", &self.stdout)
             .field("stderr", &self.stderr)
+            .field("resolve_cwd", &self.resolve_cwd.is_some())
             .field("output_limit", &self.output_limit)
             .finish()
     }
@@ -86,8 +93,25 @@ impl Command {
             stdin: Stdio::null(),
             stdout: Stdio::piped(),
             stderr: Stdio::piped(),
+            resolve_cwd: None,
             output_limit: None,
         }
+    }
+
+    /// Has `resolve` give the directory for each attempt, in place of
+    /// [`current_dir`](Self::current_dir).
+    pub(crate) fn resolve_cwd(&mut self, resolve: ResolveCwd) -> &mut Self {
+        self.resolve_cwd = Some(resolve);
+        self
+    }
+
+    /// `body` with the directory for this attempt, if it is resolved late.
+    fn with_cwd(resolve: Option<&ResolveCwd>, body: &Map<String, Value>) -> Map<String, Value> {
+        let mut body = body.clone();
+        if let Some(cwd) = resolve.and_then(|resolve| resolve()) {
+            body.insert("cwd".into(), cwd.into());
+        }
+        body
     }
 
     /// Adds an argument.
@@ -227,6 +251,7 @@ impl Command {
     pub fn spawn(&self) -> impl Future<Output = Result<Child>> + Send + 'static + use<> {
         let target = self.target.clone();
         let body = self.body(false);
+        let resolve = self.resolve_cwd.clone();
         let (stdout, stderr) = (self.stdout, self.stderr);
         let stdin = match self.stdin == Stdio::piped() {
             true => Attach::Yes,
@@ -236,7 +261,10 @@ impl Command {
             let body = body?;
             let client = target.client().clone();
             let info = target
-                .with_session(|session| start(client.clone(), session, body.clone()))
+                .with_session(|session| {
+                    let body = Self::with_cwd(resolve.as_ref(), &body);
+                    start(client.clone(), session, body)
+                })
                 .await?;
             Ok(Child::new(client, info, stdin, stdout, stderr))
         }
@@ -249,12 +277,16 @@ impl Command {
     {
         let target = self.target.clone();
         let body = self.body(true);
+        let resolve = self.resolve_cwd.clone();
         let limit = self.output_limit;
         async move {
             let body = body?;
             let client = target.client().clone();
             target
-                .with_session(|session| run(client.clone(), session, body.clone(), capture, limit))
+                .with_session(|session| {
+                    let body = Self::with_cwd(resolve.as_ref(), &body);
+                    run(client.clone(), session, body, capture, limit)
+                })
                 .await
         }
     }

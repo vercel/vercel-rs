@@ -162,6 +162,11 @@ A command starts with one `POST …/cmd`. Detached, the response is JSON; with `
 - Observed live: the logs stream delivers output as it is written (about 64 KiB per item for bulk output), ends when the command does, and replays in full for a command that has exited. A signal reaches only the command's own process: while a child it left behind holds its output open, the command stays running, its logs stay open and a waiting `GET` does not return (`sh -c 'sleep 20'` killed at once reports 137 after 20 s; with `exec sleep` at once).
 - A stale response must never clear an exit code already seen.
 - `sudo: true` runs `sudo <command>`, with the command as `sudo`'s child. A signal reaches `sudo`, which passes catchable ones on and stops itself for `SIGSTOP`; a `SIGKILL` or `timeout` ends only `sudo`, and the command runs on, so `kill()` waited forever (observed live 2026-12-09 on Ubuntu 26.04, Arch and Amazon Linux 2023). vercel-sandbox sends a `sudo` command as `setpriv --pdeathsig KILL -- <command> <args…>`, which every managed image has, and takes the wrapper off the `CommandInfo` it reads back, keeping the full argv in a private `wire_argv` shown by `Debug`.
+- Observed live (2026-12-03), of the streamed run and long-held responses:
+  - Dropping a run stream after its first record does not stop the command: a silent `sleep` and a command printing every second both ran to exit 0, with no `SIGPIPE`, `SIGHUP` or `SIGTERM`.
+  - The streamed run accepts `attachStdin: true`. Stdin written through `…/stdin` appears on the run stream at once, and closing it brings the final record and a clean end.
+  - The server closes any response that has sent nothing for 300 to 340 s: a bare TCP close, with no status, in-band error or partial item, and no heartbeat before it. It counts silence, not length: runs printing every 60 s, or once after 300 s, completed after 420 s. `GET …?wait=true` is cut the same way, so a long silent command needs its waits reconnected in a loop.
+  - reqwest's default 30 s `TCP_USER_TIMEOUT` cut every silent response at 30 s, `output()` and `status()` included; vercel-core's pool no longer sets it ([[api-design#Connection Pools And Timeouts]]).
 
 ### Stdin
 
@@ -182,7 +187,7 @@ Three native endpoints: read a file, write a tar archive, make a directory. Ever
 - Write: headers `content-type: application/gzip` and `x-cwd: /`. The client resolves each path against the session `cwd`, normalises it and names the entry relative to `/`.
 - Archive: gzip at the default level; ustar headers with PAX extensions for long or non-ASCII names; regular files only, mode `0o644` unless given, uid and gid 0, mtime 0, the size declared up front; 512-byte padding and two zero blocks at the end; streamed in 64 KiB chunks.
 - A missing path on read or mkdir is an API error whose code is `not_found`, `path_not_found`, `file_not_found` or `ENOENT`, on any status.
-- Observed live (2026-12-03): a missing file on read is `404 not_found`. `mkdir` on an existing path, or with a missing parent and `recursive` false, is `400 file_error` with the OS message, so neither is `is_not_found()`. A write the server cannot extract (over a directory, into `/proc`) is `400 bad_request`. A fresh sandbox reported session `cwd` `/vercel`, and relative paths in reads, `mkdir` and commands resolved against it; `/vercel/sandbox` is only the client's fallback.
+- Observed live (2026-12-03): a missing file on read is `404 not_found`. `mkdir` on an existing path, or with a missing parent and `recursive` false, is `400 file_error` with the OS message (`error creating directory: /tmp/t/d: File exists`, `error creating directory: No such file or directory`), from which `io_error_kind()` reads `AlreadyExists` or `NotFound`, and `is_not_found()` follows it. A write the server cannot extract (over a directory, into `/proc`) is `400 bad_request`. A fresh sandbox reported session `cwd` `/vercel`, and relative paths in reads, `mkdir` and commands resolved against it; `/vercel/sandbox` is only the client's fallback.
 - Scripts run as `sh -c <script> vercel-fs-<op> <args…>` with relative paths prefixed `./`: `test -e|-f|-d`, a glob loop printing NUL-separated `name`, `kind` pairs for listing, `rm -f` or `rm -rf`, `mv`.
 - Listed names that are not UTF-8 cannot be sent back, because requests are JSON.
 
@@ -238,7 +243,7 @@ A `vercel-sandbox` crate on vercel-core and vercel-drives, following [[api-desig
 
 ### Shape
 
-Indicative API: the lifecycle and command calls, the stdio handles and the native file calls exist; command-backed file calls are still plan. Names follow Vercel's terms and tokio's; behaviour follows the wire protocol above.
+Indicative API: the lifecycle and command calls, the stdio handles and the file calls exist; snapshots are still plan. Names follow Vercel's terms and tokio's; behaviour follows the wire protocol above.
 
 ```rust
 let client = SandboxClient::new(&ctx)?;
@@ -339,6 +344,14 @@ How the existing calls in `process/` send requests, decode the run stream and tr
 - **Reads**: `wait()` long-polls (no attempt timeout) and `try_wait()` does not; both retry transport errors, `429`, `5xx` and `410 sandbox_stream_closed` with the client's policy. `children()` uses ordinary retries, as vercel-py does.
 - **Signals**: `signal()` sends nothing once the exit is known; on `404 command_not_found_or_exited` it looks the command up and succeeds if it has exited.
 
+#### Detached spawn
+
+`spawn()` posts the detached form, then reads output from `…/logs` and the exit from a waiting `GET`: three requests, where the streamed run could carry all of it in one. That was considered and decided against.
+
+- **What one request saves**: two round trips, next to a command start that takes 200 to 300 ms in the sandbox. Measured live (2026-12-09, `iad1`) with a streaming `read_dir` built over each kind of spawn and against the one-shot `output()`, alternating builds over three rounds of 20 listings of 10, 1,000 and 100,000 entries: no difference outside the 100 to 500 ms the rounds drifted by.
+- **What it costs**: every running child holds its run stream's connection until the command exits or the `Child` and its readers are dropped; under HTTP/2 that is a stream each, against the connection's window and the server's limit on streams. The stream sends output from the start, so unread output needs a per-pipe bound, and `wait()` and `try_wait()` drain the stream into it before falling back to `GET ?wait=true`. Readers, waits and the reconnect each handle two sources. It came to about 600 lines, built and set aside.
+- **Revisit** if a caller far from its sandbox's region finds the two round trips matter: nothing in the public API would change.
+
 #### Stdin
 
 [[crates/vercel-sandbox/src/process/stdin.rs#ChildStdin]] is tokio's `AsyncWrite` over the offset protocol in [[sandbox#Wire Protocol#Stdin]], unbuffered like a pipe: a write returns once the API has the bytes.
@@ -366,7 +379,7 @@ How the existing calls in `process/` send requests, decode the run stream and tr
 
 ### File API
 
-`sbx.fs()` returns an [[crates/vercel-sandbox/src/fs/mod.rs#Fs]] whose methods are named and shaped like `tokio::fs` functions. Three are native requests; the rest, still planned from `try_exists` down, will each run one command.
+`sbx.fs()` returns an [[crates/vercel-sandbox/src/fs/mod.rs#Fs]] whose methods are named and shaped like `tokio::fs` functions. Three are native requests; the rest, from `try_exists` down, each run one command ([[sandbox#Rust Design#File API#Command-backed calls]]).
 
 | `tokio::fs` | Sandbox | Backing |
 |---|---|---|
@@ -375,12 +388,12 @@ How the existing calls in `process/` send requests, decode the run stream and tr
 | `create_dir`, `create_dir_all` | same | `fs/mkdir` with `recursive` false or true |
 | `File::open` + `AsyncRead` | `fs.open(path)` → `File: AsyncRead` | `fs/read`, streamed |
 | `File::create` + `AsyncWrite` | `fs.write_from(path, len, reader)`, pulling from any `AsyncRead` | `fs/write`, one tar entry; the size is required up front because the tar header precedes the data |
-| `try_exists` | same | `test -e` |
-| `metadata`, `symlink_metadata` | same → `Metadata` (`file_type`, `len`, `permissions`, `modified`, `uid`, `gid`) | `stat` (new; Python has `is_file`/`is_dir` only) |
-| `read_dir` → `ReadDir::next_entry` | same; entries arrive in one response | one listing command; `DirEntry::file_type()` is free |
-| `remove_file`, `remove_dir`, `remove_dir_all` | same | `rm`, `rmdir`, `rm -r` |
+| `try_exists` | same | `stat -L`; only the command's not-found is `false`, so a missing session is an error |
+| `metadata`, `symlink_metadata` | same → `Metadata` (`file_type`, `len`, `permissions`, `mode`, `accessed`, `modified`, `uid`, `gid`; times in whole seconds; `accessed`/`modified` return `io::Result<SystemTime>` as std's do, failing for a time the platform cannot hold (before 1601 on Windows), and `atime`/`mtime` give the raw seconds as `MetadataExt`'s do) | `stat [-L] -c` (new; Python has `is_file`/`is_dir` only) |
+| `read_dir` → `ReadDir::next_entry` | same, async, in no promised order; `DirEntry::file_type()` is free; `path()` returns an owned `String`, joined on each call as std's `PathBuf` is; names are lossy UTF-8, not `OsString`, which would claim a local encoding for a remote Linux name | Python helper: `scandir` |
+| `remove_file`, `remove_dir`, `remove_dir_all` | same | `rm`, `rmdir`, Python helper (unlink a link, remove a directory through descriptors) |
 | `rename` | same | `mv -T` |
-| `copy` | same, returning `()` | `cp` (new) |
+| `copy` | same, returning the bytes copied | Python helper: `fstat` the open source, copy, set its bits (new) |
 | `set_permissions` | same, `Permissions::from_mode` | `chmod` (new) |
 | `symlink`, `read_link`, `hard_link`, `canonicalize` | later, if wanted | `ln`, `readlink`, `realpath` |
 | `OpenOptions`, `AsyncSeek`, `set_len`, `sync_all`, append, `create_new` | none | transfers are whole-file and sequential |
@@ -389,10 +402,25 @@ How the existing calls in `process/` send requests, decode the run stream and tr
 
 - Paths are `impl AsRef<str>`, not `AsRef<Path>`: they are POSIX paths in JSON, and a local `Path` would be wrong on Windows and for non-UTF-8 names.
 - Relative paths resolve against the session `cwd`; `fs.with_current_dir(path)` gives a handle rooted elsewhere, replacing Python's per-call `cwd`.
-- Missing paths are `Error::is_not_found()` everywhere. Scripts report conditions through distinct exit codes instead of stderr text.
-- Command-backed calls use the streamed run, so each is one request; each is still a remote process and not atomic with the next call, which the docs must say.
+- Missing paths are `Error::is_not_found()` everywhere, and `Error::io_error_kind()` gives the `io::ErrorKind` of any file failure. Command-backed calls run the one command that does the work, under `LC_ALL=C`, and classify a failure by the `strerror` text in its stderr (`No such file or directory`, `Not a directory`, `Is a directory`, `Directory not empty`, `File exists`, `Permission denied`), as the native `file_error` messages are. That is the errno of the call that failed; a pre-check by path would not be atomic with it, so it could pass and the call still fail, or fail for another reason, or act on what replaced the path. Nothing checks a path first: `rm` without `-r`, `rmdir` and `mv -T` already refuse the right cases, `try_exists` is `stat -L` with not-found meaning `false`, and the Python helper checks open descriptors ([[sandbox#Rust Design#File API#Command-backed calls]]).
+- Command-backed calls use the streamed run, so each is one request; each is still a remote process and not atomic with the next call.
 - No text modes, no newline translation, no implicit spooling of unsized writes.
 - Methods with generic arguments return a boxed `Send + 'static` future: an `impl Future + use<>` cannot leave out a type parameter such as `impl AsRef<str>`.
+
+#### Command-backed calls
+
+How the `Fs` calls past the native three run: one command each through the target's streamed run, built in `fs/command` ([[crates/vercel-sandbox/src/fs/command.rs#run]]).
+
+- **Commands**: `stat`, `rm`, `rmdir`, `mv -T` and `chmod` run directly, with `--` before the paths; `read_dir`, `remove_dir_all` and `copy` take more than one system call, so they run one Python helper, `python3 -I -S -c <fs/ops.py> <call> <paths>`. Every command has `LC_ALL=C`, and the `cwd` reads send (a `with_current_dir` directory, or the fallback when the session's is unknown), worked out for each attempt so a resume's new session `cwd` is used. `chmod` gets a five-digit mode, since GNU `chmod` keeps a directory's setuid and setgid bits under a shorter one, and `stat` gets `./-` for `-`, which it would read as its stdin even after `--`.
+- **Output cap**: a call keeps at most 64 MiB of stdout and stderr together and fails with `ResponseTooLarge` past it, so a huge `read_dir` listing cannot grow memory without bound. The command is left to finish in the sandbox.
+- **Errors**: a non-zero exit is [[crates/vercel-sandbox/src/error.rs#Error]]`::Fs` with the call's name, the trimmed stderr (or the exit status when it is empty) and the kind [[crates/vercel-sandbox/src/fs/command.rs#classify]] reads from the reason after the last `: ` of its last line, so a path that reads like a reason is not taken for one. The table also holds uutils' wording (`Already exists`), `mv`'s own type-clash messages and the helper's refusals to copy, read as `InvalidInput`.
+- **Python helper**: shell scripts tested a path and then used it, so a path replaced in between was acted on unchecked, and `copy` did not check at all: it read `/dev/zero` until the disk filled. The helper decides on what it opened or what one call reported. Python is on every image; `-I` keeps the working directory and `PYTHON*` variables from changing its imports.
+  - **Listing**: `os.scandir`, so the error is that of opening the directory, and each entry's type is the one the listing reported, looked up again only where the filesystem reports none. Entries are NUL-ended letter and name pairs, in directory order; one gone by a lookup is left out, one that cannot be looked up has no type. Names that are not UTF-8 are replaced lossily; Python keeps them with `surrogateescape`.
+  - **`remove_dir_all`**: a link is removed itself. The directory is opened with `O_NOFOLLOW` and emptied through descriptors with `unlinkat` and `openat`, never following a link inside it; what another process removed first is skipped. A non-directory that is not a link is `Not a directory`. As with `std` and `rm -r`, `link/` names the link's target, which is emptied before removing `link/` fails with `Not a directory`.
+  - **`copy`**: as `std::fs::copy` on Linux: the source is opened (non-blocking, so a FIFO does not hang) and `fstat`ed, and anything but a regular file is refused with std's message. The destination is opened without truncating, refused if it is the source (where std would empty it), then truncated and given the source's bits; `copy_file_range`, then `sendfile`, then reads and writes copy the data.
+- **`ReadDir` is async and unordered** though today it has the whole output at once: `next_entry().await`, as tokio's, and no sort, so it can later read entries as they arrive without an API change. That option is deferred: built over a spawned helper (three requests, measured no slower), it buys only listings past the output cap, for an error that can come after entries were returned, a listing cut mid-entry, and a partial entry kept across a cancelled `next_entry`. It is not `Clone` or an `Iterator` for the same reason. It checks the output up front but keeps it as printed, building each `DirEntry` only in `next_entry`. As in std, entries share the directory (an `Arc<str>`) and `path()` joins it with the name on each call: a stored path per entry would let a capped listing of short names under a long directory take gigabytes.
+- **Not retried**: as for every streamed run, a stream that breaks is `Error::Interrupted`, never run again; a `Sandbox` resumes and runs once more only when the session was gone before the command started.
+- Observed live (2026-12-03): the default image is Ubuntu 26.04 with `dash` as `sh`, running as uid 1000. `rm`, `rmdir`, `stat` and `mv` print GNU coreutils' messages; `mkdir` and `ln` are uutils and print `mkdir: d: File exists` and `Already exists`. `mv` across filesystems copies. `python3` is 3.14; its start costs about 12 ms in the sandbox, within the noise of the ~230 ms a call takes from outside. The user could remove `/etc/hostname` and list a mode-`000` directory, so permission errors are rare there.
 
 #### File behaviour
 
@@ -411,7 +439,7 @@ Modules mirror vercel-drives where the concerns match, with one directory per su
 - `client`, `request` (credentials, scope, retries, decoding, as in vercel-drives; per-call retry modes, no-timeout long calls and the streamed open), `error`, `pages`, `types`, `mounts`.
 - `ops`: request builders for lifecycle calls; `handle`: both handles, the resume lock and the replay-once wrapper.
 - `process/`: `mod` (the `Target` and the `command`/`child`/`children` entry points), `command` (builder and run stream), `child`, `frames` (CBOR Sequence decoding), `types` (`CommandInfo`, `ExitStatus`, `Output`, `Signal`), `stdio` (`Stdio`, the demultiplexer and readers), `logs` (the logs stream, reconnecting by offsets), `stdin` (`ChildStdin` and its offset protocol).
-- `fs/`: `mod` (the `Fs` surface and `WriteFiles`), `archive` (the streaming tar.gz encoder), `file` (`File`); planned `scripts`, `read_dir`, `metadata`.
+- `fs/`: `mod` (the `Fs` surface and `WriteFiles`), `archive` (the streaming tar.gz encoder), `file` (`File`), `command` (running and classifying command-backed calls), `ops.py` (the Python helper), `metadata` (`Metadata`, `FileType`, `Permissions`, `ReadDir`, `DirEntry`).
 - `network_policy` (public): policy input types, their checks and serialization, and readback decoding.
 - Planned `snapshot`, `user/`, and `pty/` behind a `pty` feature.
 
@@ -433,14 +461,16 @@ A stack of PRs, each usable and tested against a scripted local server like verc
 |---|---|---|
 | 0a | vercel-core: hoist project credentials (token, team, project, provider, default chain) out of vercel-drives; Drives keeps its names as aliases (done) | |
 | 0b | vercel-core: move Blob's streaming body and idle-timeout plumbing to core as `transfer` (done) | |
+| 0c | vercel-core: no `TCP_USER_TIMEOUT` on the pool, so responses silent for 30 s survive (branch `sully/core-keepalive`) | |
 | 1 | Crate, client, request path, errors; `Sandbox`/`Session` types and handles; create, get, get-or-create, resume, list, update, delete, fork; stop, extend timeout; sessions list; wait-for-running; shared resume; mounts via vercel-drives (done) | 0a |
 | 2 | Network policy types, validation, readback; live update ordering (done) | 1 |
 | 3 | Commands: frame decoder, `Command`, `output`, `status`, `spawn`, `wait`, `try_wait`, `kill`, `signal`, list and reattach (done) | 1 |
 | 4 | Output streams: logs endpoint, demultiplexer, `ChildStdout`/`ChildStderr`, reconnect by offsets, `wait_with_output` (done) | 3 |
-| 4.5 | Interrupted-run fallback: a run stream that breaks after its first record continues from the logs endpoint and a waiting GET | 4 |
+| 4.5 | Interrupted-run fallback: a run stream that breaks after its first record continues from the logs endpoint and a waiting GET; waits and logs reconnect in a loop across the server's 5-minute silence cut, which `wait()` today survives only twice | 4, 0c |
+| 4.6 | Streaming `read_dir`, deferred: entries read as the listing arrives from the spawned helper's stdout, so a listing is never held whole and the 64 MiB cap goes. Built and measured no faster; deferred for its extra failure modes until a listing past the cap matters ([[sandbox#Rust Design#File API#Command-backed calls]]) | 4, 7 |
 | 5 | Stdin: `ChildStdin`, offset protocol and retries, closing on `wait` (done) | 3 |
 | 6 | Native files: `read`, `write`, `write_files`, `create_dir(_all)`, `open`, `write_from`, `upload`, `download`; archive encoder (done) | 1, 0b |
-| 7 | Command-backed files: `try_exists`, `metadata`, `read_dir`, `remove_*`, `rename`, `copy`, `set_permissions` | 3, 6 |
+| 7 | Command-backed files: `try_exists`, `metadata`, `read_dir`, `remove_*`, `rename`, `copy`, `set_permissions`; `Error::Fs` and `io_error_kind` (done) | 3, 6 |
 | 8 | Snapshots: `snapshot()`, list, get, delete, snapshot source, expiration and retention, `currentSnapshotId` on update | 1 |
 | 9 | PTY behind `pty` | 1 |
 | 10 | Users: `user(name)`, `create_user`, wrapped commands, user file operations | 5, 7 |
