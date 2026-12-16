@@ -88,7 +88,10 @@ fn format_user_agent(product: &str, version: &str, agent: Option<&str>) -> Strin
             _ => '_',
         }));
     }
-    format!("{ua} (Rust/{}; {OS}/{ARCH})", env!("VERCEL_RUSTC_VERSION"))
+    format!(
+        "{ua} (Rust/{}; {OS}/{ARCH})",
+        env!("DETECTED_RUSTC_VERSION")
+    )
 }
 
 /// A [`reqwest::ClientBuilder`] with the SDK's defaults: TLS configuration,
@@ -204,7 +207,7 @@ mod tests {
     fn user_agent_format() {
         let runtime = format!(
             "(Rust/{}; {}/{})",
-            env!("VERCEL_RUSTC_VERSION"),
+            env!("DETECTED_RUSTC_VERSION"),
             std::env::consts::OS,
             std::env::consts::ARCH
         );
