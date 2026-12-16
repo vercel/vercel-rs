@@ -1,12 +1,14 @@
 //! A command's output from the logs endpoint, reconnecting by byte offsets.
 
+use std::time::Instant;
+
 use bytes::Bytes;
 use futures_core::Stream;
 use http::Method;
 
 use super::frames::{Frame, FrameDecoder};
 use super::{command_call, is_broken_stream};
-use crate::request::Retries;
+use crate::request::{Retries, SILENCE_CUT};
 use crate::{Error, Result, SandboxClient};
 
 /// Which of a command's two outputs a chunk belongs to; also its index in
@@ -23,14 +25,16 @@ pub(crate) enum Pipe {
 /// The endpoint replays the output from its first byte on every connection,
 /// so a broken connection is reopened and the bytes already handed on are
 /// dropped from each output. Reopening follows the client's retry policy,
-/// counted afresh whenever new output arrives.
+/// counted afresh whenever new output arrives or a connection breaks after
+/// [`SILENCE_CUT`], as the API's does after 300 s without output.
 pub(crate) struct Logs {
     client: SandboxClient,
     session: String,
     id: String,
     /// Bytes of each output handed on so far.
     delivered: [u64; 2],
-    /// Reconnects since output last arrived.
+    /// Reconnects since output last arrived or a connection was cut for
+    /// silence.
     failures: u32,
     connection: Option<Connection>,
 }
@@ -40,15 +44,27 @@ struct Connection {
     decoder: FrameDecoder,
     /// Replayed bytes of each output still to drop.
     skip: [u64; 2],
+    opened: Instant,
 }
 
 impl Logs {
     pub(crate) fn new(client: SandboxClient, session: String, id: String) -> Self {
+        Self::after(client, session, id, [0; 2])
+    }
+
+    /// The output after the first `delivered` bytes of stdout and stderr,
+    /// which were read elsewhere.
+    pub(crate) fn after(
+        client: SandboxClient,
+        session: String,
+        id: String,
+        delivered: [u64; 2],
+    ) -> Self {
         Self {
             client,
             session,
             id,
-            delivered: [0; 2],
+            delivered,
             failures: 0,
             connection: None,
         }
@@ -67,16 +83,26 @@ impl Logs {
         })
     }
 
-    async fn next(&mut self) -> Result<Option<(Pipe, Bytes)>> {
+    /// The next non-empty chunk, or `None` once the output has ended.
+    pub(crate) async fn next(&mut self) -> Result<Option<(Pipe, Bytes)>> {
         loop {
             let err = match self.read().await {
                 Ok(chunk) => return Ok(chunk),
                 Err(err) => err,
             };
             // A request that failed to open has had its own retries.
-            let opened = self.connection.take().is_some();
+            let Some(connection) = self.connection.take() else {
+                return Err(err);
+            };
+            if !is_broken_stream(&err) {
+                return Err(err);
+            }
+            if connection.opened.elapsed() >= SILENCE_CUT {
+                self.failures = 0;
+                continue;
+            }
             let policy = &self.client.inner.retry;
-            if !opened || self.failures >= policy.max_retries || !is_broken_stream(&err) {
+            if self.failures >= policy.max_retries {
                 return Err(err);
             }
             let delay = policy
@@ -98,6 +124,7 @@ impl Logs {
                     response: self.client.open_stream(call).await?,
                     decoder: FrameDecoder::default(),
                     skip: self.delivered,
+                    opened: Instant::now(),
                 })
             }
         };

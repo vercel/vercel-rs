@@ -2,7 +2,7 @@
 //! retries, bounded body reads and JSON decoding.
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use http::{HeaderMap, Method, StatusCode, header};
 use serde::de::DeserializeOwned;
@@ -27,6 +27,11 @@ pub(crate) const COMMAND_STREAM: &str = "application/vnd.vercel.sandbox.command-
 /// The code the API reports when it loses its connection to the sandbox,
 /// whether or not the sandbox stopped.
 pub(crate) const STREAM_CLOSED: &str = "sandbox_stream_closed";
+
+/// A connection that stayed open this long before it broke was most likely
+/// cut for silence, which the API does after 300 s and a proxy may do
+/// sooner, rather than failing: what follows gets a fresh retry budget.
+pub(crate) const SILENCE_CUT: Duration = Duration::from_secs(5);
 
 /// Where the project a request is scoped to goes. The API is not uniform:
 /// listings take `project`, calls on one sandbox `projectId`, and calls on a
@@ -63,6 +68,7 @@ pub(crate) enum Retries {
     Never,
 }
 
+#[derive(Clone)]
 pub(crate) struct ApiCall {
     method: Method,
     /// Path segments after the API URL, each percent-encoded as one segment.
@@ -154,6 +160,47 @@ impl SandboxClient {
     ) -> Result<T> {
         let bytes = self.call_raw(credentials, call).await?;
         serde_json::from_slice(&bytes).map_err(Error::Decode)
+    }
+
+    /// Sends `call`, which may wait as long as a command runs, and decodes
+    /// its JSON body. As [`call`](Self::call), with no attempt timeout, and
+    /// an attempt whose connection drops after [`SILENCE_CUT`] or more is
+    /// sent again at once with its retries counted afresh, so a wait
+    /// outlasts any number of cuts.
+    pub(crate) async fn call_waiting<T: DeserializeOwned>(&self, call: ApiCall) -> Result<T> {
+        let call = call.no_timeout();
+        loop {
+            let credentials = self.credentials().await?;
+            let retries = call.retries;
+            let prepared = self.prepare(&credentials, call.clone())?;
+            let result = self
+                .inner
+                .retry
+                .run(
+                    |_attempt| {
+                        let opened = Instant::now();
+                        let request = prepared.request(&credentials, "application/json");
+                        let attempt = send_once(request, retries);
+                        async move {
+                            attempt.await.map_err(|failure| {
+                                let cut = opened.elapsed() >= SILENCE_CUT
+                                    && is_dropped_connection(&failure.error);
+                                (failure, cut)
+                            })
+                        }
+                    },
+                    |(failure, cut): &(Failure, bool)| match failure.decision {
+                        RetryDecision::Retry if *cut => RetryDecision::Stop,
+                        decision => decision,
+                    },
+                )
+                .await;
+            match result {
+                Ok(bytes) => return serde_json::from_slice(&bytes).map_err(Error::Decode),
+                Err((failure, true)) if failure.decision == RetryDecision::Retry => {}
+                Err((failure, _)) => return Err(failure.error),
+            }
+        }
     }
 
     /// Sends `call` with the client's credentials and retries, ignoring the
@@ -429,6 +476,12 @@ async fn read_body(response: &mut reqwest::Response, retries: Retries) -> Result
             Retries::Unsent | Retries::Never => Failure::stop(failure.error),
             Retries::Transient | Retries::Read => failure,
         })
+}
+
+/// A connection that broke after it was made, as a silence cut does: not a
+/// failure to connect, which reached no server, nor an error response.
+fn is_dropped_connection(error: &Error) -> bool {
+    matches!(error, Error::Http(err) if !err.is_connect())
 }
 
 async fn send_once(request: reqwest::RequestBuilder, retries: Retries) -> Result<Vec<u8>, Failure> {

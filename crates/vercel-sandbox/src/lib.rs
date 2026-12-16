@@ -111,9 +111,10 @@
 //!
 //! Commands are remote processes: a [`Child`] is a handle to one, and
 //! dropping it leaves the command running. A run whose output stream
-//! breaks after the command started is never started again; it fails with
-//! [`Error::Interrupted`], naming the command so it can be followed with
-//! [`Sandbox::child`].
+//! breaks after the command started is never started again: it continues
+//! from the command's logs and waits for its exit. Only if that fails too
+//! is it [`Error::Interrupted`], naming the command so it can be followed
+//! with [`Sandbox::child`].
 //!
 //! # Command output
 //!

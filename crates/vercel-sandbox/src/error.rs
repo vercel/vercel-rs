@@ -73,8 +73,9 @@ pub enum Error {
     #[error("truncated response: {0}")]
     Truncated(Cow<'static, str>),
 
-    /// The output stream of a command broke after the command had started:
-    /// it may still be running. It was not started again; follow it with
+    /// The output stream of a command broke after the command had started,
+    /// and following it through its logs and a wait failed too: it may
+    /// still be running. It was not started again; follow it with
     /// [`Sandbox::child`](crate::Sandbox::child) or
     /// [`Session::child`](crate::Session::child) in its session.
     #[error(
@@ -86,8 +87,7 @@ pub enum Error {
         command_id: String,
         /// The session it runs in.
         session_id: String,
-        /// Why the stream broke: a transport failure, a truncated stream or
-        /// a `sandbox_stream_closed` [`Error::Stream`].
+        /// Why following the command failed, after the stream broke.
         #[source]
         source: Box<Error>,
     },
