@@ -946,7 +946,7 @@ A `User`'s command is sent as `python3 -I -S -c <run.py> run <user> <cwd> <progr
 
 A `User`'s first call in a session runs `getent passwd` first, unprivileged, and later calls skip it until a resume brings a new session, where it runs again.
 
-A missing account is `NoSuchUser` from `output()`, `spawn()`, reads and writes, each sending only the lookup.
+`home_dir()` returns the home found, sending nothing more. A missing account is `NoSuchUser` from `output()`, `spawn()`, reads, writes and `home_dir()`, each sending only the lookup.
 
 ### Users are created with useradd
 
