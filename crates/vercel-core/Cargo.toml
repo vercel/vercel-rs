@@ -69,6 +69,10 @@ system-proxy = ["reqwest/system-proxy"]
 # `vercel login`): reads `.vercel/project.json`, runs `vercel project token`
 # and caches the token on disk.
 local-refresh = ["tokio/rt", "tokio/sync", "tokio/process"]
+# Not a stable API: the OIDC token exchange for the Vercel service crates
+# (`Context::exchange_oidc_token`), re-exported for applications by vercel-oidc.
+# No extra dependencies.
+oidc-exchange = []
 
 [dependencies]
 backon.workspace = true

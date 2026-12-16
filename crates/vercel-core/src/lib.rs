@@ -57,6 +57,11 @@ pub mod credentials;
 pub mod env;
 pub mod error;
 pub mod http;
+// Not a stable API: the OIDC exchange for the Vercel service crates, re-exported
+// for applications by vercel-oidc.
+#[cfg(feature = "oidc-exchange")]
+#[doc(hidden)]
+pub mod oidc;
 pub mod pages;
 pub mod region;
 pub mod retry;

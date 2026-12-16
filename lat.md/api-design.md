@@ -61,7 +61,7 @@ The SDK owns no global state. Consumers decide pool sharing and can override tim
 
   These bound one HTTP attempt, so a stuck attempt can be retried. A deadline on a whole operation (credential lookup, retries and backoff included) is the caller's: wrap its future in `tokio::time::timeout`, which also cancels the request when it fires. A timed-out mutation may still have been applied.
 
-  vercel-oidc's exchange is the exception to level 2: a fixed 10 s, which a caller needing less wraps in `tokio::time::timeout`.
+  The OIDC exchange is the exception to level 2: a fixed 10 s, which a caller needing less wraps in `tokio::time::timeout`.
 
   Levels 1 and 2 are applied with reqwest's per-request timeout, which replaces the pool default in both directions. That is why overrides work on injected and shared pools ([[tests#vercel-core#Per-request timeout overrides pool timeout]]).
 - reqwest cannot unset a pool timeout, only replace it. Blob's requests with a body and its downloads replace it with a year-long ceiling and are bounded by inactivity instead ([[blob#Client Configuration#Timeouts]]); its bodiless requests keep a total timeout. Services whose bodies are small JSON (Drives, the OIDC exchange) keep a total timeout throughout.

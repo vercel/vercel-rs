@@ -61,7 +61,7 @@ rustls-platform-verifier = { version = "0.7", default-features = false }
 sha2 = { version = "0.11", default-features = false }
 # Secret storage: zeroize-on-drop + redaction (RustCrypto, pure Rust, forbid(unsafe)).
 secrecy = { version = "0.10", default-features = false }
-# Typed response decoding in service crates (vercel-core stays derive-free).
+# Typed response decoding (vercel-core derives only on private structs).
 serde = { version = "1.0", default-features = false, features = ["std", "derive"] }
 serde_json = { version = "1.0", default-features = false, features = ["std"] }
 # Makes streaming upload bodies `Sync` (as reqwest requires) through exclusive

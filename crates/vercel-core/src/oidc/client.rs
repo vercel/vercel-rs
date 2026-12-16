@@ -1,9 +1,9 @@
 use std::fmt;
 use std::sync::Arc;
 
-use vercel_core::{Context, Error, Result};
+use crate::{Context, Result};
 
-use crate::exchange::ExchangeRequest;
+use super::exchange::ExchangeRequest;
 
 // @lat: [[oidc#OIDC Client]]
 /// Exchanges OIDC tokens at Vercel's OIDC issuer.
@@ -13,20 +13,15 @@ use crate::exchange::ExchangeRequest;
 /// token is the one exchanged.
 #[derive(Clone)]
 pub struct OidcClient {
-    inner: Arc<Inner>,
+    /// Overrides the context's issuer.
+    token_url: Option<Arc<str>>,
     context: Context,
-}
-
-struct Inner {
-    /// `<oidc_url>/~token`.
-    token_url: String,
-    http: reqwest::Client,
 }
 
 impl fmt::Debug for OidcClient {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("OidcClient")
-            .field("token_url", &self.inner.token_url)
+            .field("token_url", &self.token_url())
             .field("context", &self.context)
             .finish()
     }
@@ -34,7 +29,7 @@ impl fmt::Debug for OidcClient {
 
 impl OidcClient {
     /// Vercel's OIDC issuer.
-    pub const DEFAULT_OIDC_URL: &str = "https://oidc.vercel.com";
+    pub const DEFAULT_OIDC_URL: &str = super::DEFAULT_OIDC_URL;
 
     /// A client for Vercel's OIDC issuer, using `context`'s token and pool.
     /// Same as `OidcClient::builder(context).build()`.
@@ -54,7 +49,7 @@ impl OidcClient {
     /// one exchanged.
     pub fn with_context(&self, context: &Context) -> Self {
         Self {
-            inner: Arc::clone(&self.inner),
+            token_url: self.token_url.clone(),
             context: context.clone(),
         }
     }
@@ -66,10 +61,15 @@ impl OidcClient {
     pub fn exchange(&self, audience: impl Into<String>) -> ExchangeRequest {
         ExchangeRequest::new(
             self.context.clone(),
-            self.inner.token_url.clone(),
-            self.inner.http.clone(),
+            self.token_url.clone(),
             audience.into(),
         )
+    }
+
+    fn token_url(&self) -> &str {
+        self.token_url
+            .as_deref()
+            .unwrap_or_else(|| self.context.oidc_token_url())
     }
 }
 
@@ -98,22 +98,13 @@ impl OidcClientBuilder {
     /// Builds the client. Fails if the [`oidc_url`](Self::oidc_url) is not
     /// a URL, or the context's pool cannot be built.
     pub fn build(self) -> Result<OidcClient> {
-        let http = self.context.http_client()?;
-        let url = self
+        self.context.http_client()?;
+        let token_url = self
             .oidc_url
-            .unwrap_or_else(|| OidcClient::DEFAULT_OIDC_URL.to_owned());
-        let invalid = || Error::config(format!("invalid Vercel OIDC URL: {url}"));
-        let mut token_url = reqwest::Url::parse(&url).map_err(|_| invalid())?;
-        token_url
-            .path_segments_mut()
-            .map_err(|_| invalid())?
-            .pop_if_empty()
-            .push("~token");
+            .map(|url| super::token_url(&url))
+            .transpose()?;
         Ok(OidcClient {
-            inner: Arc::new(Inner {
-                token_url: token_url.into(),
-                http,
-            }),
+            token_url,
             context: self.context,
         })
     }
@@ -122,6 +113,7 @@ impl OidcClientBuilder {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Error;
 
     #[test]
     fn invalid_urls_are_rejected() {
@@ -129,8 +121,14 @@ mod tests {
         for url in ["not a url", "mailto:oidc@vercel.com"] {
             let err = OidcClient::builder(&ctx).oidc_url(url).build().unwrap_err();
             assert!(matches!(err, Error::Config(_)), "{url}: {err}");
+            let err = Context::builder()
+                .env(Default::default())
+                .oidc_url(url)
+                .build()
+                .unwrap_err();
+            assert!(matches!(err, Error::Config(_)), "{url}: {err}");
         }
         let oidc = OidcClient::new(&ctx).unwrap();
-        assert_eq!(oidc.inner.token_url, "https://oidc.vercel.com/~token");
+        assert_eq!(oidc.token_url(), "https://oidc.vercel.com/~token");
     }
 }

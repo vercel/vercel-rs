@@ -1,4 +1,5 @@
 //! Exchanging OIDC tokens for other audiences, against a scripted issuer.
+#![cfg(feature = "oidc-exchange")]
 #![allow(clippy::unwrap_used)] // test helpers: panicking is the point
 
 use std::convert::Infallible;
@@ -14,8 +15,8 @@ use hyper_util::rt::TokioIo;
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use vercel_core::context::{OIDC_HEADER, OIDC_TOKEN_VAR};
+use vercel_core::oidc::OidcClient;
 use vercel_core::{Context, Error};
-use vercel_oidc::OidcClient;
 
 struct Recorded {
     method: String,
@@ -107,7 +108,7 @@ fn client(issuer: &Issuer, ctx: &Context) -> OidcClient {
         .unwrap()
 }
 
-// @lat: [[tests#vercel-oidc#Exchanges the context's token for an audience]]
+// @lat: [[tests#vercel-core#OIDC Exchange#Exchanges the context's token for an audience]]
 #[tokio::test]
 async fn exchanges_the_contexts_token_for_an_audience() {
     let issuer = Issuer::start(|request| {
@@ -155,7 +156,44 @@ async fn exchanges_the_contexts_token_for_an_audience() {
     assert_eq!(issuer.last().1, "/base/~token");
 }
 
-// @lat: [[tests#vercel-oidc#Exchange failures keep their status]]
+// @lat: [[tests#vercel-core#OIDC Exchange#Contexts exchange without a client]]
+#[tokio::test]
+async fn contexts_exchange_without_a_client() {
+    let issuer = Issuer::start(|request| {
+        let token = format!("{}-exchanged", request.body["token"].as_str().unwrap());
+        (200, json!({ "token": token }))
+    })
+    .await;
+    let ctx = Context::builder()
+        .env([(OIDC_TOKEN_VAR, "env")].into_iter().collect())
+        .oidc_url(format!("{}/base", issuer.url))
+        .build()
+        .unwrap();
+
+    let token = ctx.exchange_oidc_token("api://svc").await.unwrap();
+    assert_eq!(token.expose(), "env-exchanged");
+    assert_eq!(issuer.last().1, "/base/~token");
+
+    let mut headers = HeaderMap::new();
+    headers.insert(OIDC_HEADER, HeaderValue::from_static("request"));
+    let token = ctx
+        .with_headers(&headers)
+        .exchange_oidc_token("api://svc")
+        .await
+        .unwrap();
+    assert_eq!(token.expose(), "request-exchanged");
+
+    // A client without its own issuer uses the context's.
+    OidcClient::new(&ctx)
+        .unwrap()
+        .exchange("api://svc")
+        .await
+        .unwrap();
+    assert_eq!(issuer.count(), 3);
+    assert_eq!(issuer.last().1, "/base/~token");
+}
+
+// @lat: [[tests#vercel-core#OIDC Exchange#Exchange failures keep their status]]
 #[tokio::test]
 async fn exchange_failures_keep_their_status() {
     let ctx = context(&[(OIDC_TOKEN_VAR, "env")]);
@@ -188,7 +226,7 @@ async fn exchange_failures_keep_their_status() {
     assert_eq!(issuer.count(), 3);
 }
 
-// @lat: [[tests#vercel-oidc#A given token is exchanged without a lookup]]
+// @lat: [[tests#vercel-core#OIDC Exchange#A given token is exchanged without a lookup]]
 #[tokio::test]
 async fn a_given_token_is_exchanged_without_a_lookup() {
     let issuer = Issuer::start(|request| {
@@ -211,7 +249,7 @@ async fn a_given_token_is_exchanged_without_a_lookup() {
     assert_eq!(issuer.count(), 1);
 }
 
-// @lat: [[tests#vercel-oidc#Malformed responses are decode errors]]
+// @lat: [[tests#vercel-core#OIDC Exchange#Malformed responses are decode errors]]
 #[tokio::test]
 async fn malformed_responses_are_decode_errors() {
     let ctx = context(&[(OIDC_TOKEN_VAR, "env")]);
@@ -235,7 +273,7 @@ async fn malformed_responses_are_decode_errors() {
     assert_eq!(err.status().map(|s| s.as_u16()), Some(400));
 }
 
-// @lat: [[tests#vercel-oidc#Rate limits wait for Retry-After]]
+// @lat: [[tests#vercel-core#OIDC Exchange#Rate limits wait for Retry-After]]
 #[tokio::test]
 async fn rate_limits_wait_for_retry_after() {
     let ctx = context(&[(OIDC_TOKEN_VAR, "env")]);
@@ -262,7 +300,7 @@ async fn rate_limits_wait_for_retry_after() {
     );
 }
 
-// @lat: [[tests#vercel-oidc#Exchange requests redact their token]]
+// @lat: [[tests#vercel-core#OIDC Exchange#Exchange requests redact their token]]
 #[test]
 fn exchange_requests_redact_their_token() {
     let ctx = context(&[]);

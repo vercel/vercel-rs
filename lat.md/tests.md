@@ -188,6 +188,38 @@ Core's `RequestBody` hands a large chunk to the connection in 64 KiB frames, so 
 
 A known-length body keeps its final frame until the source ends, releases it then, and fails with the size-change error if the source yields more.
 
+### OIDC Exchange
+
+Token exchange (feature `oidc-exchange`) against a scripted OIDC issuer ([[oidc#Token Exchange]]).
+
+#### Exchanges the context's token for an audience
+
+The context's token, from the environment or a request's context, is posted to `/~token` with the audience and `jti`, and the issuer's token is returned; each call exchanges again, and an issuer URL with a path keeps it.
+
+#### Contexts exchange without a client
+
+`ctx.exchange_oidc_token(aud)` exchanges the context's or a request context's token at the issuer set with `ContextBuilder::oidc_url`, and an `OidcClient` without its own issuer uses the context's.
+
+#### Exchange failures keep their status
+
+A `503` is retried; a `400` is not, and keeps its status and message; failures that outlast the retries are `CredentialsUnavailable`.
+
+#### A given token is exchanged without a lookup
+
+A token given with `.token(t)` is exchanged even when the context has none; without one, a context with no token reports missing credentials and sends nothing.
+
+#### Malformed responses are decode errors
+
+A success response with no token, an empty token, invalid JSON or a body over 64 KiB is a `Decode` error and not retried; an oversized error body is truncated and keeps its status.
+
+#### Rate limits wait for Retry-After
+
+A `429` with `Retry-After` is retried after the server's delay, not the backoff's, and the retry's token is returned.
+
+#### Exchange requests redact their token
+
+An exchange request's `Debug` shows its audience but not a token given with `.token(t)`.
+
 ## vercel-drives
 
 Wire-level tests of the Drives client against a scripted local Drives API; behaviour follows [[drives]].
@@ -239,34 +271,6 @@ The chain itself is specified in [[tests#vercel-core#Project Credentials]]; this
 ### Futures are Send and 'static
 
 Operation futures can be `tokio::spawn`ed after the client is dropped ([[api-design#Rust Idioms]]).
-
-## vercel-oidc
-
-Token exchange against a scripted OIDC issuer ([[oidc#Token Exchange]]).
-
-### Exchanges the context's token for an audience
-
-The context's token, from the environment or a request's context, is posted to `/~token` with the audience and `jti`, and the issuer's token is returned; each call exchanges again, and an issuer URL with a path keeps it.
-
-### Exchange failures keep their status
-
-A `503` is retried; a `400` is not, and keeps its status and message; failures that outlast the retries are `CredentialsUnavailable`.
-
-### A given token is exchanged without a lookup
-
-A token given with `.token(t)` is exchanged even when the context has none; without one, a context with no token reports missing credentials and sends nothing.
-
-### Malformed responses are decode errors
-
-A success response with no token, an empty token, invalid JSON or a body over 64 KiB is a `Decode` error and not retried; an oversized error body is truncated and keeps its status.
-
-### Rate limits wait for Retry-After
-
-A `429` with `Retry-After` is retried after the server's delay, not the backoff's, and the retry's token is returned.
-
-### Exchange requests redact their token
-
-An exchange request's `Debug` shows its audience but not a token given with `.token(t)`.
 
 ## vercel-cache
 

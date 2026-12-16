@@ -128,6 +128,7 @@ jobs:
           cargo clippy -p vercel-core --all-targets --locked --no-default-features --features rustls-ring,webpki-roots -- -D warnings
           cargo clippy -p vercel-core --all-targets --locked --features http2,hickory-dns,system-proxy -- -D warnings
           cargo clippy -p vercel-core --all-targets --locked --features local-refresh -- -D warnings
+          cargo clippy -p vercel-core --all-targets --locked --no-default-features --features oidc-exchange -- -D warnings
           cargo clippy -p vercel-blob -p vercel --all-targets --locked --no-default-features --features rustls-aws-lc-rs,webpki-roots -- -D warnings
           cargo clippy -p vercel-blob -p vercel --all-targets --locked --no-default-features --features rustls-ring,native-roots,webpki-roots -- -D warnings
           cargo clippy -p vercel-drives --all-targets --locked --no-default-features --features rustls-aws-lc-rs,webpki-roots -- -D warnings
@@ -145,7 +146,7 @@ jobs:
       - name: Docs
         run: |
           cargo doc --workspace --no-deps --locked
-          cargo doc -p vercel-core --features local-refresh --no-deps --locked
+          cargo doc -p vercel-core --features local-refresh,oidc-exchange --no-deps --locked
         env:
           RUSTDOCFLAGS: -D warnings
 
@@ -187,6 +188,7 @@ jobs:
         run: |
           cargo test -p vercel-core --locked --profile ci --features http2,hickory-dns,system-proxy
           cargo test -p vercel-core --locked --profile ci --features local-refresh
+          cargo test -p vercel-core --locked --profile ci --features oidc-exchange
 
   msrv:
     name: msrv

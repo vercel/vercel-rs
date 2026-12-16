@@ -13,6 +13,10 @@
 //!
 //! </div>
 //!
+//! The exchange lives in `vercel_core::oidc` (feature `oidc-exchange`), so
+//! service crates can exchange tokens for their own audiences; this crate
+//! re-exports it for applications.
+//!
 //! The token exchanged is the one [`Context::oidc_token`] finds: the
 //! request's `x-vercel-oidc-token` in a request's context, else the token
 //! file or `VERCEL_OIDC_TOKEN`.
@@ -34,11 +38,7 @@
 //! [`Context::oidc_token`]: vercel_core::Context::oidc_token
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
-mod client;
-mod exchange;
-
-pub use client::{OidcClient, OidcClientBuilder};
-pub use exchange::ExchangeRequest;
+pub use vercel_core::oidc::{ExchangeRequest, OidcClient, OidcClientBuilder};
 pub use vercel_core::{self, Error, Result, Token};
 
 /// The README's examples compile.

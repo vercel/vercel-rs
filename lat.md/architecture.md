@@ -44,7 +44,7 @@ Each crate has a single responsibility; the dependency graph is `vercel` → `ve
 
 Shared plumbing: HTTP client construction, TLS selection, retry/backoff, redacted tokens, base errors and the `User-Agent`.
 
-It owns the [[portability#TLS]] decisions so every service crate inherits the same portable defaults. It must stay small: no service-specific logic, no serde derive, and only tokio's timer (for retry sleeps) and `fs` (for the OIDC token file); feature `local-refresh` adds `rt`, `sync` and `process` (to run the Vercel CLI).
+It owns the [[portability#TLS]] decisions so every service crate inherits the same portable defaults. It must stay small: no service-specific logic, serde derive only on private structs for the few JSON payloads it decodes itself (token claims, the OIDC exchange response), and only tokio's timer (for retry sleeps) and `fs` (for the OIDC token file); feature `local-refresh` adds `rt`, `sync` and `process` (to run the Vercel CLI).
 
 - `http`: [[crates/vercel-core/src/http.rs#builder]] and [[crates/vercel-core/src/http.rs#build_client]] create connection pools with SDK defaults (TLS, response decompression with the `compression` feature, 60 s total request timeout, 10 s connect timeout); see [[api-design#Connection Pools And Timeouts]]. `user_agent` sends `vercel-<product>/<version>[ agent/<name>] (Rust/<compiler-version>; <os>/<arch>)`. Global or product telemetry opt-outs suppress only the agent. [[crates/vercel-core/src/http.rs#read_capped]] reads a body until it passes a limit, telling the caller whether it stopped early; each service decides whether that is an error.
 - `tls`: [[crates/vercel-core/src/tls.rs#TlsConfig]] (host roots, extra roots, fallback).
@@ -53,6 +53,7 @@ It owns the [[portability#TLS]] decisions so every service crate inherits the sa
 - `error`: [[crates/vercel-core/src/error.rs#Error]] and [[crates/vercel-core/src/error.rs#ApiError]], parsed from Vercel's `{"error": {"code", "message"}}` bodies.
 - `credentials`: [[architecture#Crates#vercel-core#Project Credentials]], a token with the team and project it is for, shared by the project-scoped services.
 - `context`: [[architecture#Crates#vercel-core#Context]], what every SDK client is configured from.
+- `oidc` (feature `oidc-exchange`, no extra dependencies; `#[doc(hidden)]`, not a stable API, like `transfer`): `ctx.exchange_oidc_token(aud)` exchanges the context's OIDC token for one with another audience, for service crates whose service accepts only its own ([[oidc#Context Exchange]]); [[crates/vercel-core/src/oidc/client.rs#OidcClient]] wraps it for applications.
 - `env`: [[crates/vercel-core/src/env.rs#token]] and [[crates/vercel-core/src/env.rs#is_set]] read the environment without leaving secret copies; [[crates/vercel-core/src/env.rs#Env]] is the shared snapshot ([[architecture#Crates#vercel-core#Environment Snapshot]]).
 - `region`: [[crates/vercel-core/src/region.rs#Region]], where a service places a new resource (a Drive, a sandbox); `resolve` turns `Region::Current` into `VERCEL_REGION` from the context's environment.
 - `pages`: [[crates/vercel-core/src/pages.rs#Pages]] and [[crates/vercel-core/src/pages.rs#Items]], the streams behind every `list`. A service crate implements [[crates/vercel-core/src/pages.rs#PageRequest]] (and [[crates/vercel-core/src/pages.rs#ItemPageRequest]] for an item stream) on its list builder and names the streams with type aliases (`ListPages`, `ListDrives`, `ListSandboxes`); the crate decides when a page is the last.
@@ -74,7 +75,7 @@ vercel-core holds no global state: there is no process-wide pool.
 
 [[crates/vercel-core/src/context/mod.rs#Context]] is what every SDK client is configured from: the environment snapshot, the connection pool, the request being handled (if any) and the OIDC token they lead to.
 
-- `Context::from_env()` reads the process once; `Context::builder()` takes an `Env`, a pool (`http_client`) or its `tls`, an OIDC token file and local refresh settings instead.
+- `Context::from_env()` reads the process once; `Context::builder()` takes an `Env`, a pool (`http_client`) or its `tls`, an OIDC token file, local refresh settings and (hidden, feature `oidc-exchange`) the OIDC issuer instead.
 - `ctx.http_client()` is the pool every client built from the context shares, built when first needed unless one was given ([[api-design#Connection Pools And Timeouts]]).
 - `ctx.with_headers(&headers)` is the context of one request: a cheap copy sharing everything else, such as the pool, the token file already read and local refresh's caches.
 - Every client requires one (`BlobClient::new(&ctx)`, `BlobClient::builder(&ctx)`): there is no client constructor that reads the process environment itself, so clients share the context's environment snapshot and pool unless the app deliberately builds several contexts. `Context::from_env()` is the one place the process is read.
@@ -208,9 +209,9 @@ It takes vercel-core's [[crates/vercel-core/src/region.rs#Region]], re-exported 
 
 ### vercel-oidc
 
-Vercel OIDC for applications: exchanging the context's OIDC token for one with another audience; behaviour follows [[oidc]].
+Vercel OIDC for applications: a thin wrapper re-exporting vercel-core's `oidc` module with feature `oidc-exchange` on; behaviour follows [[oidc]].
 
-It lives in `crates/vercel-oidc` and is imported as `vercel_oidc`. No service crate depends on it: core finds the token SDK clients authenticate with, and exchanging it is what applications do. It has `publish = false` until the crates.io token covers the name.
+It lives in `crates/vercel-oidc` and is imported as `vercel_oidc`. It has no logic of its own: the exchange is in core so service crates that need a token for their own audience can use it, and no service crate depends on vercel-oidc. It has `publish = false` until the crates.io token covers the name.
 
 ### vercel-cache
 
