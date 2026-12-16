@@ -1,27 +1,28 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::future::IntoFuture;
+use std::sync::Arc;
 use std::time::Duration;
 
+use crate::retry::{self, RetryDecision};
+use crate::token::BoxFuture;
+use crate::{ApiError, Context, Error, Result, RetryPolicy, Token};
 use http::StatusCode;
 use secrecy::zeroize::Zeroizing;
 use serde::Deserialize;
 use serde::de::Error as _;
-use vercel_core::retry::{self, RetryDecision};
-use vercel_core::token::BoxFuture;
-use vercel_core::{ApiError, Context, Error, Result, RetryPolicy, Token};
 
 const TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_RESPONSE_BYTES: usize = 64 * 1024;
 
 /// Exchanges an OIDC token, by default the context's, for one with another
-/// audience. Created by [`OidcClient::exchange`](crate::OidcClient::exchange);
+/// audience. Created by [`OidcClient::exchange`](super::OidcClient::exchange);
 /// set options, then `.await` it.
 #[must_use = "requests do nothing until awaited"]
 pub struct ExchangeRequest {
     context: Context,
-    token_url: String,
-    http: reqwest::Client,
+    /// Overrides the context's issuer.
+    token_url: Option<Arc<str>>,
     audience: String,
     token: Option<Token>,
     jti: Option<String>,
@@ -38,16 +39,10 @@ impl fmt::Debug for ExchangeRequest {
 }
 
 impl ExchangeRequest {
-    pub(crate) fn new(
-        context: Context,
-        token_url: String,
-        http: reqwest::Client,
-        audience: String,
-    ) -> Self {
+    pub(crate) fn new(context: Context, token_url: Option<Arc<str>>, audience: String) -> Self {
         Self {
             context,
             token_url,
-            http,
             audience,
             token: None,
             jti: None,
@@ -70,19 +65,23 @@ impl ExchangeRequest {
     /// Fails with [`Error::MissingCredentials`] when there is none; a failed
     /// exchange keeps the issuer's status ([`Error::Api`]), or is
     /// [`Error::CredentialsUnavailable`] when it failed transiently; a
-    /// response without a token is [`Error::Decode`]. The
-    /// future owns everything it uses, so it is `Send + 'static`.
+    /// response without a token is [`Error::Decode`]; a pool that cannot be
+    /// built is that error. The future owns everything it uses, so it is
+    /// `Send + 'static`.
     pub fn send(self) -> impl Future<Output = Result<Token>> + Send + 'static {
         self.run()
     }
 
     // @lat: [[oidc#Token Exchange]]
     async fn run(self) -> Result<Token> {
-        let http = &self.http;
-        let user_agent = &vercel_core::http::user_agent("oidc", env!("CARGO_PKG_VERSION"));
+        let http = &self.context.http_client()?;
+        let user_agent = &crate::http::user_agent("oidc", env!("CARGO_PKG_VERSION"));
         let (context, given, audience, jti) =
             (&self.context, &self.token, &self.audience, &self.jti);
-        let token_url = &self.token_url;
+        let token_url = self
+            .token_url
+            .as_deref()
+            .unwrap_or_else(|| self.context.oidc_token_url());
         RetryPolicy::default()
             .run(
                 move |_attempt| async move {
@@ -162,7 +161,7 @@ async fn exchange_once(request: reqwest::RequestBuilder) -> Result<Token, Failur
     let mut response = request.send().await.map_err(transport)?;
     let status = response.status();
     let mut body = Zeroizing::new(Vec::new());
-    let complete = vercel_core::http::read_capped(&mut response, MAX_RESPONSE_BYTES, &mut body)
+    let complete = crate::http::read_capped(&mut response, MAX_RESPONSE_BYTES, &mut body)
         .await
         .map_err(transport)?;
     if status.is_success() {

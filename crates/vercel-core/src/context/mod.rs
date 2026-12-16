@@ -80,6 +80,9 @@ struct Shared {
     file: TokenFile,
     #[cfg(feature = "local-refresh")]
     refresh: Option<LocalRefresh>,
+    /// `<issuer>/~token`.
+    #[cfg(feature = "oidc-exchange")]
+    oidc_token_url: Arc<str>,
 }
 
 /// The configured pool, or one built with the SDK defaults when first needed.
@@ -192,6 +195,23 @@ impl Context {
             use_refresh: true,
         }
     }
+
+    /// Exchanges this context's OIDC token (or one given with
+    /// [`ExchangeRequest::token`](crate::oidc::ExchangeRequest::token)) for
+    /// one with this audience, at the issuer set with
+    /// [`ContextBuilder::oidc_url`] (default `https://oidc.vercel.com`). The
+    /// exchanged token expires when the original does. Every call exchanges
+    /// again: nothing is cached.
+    #[cfg(feature = "oidc-exchange")]
+    #[doc(hidden)]
+    pub fn exchange_oidc_token(&self, audience: impl Into<String>) -> crate::oidc::ExchangeRequest {
+        crate::oidc::ExchangeRequest::new(self.clone(), None, audience.into())
+    }
+
+    #[cfg(feature = "oidc-exchange")]
+    pub(crate) fn oidc_token_url(&self) -> &str {
+        &self.shared.oidc_token_url
+    }
 }
 
 /// Configures a [`Context`]. Created by [`Context::builder`].
@@ -206,6 +226,8 @@ pub struct ContextBuilder {
     refresh: Option<LocalRefresh>,
     #[cfg(feature = "local-refresh")]
     no_local_refresh: bool,
+    #[cfg(feature = "oidc-exchange")]
+    oidc_url: Option<String>,
 }
 
 impl fmt::Debug for ContextBuilder {
@@ -249,6 +271,15 @@ impl ContextBuilder {
         self
     }
 
+    /// Exchanges OIDC tokens at this issuer instead of
+    /// `https://oidc.vercel.com` ([`Context::exchange_oidc_token`]).
+    #[cfg(feature = "oidc-exchange")]
+    #[doc(hidden)]
+    pub fn oidc_url(mut self, url: impl Into<String>) -> Self {
+        self.oidc_url = Some(url.into());
+        self
+    }
+
     /// Mints OIDC tokens with the Vercel CLI with these settings
     /// (default: [`LocalRefresh::new`]).
     #[cfg(feature = "local-refresh")]
@@ -272,14 +303,20 @@ impl ContextBuilder {
 
     /// Builds the context, taking a snapshot of the process environment now
     /// unless [`env`](Self::env) was given. Does no other I/O; the pool is
-    /// built when first needed. Fails only if `VERCEL_OIDC_TOKEN` is not
-    /// valid UTF-8.
+    /// built when first needed. Fails only if the configuration is invalid,
+    /// e.g. `VERCEL_OIDC_TOKEN` is not valid UTF-8.
     pub fn build(self) -> Result<Context> {
         let env = self.env.unwrap_or_else(Env::from_process);
         let oidc_token = env.token(OIDC_TOKEN_VAR)?;
         let token_file = self
             .oidc_token_file
             .or_else(|| env.path(OIDC_TOKEN_FILE_VAR));
+        #[cfg(feature = "oidc-exchange")]
+        let oidc_token_url = crate::oidc::token_url(
+            self.oidc_url
+                .as_deref()
+                .unwrap_or(crate::oidc::DEFAULT_OIDC_URL),
+        )?;
         Ok(Context {
             shared: Arc::new(Shared {
                 file: TokenFile::new(token_file),
@@ -295,6 +332,8 @@ impl ContextBuilder {
                     true => None,
                     false => Some(self.refresh.unwrap_or_default()),
                 },
+                #[cfg(feature = "oidc-exchange")]
+                oidc_token_url,
             }),
             headers: None,
         })

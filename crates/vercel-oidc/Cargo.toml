@@ -28,19 +28,10 @@ hickory-dns = ["vercel-core/hickory-dns"]
 system-proxy = ["vercel-core/system-proxy"]
 
 [dependencies]
-http.workspace = true
-reqwest.workspace = true
-secrecy.workspace = true
-serde.workspace = true
-serde_json.workspace = true
-vercel-core.workspace = true
+vercel-core = { workspace = true, features = ["oidc-exchange"] }
 
 [dev-dependencies]
-bytes.workspace = true
-http-body-util.workspace = true
-hyper.workspace = true
-hyper-util.workspace = true
-tokio = { workspace = true, features = ["macros", "rt", "net"] }
+http.workspace = true
 
 [lints]
 workspace = true
