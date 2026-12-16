@@ -15,7 +15,7 @@ use hyper_util::rt::TokioIo;
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use vercel_core::{Context, RetryPolicy};
-use vercel_runtime_cache::{Error, RuntimeCacheClient};
+use vercel_cache::{Error, RuntimeCacheClient};
 
 const KEY_HASH: &str = "2c70e12b7a0646f92279f427c7b38e7334d8e5389cff167a1dc30e73f826b683";
 
@@ -127,7 +127,7 @@ impl Service {
     }
 }
 
-// @lat: [[tests#vercel-runtime-cache#Operations send the cache wire format]]
+// @lat: [[tests#vercel-cache#Operations send the cache wire format]]
 #[tokio::test]
 async fn operations_send_the_cache_wire_format() {
     let service = Service::start(|request| match request.method.as_str() {
@@ -181,7 +181,7 @@ async fn operations_send_the_cache_wire_format() {
         assert_eq!(request.headers["authorization"], "Bearer platform");
         let user_agent = request.headers["user-agent"].to_str().unwrap();
         assert!(
-            user_agent.starts_with("vercel-rs-runtime-cache/"),
+            user_agent.starts_with("vercel-rs-cache/"),
             "{user_agent}"
         );
     }
@@ -198,7 +198,7 @@ async fn operations_send_the_cache_wire_format() {
     assert!(std::str::from_utf8(&set.body).unwrap().contains("<b>&</b>"));
 }
 
-// @lat: [[tests#vercel-runtime-cache#Only fresh entries are hits]]
+// @lat: [[tests#vercel-cache#Only fresh entries are hits]]
 #[tokio::test]
 async fn only_fresh_entries_are_hits() {
     let cases = [
@@ -222,7 +222,7 @@ async fn only_fresh_entries_are_hits() {
     }
 }
 
-// @lat: [[tests#vercel-runtime-cache#Failures are errors, not misses]]
+// @lat: [[tests#vercel-cache#Failures are errors, not misses]]
 #[tokio::test]
 async fn failures_are_errors_not_misses() {
     let service = Service::start(|request| match request.path.rsplit('/').next().unwrap() {
@@ -263,7 +263,7 @@ async fn failures_are_errors_not_misses() {
     assert!(matches!(err, Error::Json(_)), "{err}");
 }
 
-// @lat: [[tests#vercel-runtime-cache#Retries are opt-in]]
+// @lat: [[tests#vercel-cache#Retries are opt-in]]
 #[tokio::test]
 async fn retries_are_opt_in() {
     // Every third request succeeds; the others fail with a `503`, or a `400`
@@ -307,7 +307,7 @@ async fn retries_are_opt_in() {
     assert_eq!(service.requests().len(), 11);
 }
 
-// @lat: [[tests#vercel-runtime-cache#Requests time out]]
+// @lat: [[tests#vercel-cache#Requests time out]]
 #[tokio::test]
 async fn requests_time_out() {
     let service = Service::start(|_| Reply {
@@ -335,7 +335,7 @@ async fn requests_time_out() {
     assert!(cache.get::<u32>("key").await.unwrap_err().is_timeout());
 }
 
-// @lat: [[tests#vercel-runtime-cache#Invalid input fails before sending]]
+// @lat: [[tests#vercel-cache#Invalid input fails before sending]]
 #[tokio::test]
 async fn invalid_input_fails_before_sending() {
     let service = Service::start(|_| ok()).await;
@@ -399,7 +399,7 @@ async fn debug_shows_keys_but_not_values() {
     assert!(!debug.contains("the-value"), "{debug}");
 }
 
-// @lat: [[tests#vercel-runtime-cache#Futures are Send and 'static]]
+// @lat: [[tests#vercel-cache#Futures are Send and 'static]]
 #[tokio::test]
 async fn futures_are_send_and_static() {
     let service = Service::start(|_| fresh("7")).await;

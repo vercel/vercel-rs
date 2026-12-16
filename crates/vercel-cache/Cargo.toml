@@ -1,5 +1,5 @@
 [package]
-name = "vercel-runtime-cache"
+name = "vercel-cache"
 description = "Experimental alpha Vercel Runtime Cache SDK: a key-value cache shared by a project's builds and functions"
 version.workspace = true
 edition.workspace = true

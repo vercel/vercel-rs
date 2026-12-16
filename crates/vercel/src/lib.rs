@@ -18,9 +18,9 @@
 //! | Feature | Default | Service |
 //! |---|---|---|
 //! | `blob` | yes | [`blob`]: Vercel Blob object storage (`vercel-blob`) |
+//! | `cache` | | `cache`: Vercel Runtime Cache, a key-value cache for functions and builds (`vercel-cache`) |
 //! | `drives` | | `drives`: Vercel Drives, persistent filesystems for sandboxes (`vercel-drives`) |
 //! | `oidc` | | `oidc`: exchanging Vercel OIDC tokens for other audiences (`vercel-oidc`) |
-//! | `runtime-cache` | | `runtime_cache`: Vercel Runtime Cache, a key-value cache for functions and builds (`vercel-runtime-cache`) |
 //! | `sandbox` | | `sandbox`: Vercel Sandbox, isolated microVMs (`vercel-sandbox`) |
 //!
 //! TLS, compression and protocol features (`rustls-aws-lc-rs`, `rustls-ring`,
@@ -44,6 +44,10 @@ pub use vercel_core as core;
 #[cfg(feature = "blob")]
 pub use vercel_blob as blob;
 
+/// Vercel Runtime Cache: a key-value cache shared by functions and builds.
+#[cfg(feature = "cache")]
+pub use vercel_cache as cache;
+
 /// Vercel Drives: persistent filesystems that sandboxes mount.
 #[cfg(feature = "drives")]
 pub use vercel_drives as drives;
@@ -51,10 +55,6 @@ pub use vercel_drives as drives;
 /// Vercel OIDC: exchanging tokens for other audiences.
 #[cfg(feature = "oidc")]
 pub use vercel_oidc as oidc;
-
-/// Vercel Runtime Cache: a key-value cache shared by functions and builds.
-#[cfg(feature = "runtime-cache")]
-pub use vercel_runtime_cache as runtime_cache;
 
 /// Vercel Sandbox: isolated microVMs for running untrusted code.
 #[cfg(feature = "sandbox")]

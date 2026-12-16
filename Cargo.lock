@@ -2110,10 +2110,10 @@ name = "vercel"
 version = "0.1.0-alpha.1"
 dependencies = [
  "vercel-blob",
+ "vercel-cache",
  "vercel-core",
  "vercel-drives",
  "vercel-oidc",
- "vercel-runtime-cache",
  "vercel-sandbox",
 ]
 
@@ -2144,6 +2144,24 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tokio-util",
+ "vercel-core",
+]
+
+[[package]]
+name = "vercel-cache"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "bytes",
+ "http",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror",
+ "tokio",
  "vercel-core",
 ]
 
@@ -2211,24 +2229,6 @@ dependencies = [
  "secrecy",
  "serde",
  "serde_json",
- "tokio",
- "vercel-core",
-]
-
-[[package]]
-name = "vercel-runtime-cache"
-version = "0.1.0-alpha.1"
-dependencies = [
- "bytes",
- "http",
- "http-body-util",
- "hyper",
- "hyper-util",
- "reqwest",
- "serde",
- "serde_json",
- "sha2",
- "thiserror",
  "tokio",
  "vercel-core",
 ]

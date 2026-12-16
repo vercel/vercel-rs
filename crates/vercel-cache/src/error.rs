@@ -14,7 +14,7 @@ pub type Result<T, E = Error> = std::result::Result<T, E>;
 /// outage from a miss and decide for themselves whether to treat it as one.
 ///
 /// ```no_run
-/// # async fn run(cache: vercel_runtime_cache::RuntimeCacheClient) -> vercel_runtime_cache::Result<()> {
+/// # async fn run(cache: vercel_cache::RuntimeCacheClient) -> vercel_cache::Result<()> {
 /// let value = match cache.get::<String>("greeting").await {
 ///     Ok(Some(value)) => value,
 ///     Ok(None) => "computed".to_owned(),
