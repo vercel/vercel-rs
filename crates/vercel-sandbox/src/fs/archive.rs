@@ -9,7 +9,7 @@ use bytes::Bytes;
 use flate2::Compression;
 use flate2::write::GzEncoder;
 use futures_core::Stream;
-use vercel_core::transfer::{SizeChanged, Source};
+use vercel_core::transfer::Source;
 
 use crate::{Error, Result};
 
@@ -249,14 +249,21 @@ impl Stream for Archive {
             let error = match entry.data.as_mut().poll_next(cx) {
                 Poll::Ready(Some(Ok(data))) => {
                     if data.len() as u64 > encoder.remaining() {
-                        changed_size(entry.size)
+                        wrong_size(format!(
+                            "the reader yielded more than the declared {} bytes",
+                            entry.size
+                        ))
                     } else {
                         this.pending = data;
                         continue;
                     }
                 }
                 Poll::Ready(Some(Err(err))) => err,
-                Poll::Ready(None) if encoder.remaining() > 0 => changed_size(entry.size),
+                Poll::Ready(None) if encoder.remaining() > 0 => wrong_size(format!(
+                    "the reader ended after {} of the declared {} bytes",
+                    entry.size - encoder.remaining(),
+                    entry.size
+                )),
                 Poll::Ready(None) => {
                     encoder.finish_entry();
                     this.current = None;
@@ -275,8 +282,11 @@ impl Stream for Archive {
     }
 }
 
-fn changed_size(expected: u64) -> Error {
-    SizeChanged { expected }.into()
+fn wrong_size(message: String) -> Error {
+    Error::Io(std::io::Error::new(
+        std::io::ErrorKind::InvalidData,
+        message,
+    ))
 }
 
 #[cfg(test)]
@@ -383,7 +393,7 @@ mod tests {
                 data: data(bytes),
             };
             let err = collect(vec![entry]).await.unwrap_err();
-            assert!(err.to_string().contains("changed size"), "{err}");
+            assert!(err.to_string().contains("declared"), "{err}");
         }
 
         let entry = |data| Entry {

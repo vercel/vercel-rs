@@ -822,7 +822,7 @@ A single 1 MiB chunk of file data is compressed one 64 KiB piece per poll, so ou
 
 ### Archive entries must match their size
 
-A file whose data is shorter or longer than its declared size fails the archive with the size-change error instead of producing a corrupt one, and the archive ends there.
+A file whose data is shorter or longer than its declared size fails the archive with an `Error::Io` naming the declared size instead of producing a corrupt one, and the archive ends there.
 
 ### Files are read as raw bytes
 
@@ -848,7 +848,7 @@ No files sends nothing, and a bad mode or a path resolving to `/` fails before s
 
 ### A reader is written with its declared size
 
-`write_from` streams an `AsyncRead` as one archive entry; a reader shorter or longer than the declared length fails with `Error::Io` saying the size changed.
+`write_from` streams an `AsyncRead` as one archive entry; a reader shorter or longer than the declared length fails with `Error::Io` saying how many bytes it yielded against the declared length.
 
 ### A failed write returns the API error
 

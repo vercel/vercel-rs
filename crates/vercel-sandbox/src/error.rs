@@ -113,8 +113,9 @@ pub enum Error {
     #[error("no progress for {0:?}")]
     Timeout(std::time::Duration),
 
-    /// A local file could not be read or written, or a file being uploaded
-    /// changed size.
+    /// A local file could not be read or written, or a
+    /// [`write_from`](crate::Fs::write_from) reader yielded a different number
+    /// of bytes than declared.
     #[error("local I/O error: {0}")]
     Io(#[source] std::io::Error),
 

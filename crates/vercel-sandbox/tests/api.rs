@@ -3054,10 +3054,21 @@ async fn a_reader_is_written_with_its_declared_size() {
         [("tmp/big".to_owned(), 0o644, data)]
     );
 
-    for (len, body) in [(10, &b"12345"[..]), (3, b"12345")] {
+    for (len, body, message) in [
+        (
+            10,
+            &b"12345"[..],
+            "the reader ended after 5 of the declared 10 bytes",
+        ),
+        (
+            3,
+            b"12345",
+            "the reader yielded more than the declared 3 bytes",
+        ),
+    ] {
         let err = fs.write_from("f", len, body).await.unwrap_err();
         assert!(matches!(err, Error::Io(_)), "{err:?}");
-        assert!(err.to_string().contains("changed size"), "{err}");
+        assert!(err.to_string().contains(message), "{err}");
     }
 }
 
