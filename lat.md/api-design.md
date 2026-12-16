@@ -132,6 +132,9 @@ Intentional interface differences from other-language Vercel SDKs, so future wor
 | vercel-py `create_command(stdin=PIPE)` with an anyio `ByteSendStream`, `send` and `aclose` | `.stdin(Stdio::piped())` and `child.stdin`: `AsyncWrite`, closed by `shutdown()` | tokio's `ChildStdin`; each write returns once delivered, as a pipe write does ([[sandbox#Rust Design#Process API#Stdin]]) |
 | vercel-py `run_command(.., input=b"..")` | `spawn()`, write `child.stdin`, `wait_with_output()` | tokio's `output()` takes no input; the spawned form costs a logs request and a waiting GET |
 | vercel-py retries stdin writes five times at 400 ms × 2ⁿ | The client's `RetryPolicy` | One setting governs every retry |
+| vercel-py `SandboxFilesystem` (`read_bytes`, `write_text`, `mkdir`, `open(mode)`) | `sbx.fs()` with `read`, `read_to_string`, `write`, `create_dir(_all)`, `open`, plus `write_from` | The names and shapes of `tokio::fs` ([[sandbox#Rust Design#File API]]) |
+| vercel-py `open("w")` spooling unsized writes to a local temporary file | `write_from(path, len, reader)`: the size is required | No hidden local disk use; `write` takes the bytes when the size is unknown |
+| vercel-py per-call `cwd=` | `fs.with_current_dir(dir)` | One handle per directory instead of an argument on every call |
 | `getCache()` returning a cache that logs errors and returns `undefined`/`None` | `RuntimeCacheClient` whose `get` returns `Result<Option<T>>` and other operations `Result<()>` | A miss is `None`; an outage is an error the caller sees ([[runtime-cache]]) |
 | `getCache` falls back to an in-memory cache when unconfigured | `build()` fails | A per-instance fallback silently never shares entries |
 | `get` returns untyped JSON | `get::<T>()` decodes into any `DeserializeOwned` type (`serde_json::Value` for untyped) | Typed results |

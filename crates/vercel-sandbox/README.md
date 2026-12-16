@@ -11,8 +11,8 @@ Rust SDK for Vercel Sandbox: isolated microVMs for running untrusted code.
 > upgrading. Report problems in [GitHub issues](https://github.com/vercel/vercel-rs/issues).
 
 This version manages sandboxes and their sessions, runs commands in them,
-writes their input and reads their output as it is written. Reading and
-writing files is not implemented yet.
+writes their input and reads their output as it is written, and reads and
+writes files. Listing, removing and renaming files is not implemented yet.
 
 ## Manage sandboxes
 
@@ -112,6 +112,32 @@ async fn run(sandbox: Sandbox) -> Result<(), Box<dyn std::error::Error>> {
         println!("{line}");
     }
     println!("{}", child.wait().await?);
+    Ok(())
+}
+```
+
+## Read and write files
+
+`sandbox.fs()` has methods named and shaped like `tokio::fs` functions, on
+POSIX paths in the sandbox. Transfers stream in both directions.
+
+```rust,no_run
+use vercel_sandbox::Sandbox;
+
+async fn run(sandbox: Sandbox) -> Result<(), Box<dyn std::error::Error>> {
+    let fs = sandbox.fs();
+    fs.create_dir_all("src").await?;
+    fs.write("src/main.rs", "fn main() {}\n").await?;
+    let hostname = fs.read_to_string("/etc/hostname").await?;
+    println!("{hostname}");
+
+    // Copy local files in and out.
+    fs.upload("build.sh", "build.sh").await?;
+    fs.download("/var/log/build.log", "build.log").await?;
+
+    // Or stream one of a known size from any `AsyncRead`.
+    let body: &[u8] = b"abc";
+    fs.write_from("data.bin", 3, body).await?;
     Ok(())
 }
 ```

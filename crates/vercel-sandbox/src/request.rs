@@ -10,6 +10,7 @@ use serde_json::{Map, Value};
 use vercel_core::ApiError;
 use vercel_core::credentials::ProjectCredentials;
 use vercel_core::retry::{self, RetryDecision};
+use vercel_core::transfer::{self, Activity, RequestBody, Source};
 
 use crate::client::Inner;
 use crate::{Error, Result, SandboxClient};
@@ -19,10 +20,6 @@ const MAX_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
 
 /// A server asking to wait longer than this is not retried, as in vercel-py.
 const MAX_RETRY_AFTER: Duration = Duration::from_secs(20);
-
-/// reqwest's total timeout can only be replaced, not removed (a pool may set
-/// one); streams and long polls replace it with this.
-const NO_TIMEOUT: Duration = Duration::from_secs(365 * 24 * 60 * 60);
 
 /// The media type of a command's output stream: a CBOR Sequence.
 pub(crate) const COMMAND_STREAM: &str = "application/vnd.vercel.sandbox.command-stream+cbor-seq";
@@ -43,6 +40,11 @@ enum ProjectIn {
     /// `?project=`.
     ListQuery(Option<String>),
 }
+
+/// How fast an upload's receiver is assumed, at worst, to finish with it
+/// after the last byte: an archive written to disk may still be flushing.
+/// Not measured; the rate vercel-blob measured for storing a body.
+const UPLOAD_PROCESSING_RATE: u64 = 8 * 1024 * 1024;
 
 /// Which failed attempts are tried again.
 #[derive(Clone, Copy)]
@@ -150,18 +152,28 @@ impl SandboxClient {
         credentials: &ProjectCredentials,
         call: ApiCall,
     ) -> Result<T> {
+        let bytes = self.call_raw(credentials, call).await?;
+        serde_json::from_slice(&bytes).map_err(Error::Decode)
+    }
+
+    /// Sends `call` with the client's credentials and retries, ignoring the
+    /// body of the successful response.
+    pub(crate) async fn call_discard(&self, call: ApiCall) -> Result<()> {
+        let credentials = self.credentials().await?;
+        self.call_raw(&credentials, call).await.map(drop)
+    }
+
+    async fn call_raw(&self, credentials: &ProjectCredentials, call: ApiCall) -> Result<Vec<u8>> {
         let retries = call.retries;
         let prepared = self.prepare(credentials, call)?;
-        let bytes = self
-            .inner
+        self.inner
             .retry
             .run(
                 |_attempt| send_once(prepared.request(credentials, "application/json"), retries),
                 |failure: &Failure| failure.decision,
             )
             .await
-            .map_err(|failure| failure.error)?;
-        serde_json::from_slice(&bytes).map_err(Error::Decode)
+            .map_err(|failure| failure.error)
     }
 
     /// Sends one attempt at `call` and decodes its JSON body. A failure
@@ -185,6 +197,28 @@ impl SandboxClient {
     /// attempt timeout, and returns the first successful response, which
     /// must be a command stream. Its body is the caller's to read.
     pub(crate) async fn open_stream(&self, call: ApiCall) -> Result<reqwest::Response> {
+        self.open(call, Some(COMMAND_STREAM), None).await
+    }
+
+    /// Sends `call` with its retries and returns the first successful
+    /// response, its body unread. Each attempt waits at most `idle` for the
+    /// response; the body has no timeout, and is the caller's to bound.
+    pub(crate) async fn open_body(
+        &self,
+        call: ApiCall,
+        idle: Duration,
+    ) -> Result<reqwest::Response> {
+        self.open(call, None, Some(idle)).await
+    }
+
+    /// Opens a response with no attempt timeout. `stream` is the media type
+    /// a successful response must have, also sent as `accept`.
+    async fn open(
+        &self,
+        call: ApiCall,
+        stream: Option<&'static str>,
+        idle: Option<Duration>,
+    ) -> Result<reqwest::Response> {
         let credentials = self.credentials().await?;
         let retries = call.retries;
         let prepared = self.prepare(&credentials, call.no_timeout())?;
@@ -192,15 +226,61 @@ impl SandboxClient {
             .retry
             .run(
                 |_attempt| {
-                    let request = prepared
-                        .request(&credentials, COMMAND_STREAM)
-                        .header(header::CONNECTION, "close");
-                    open_once(request, retries)
+                    let mut request = prepared.request(&credentials, stream.unwrap_or("*/*"));
+                    if stream.is_some() {
+                        request = request.header(header::CONNECTION, "close");
+                    }
+                    let attempt = open_once(request, retries, stream);
+                    async move {
+                        match idle {
+                            Some(idle) => transfer::within(idle, attempt).await,
+                            None => attempt.await,
+                        }
+                    }
                 },
                 |failure: &Failure| failure.decision,
             )
             .await
             .map_err(|failure| failure.error)
+    }
+
+    /// Sends `call` once with `body`, a stream of `content_type`, and reads
+    /// the response. It fails once `idle` passes with no bytes sent and no
+    /// response, plus, after the whole body is sent, a second per
+    /// [`UPLOAD_PROCESSING_RATE`] bytes for the server to finish with it; a
+    /// failure of the body's source is returned as is.
+    pub(crate) async fn upload(
+        &self,
+        call: ApiCall,
+        content_type: &str,
+        headers: HeaderMap,
+        body: Source<Error>,
+        idle: Duration,
+    ) -> Result<()> {
+        let credentials = self.credentials().await?;
+        let prepared = self.prepare(&credentials, call.no_timeout())?;
+        let activity = Activity::new().with_processing_rate(UPLOAD_PROCESSING_RATE);
+        let (body, mut failed) = RequestBody::wrap(body, None, activity.clone(), None);
+        let request = prepared
+            .request_with(&credentials, "application/json", content_type)
+            .headers(headers)
+            .body(body);
+        transfer::watch(idle, &activity, async {
+            let mut response = match request.send().await {
+                Ok(response) => response,
+                Err(err) => return Err(failed.try_recv().unwrap_or(Error::Http(err))),
+            };
+            activity.touch();
+            let status = response.status();
+            let body = read_body(&mut response, Retries::Never)
+                .await
+                .map_err(|failure| failure.error)?;
+            if status.is_success() {
+                return Ok(());
+            }
+            Err(status_failure(status, response.headers(), &body, Retries::Never).error)
+        })
+        .await
     }
 
     fn prepare(&self, credentials: &ProjectCredentials, call: ApiCall) -> Result<Prepared> {
@@ -233,7 +313,7 @@ impl SandboxClient {
             .map(|body| serde_json::to_vec(&body).map_err(Error::Decode))
             .transpose()?;
         let timeout = match call.no_timeout {
-            true => Some(NO_TIMEOUT),
+            true => Some(transfer::NO_TOTAL_TIMEOUT),
             false => inner.timeout,
         };
         Ok(Prepared {
@@ -257,6 +337,15 @@ struct Prepared {
 
 impl Prepared {
     fn request(&self, credentials: &ProjectCredentials, accept: &str) -> reqwest::RequestBuilder {
+        self.request_with(credentials, accept, "application/json")
+    }
+
+    fn request_with(
+        &self,
+        credentials: &ProjectCredentials,
+        accept: &str,
+        content_type: &str,
+    ) -> reqwest::RequestBuilder {
         let inner = &self.inner;
         let mut request = inner
             .http
@@ -264,7 +353,7 @@ impl Prepared {
             .bearer_auth(credentials.token().expose())
             .header(header::USER_AGENT, inner.user_agent.clone())
             .header(header::ACCEPT, accept)
-            .header(header::CONTENT_TYPE, "application/json");
+            .header(header::CONTENT_TYPE, content_type);
         if let Some(body) = &self.body {
             request = request.body(body.clone());
         }
@@ -301,6 +390,15 @@ impl Failure {
                 true => RetryDecision::Retry,
                 false => RetryDecision::Stop,
             },
+        }
+    }
+}
+
+impl From<transfer::Stalled> for Failure {
+    fn from(stalled: transfer::Stalled) -> Self {
+        Self {
+            error: stalled.into(),
+            decision: RetryDecision::Retry,
         }
     }
 }
@@ -346,11 +444,12 @@ async fn send_once(request: reqwest::RequestBuilder, retries: Retries) -> Result
     Err(status_failure(status, response.headers(), &body, retries))
 }
 
-/// Sends one attempt at opening a command stream, leaving the body of a
-/// successful response unread.
+/// Sends one attempt at opening a response, leaving the body of a
+/// successful one unread; `stream` is the media type it must have.
 async fn open_once(
     request: reqwest::RequestBuilder,
     retries: Retries,
+    stream: Option<&str>,
 ) -> Result<reqwest::Response, Failure> {
     let mut response = request
         .send()
@@ -361,13 +460,16 @@ async fn open_once(
         let body = read_body(&mut response, retries).await?;
         return Err(status_failure(status, response.headers(), &body, retries));
     }
+    let Some(stream) = stream else {
+        return Ok(response);
+    };
     let content_type = response
         .headers()
         .get(header::CONTENT_TYPE)
         .and_then(|value| value.to_str().ok())
         .unwrap_or_default();
     let media_type = content_type.split(';').next().unwrap_or_default().trim();
-    if !media_type.eq_ignore_ascii_case(COMMAND_STREAM) {
+    if !media_type.eq_ignore_ascii_case(stream) {
         return Err(Failure::stop(Error::unexpected(format!(
             "a command stream of type {content_type:?}"
         ))));

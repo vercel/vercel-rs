@@ -811,3 +811,61 @@ On a reattached command, `command_stdin_unavailable` from the first probe is tha
 A write future dropped mid-request leaves the request with the `ChildStdin`, and the next write finishes it before sending its own; a `ChildStdin` dropped mid-request leaves the offset unknown, and `wait`'s close probes for it.
 
 An abandoned write's failure is returned by the next call.
+
+### Archives are ustar with PAX names
+
+The archive encoder writes ustar headers (mode, uid and gid 0, mtime 0, checksum) with 512-byte padding and two zero blocks, and a PAX `path` record that counts its own length for a long or non-ASCII name.
+
+### A large chunk is compressed a piece at a time
+
+A single 1 MiB chunk of file data is compressed one 64 KiB piece per poll, so output starts before most of it is read and no poll compresses it all.
+
+### Archive entries must match their size
+
+A file whose data is shorter or longer than its declared size fails the archive with an `Error::Io` naming the declared size instead of producing a corrupt one, and the archive ends there.
+
+### Files are read as raw bytes
+
+`read` posts `{path}` to `fs/read` and returns the body byte for byte; `open` streams it through `AsyncRead`, and `with_current_dir` sends `cwd`, a relative one resolved against the session's. Non-UTF-8 text is `InvalidUtf8`.
+
+### Missing files are not found
+
+`file_not_found` on a `400` and `ENOENT` on a `5xx` are `is_not_found()`; another `400` code is not.
+
+### Directories are made with one request
+
+`create_dir` and `create_dir_all` post `fs/mkdir` with `recursive` false and true, and `cwd` from `with_current_dir`.
+
+### A failed create_dir is not retried
+
+A `5xx` from a non-recursive `create_dir` is returned at once, since a retry would find the directory it made; `create_dir_all` is retried as usual.
+
+### Writes send one gzip tar archive
+
+`write` posts a gzip tar with `content-type: application/gzip` and `x-cwd: /`, named relative to `/` after resolving against the session `cwd`; `write_files` puts several files with their modes in one archive.
+
+No files sends nothing, and a bad mode or a path resolving to `/` fails before sending.
+
+### A reader is written with its declared size
+
+`write_from` streams an `AsyncRead` as one archive entry; a reader shorter or longer than the declared length fails with `Error::Io` saying how many bytes it yielded against the declared length.
+
+### A failed write returns the API error
+
+An error response to `write_from` or `write` is returned with its code.
+
+### Uploads and downloads stream local files
+
+`upload` sends a local file with its Unix permission bits and returns its size; `download` writes the file locally, leaves the destination alone when the remote is missing, and a missing local file is `Error::Io`.
+
+### File calls resume a stopped sandbox
+
+A write that finds the session gone resumes the sandbox and sends the archive again to the new session, with relative paths resolved against the new session's `cwd`.
+
+### Stalled transfers time out
+
+A read or write whose response does not arrive within the client's timeout fails promptly with `Error::Timeout`.
+
+### File futures are Send and static
+
+`Fs`, `File` and `WriteFiles` are `Send + Sync + 'static`, and every file future runs on `tokio::spawn` after its handle and arguments are dropped.

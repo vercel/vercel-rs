@@ -171,6 +171,7 @@ Three native endpoints: read a file, write a tar archive, make a directory. Ever
 - Write: headers `content-type: application/gzip` and `x-cwd: /`. The client resolves each path against the session `cwd`, normalises it and names the entry relative to `/`.
 - Archive: gzip at the default level; ustar headers with PAX extensions for long or non-ASCII names; regular files only, mode `0o644` unless given, uid and gid 0, mtime 0, the size declared up front; 512-byte padding and two zero blocks at the end; streamed in 64 KiB chunks.
 - A missing path on read or mkdir is an API error whose code is `not_found`, `path_not_found`, `file_not_found` or `ENOENT`, on any status.
+- Observed live (2026-12-03): a missing file on read is `404 not_found`. `mkdir` on an existing path, or with a missing parent and `recursive` false, is `400 file_error` with the OS message, so neither is `is_not_found()`. A write the server cannot extract (over a directory, into `/proc`) is `400 bad_request`. A fresh sandbox reported session `cwd` `/vercel`, and relative paths in reads, `mkdir` and commands resolved against it; `/vercel/sandbox` is only the client's fallback.
 - Scripts run as `sh -c <script> vercel-fs-<op> <args…>` with relative paths prefixed `./`: `test -e|-f|-d`, a glob loop printing NUL-separated `name`, `kind` pairs for listing, `rm -f` or `rm -rf`, `mv`.
 - Listed names that are not UTF-8 cannot be sent back, because requests are JSON.
 
@@ -212,7 +213,7 @@ Ordinary requests are retried twice on transport errors, `429` and `5xx`, mutati
 - Backoff is `uniform(0.4, 0.8) × 2ⁿ` seconds; a numeric `Retry-After` on `429` is added, and one over 20 s fails at once. A malformed success is not retried.
 - Not retried at the request level: the streamed run, `fs/write`, stdin (own scheme) and the logs stream (own reconnect). `GET …/cmd/{c}` is retried by its caller, which also counts truncated streams and `sandbox_stream_closed` as transient; with `wait=false` too. `fs/read` retries only until the body opens.
 - The detached start is retried like any request in vercel-py; vercel-sandbox retries it only on connect failures and `429` ([[sandbox#Rust Design#Process API]]).
-- Timeouts bound one attempt. Ordinary requests have no read timeout unless `request_timeout` is set; file transfers default to 5 minutes; the streamed run, logs and waiting GET have none.
+- Timeouts bound one attempt. Ordinary requests have no read timeout unless `request_timeout` is set; file transfers default to 5 minutes, passed to httpx as a per-operation timeout, so it bounds each wait for the connection, a write or a read rather than the whole transfer; the streamed run, logs and waiting GET have none.
 
 ### Credentials
 
@@ -226,7 +227,7 @@ A `vercel-sandbox` crate on vercel-core and vercel-drives, following [[api-desig
 
 ### Shape
 
-Indicative API: the lifecycle and command calls and the stdio handles exist; files are still plan. Names follow Vercel's terms and tokio's; behaviour follows the wire protocol above.
+Indicative API: the lifecycle and command calls, the stdio handles and the native file calls exist; command-backed file calls are still plan. Names follow Vercel's terms and tokio's; behaviour follows the wire protocol above.
 
 ```rust
 let client = SandboxClient::new(&ctx)?;
@@ -245,18 +246,18 @@ sbx.stop().await?;
 
 - **`SandboxClient`**: `Clone + Send + Sync`, built from a `Context`; `create`, `fork`, `get`, `get_or_create`, `resume`, `list`, `session(id)`, `sessions`; later `snapshots`, `snapshot(id)`. Builders end in `.send()` and implement `IntoFuture`.
 - **`Sandbox`**: a cheap-clone handle (client, name, project, and the latest `SandboxInfo`, shared by its clones). `info()`, `refresh()`, `update()`, `stop()`, `delete()`, `session()`, `current_session()`, `sessions()`, `extend_execution_time_limit()`.
-- **`Session`**: pinned to one session id; never resumes. `info()`, `refresh()`, `stop()`, `extend_execution_time_limit()`, and the same `command`, `child`, `children` surface as `Sandbox`; later `fs` and `user`.
-- **One execution core**: `Sandbox` and `Session` each wrap an internal `Target` (resuming or pinned) that `Command` holds, so the surface is written once; `User` will add a user-wrapping target and `Fs` will hold one too.
+- **`Session`**: pinned to one session id; never resumes. `info()`, `refresh()`, `stop()`, `extend_execution_time_limit()`, and the same `command`, `child`, `children` and `fs` surface as `Sandbox`; later `user`.
+- **One execution core**: `Sandbox` and `Session` each wrap an internal `Target` (resuming or pinned) that `Command` holds, so the surface is written once; `User` will add a user-wrapping target; `Fs` holds one too.
 - **No scope cleanup**: Rust has no async drop and [[runtime#Runtime Compatibility Rules]] forbids hidden spawns, so nothing stops or deletes a sandbox on drop; callers call `stop()` and `delete()`.
 - **Mounts** take [[crates/vercel-drives/src/types.rs#DriveMount]]; regions are vercel-core's `Region`, re-exported as `vercel_sandbox::Region` and shared with vercel-drives. The Drives crate is re-exported as `vercel_sandbox::vercel_drives`, its items and Drive operations are not.
-- **Errors**: one `#[non_exhaustive]` `Error` with `is_not_found()`, `is_session_gone()`, `code()`, `status()`. Streams add `Stream { code, message }` (an in-band record; `code()` sees it, `is_session_gone()` does not), `Truncated` (ended mid-item or before the last record) and `Interrupted { command_id, session_id, source }` (`code()`, `status()` and `is_timeout()` see through it); stdin adds `BrokenPipe { message, source }` (`is_broken_pipe()`). The `AsyncRead` and `AsyncWrite` impls wrap it in `io::Error`, recoverable by `downcast`; `BrokenPipe` is `io::ErrorKind::BrokenPipe`.
+- **Errors**: one `#[non_exhaustive]` `Error` with `is_not_found()`, `is_session_gone()`, `code()`, `status()`. Streams add `Stream { code, message }` (an in-band record; `code()` sees it, `is_session_gone()` does not), `Truncated` (ended mid-item or before the last record) and `Interrupted { command_id, session_id, source }` (`code()`, `status()` and `is_timeout()` see through it); stdin adds `BrokenPipe { message, source }` (`is_broken_pipe()`); files add `Timeout` (no progress), `Io` (the local side, or a `write_from` reader that yielded a different number of bytes than declared) and `InvalidUtf8`, and `is_not_found()` also sees the missing-path codes. The `AsyncRead` and `AsyncWrite` impls wrap it in `io::Error`, recoverable by `downcast`; `BrokenPipe` is `io::ErrorKind::BrokenPipe`.
 
 ### Lifecycle
 
 What vercel-sandbox does today beyond one request per call: waiting for a new sandbox, sharing a resume, and keeping a handle's state current.
 
 - **Boot**: `create`, `fork` and a creating `get_or_create` poll `GET` every 0.5 s until the session (else the sandbox) is `running`. `stopped`, `failed` and `aborted` are `Error::NotRunning`; an unknown or missing status is `Error::UnexpectedResponse`. There is no opt-out and no deadline of its own: wrap the future in `tokio::time::timeout`.
-- **Resume and replay**: [[crates/vercel-sandbox/src/handle.rs#Sandbox#with_session]] runs an operation on the current session id and, on [[crates/vercel-sandbox/src/error.rs#Error#is_session_gone]], resumes and runs it once more. `extend_execution_time_limit` and every command call on a `Sandbox` (run, spawn, lookup, listing) use it; files will. A lookup or listing on a stopped sandbox therefore looks in the new session, as in vercel-py and the TypeScript SDK; a [[crates/vercel-sandbox/src/handle.rs#Session]] reaches an earlier session's commands. A session the handle already knows has stopped, failed or been aborted is not tried: the sandbox is resumed first, saving a request that could only fail. Neither vercel-py nor the TypeScript SDK skips a resume when the session has already changed, or the doomed request.
+- **Resume and replay**: [[crates/vercel-sandbox/src/handle.rs#Sandbox#with_session]] runs an operation on the current session id and, on [[crates/vercel-sandbox/src/error.rs#Error#is_session_gone]], resumes and runs it once more. `extend_execution_time_limit`, every command call on a `Sandbox` (run, spawn, lookup, listing) and every file call but `write_from` use it. A lookup or listing on a stopped sandbox therefore looks in the new session, as in vercel-py and the TypeScript SDK; a [[crates/vercel-sandbox/src/handle.rs#Session]] reaches an earlier session's commands. A session the handle already knows has stopped, failed or been aborted is not tried: the sandbox is resumed first, saving a request that could only fail. Neither vercel-py nor the TypeScript SDK skips a resume when the session has already changed, or the doomed request.
 - **One resume at a time**: [[crates/vercel-sandbox/src/handle.rs#Sandbox#resume]] takes a `tokio::sync::Mutex` for the length of the resume request. A caller replaying an operation names the session it found gone; once it has the lock, a different current session means another caller already resumed, and it sends nothing. `session()` names none and always asks. A caller cancelled mid-resume drops its request and the lock, and the next starts afresh, which is what vercel-py's abandoned attempt does.
 - **Failures are not shared**: callers waiting behind a failed resume each make their own attempt in turn, where vercel-py hands them the first caller's error.
 - **`session()`** always resumes (a `GET …?resume=true`), and once more if that fails with `sandbox_stopping` or `sandbox_snapshotting`, as vercel-py does.
@@ -332,7 +333,7 @@ How the existing calls in `process/` send requests, decode the run stream and tr
 
 ### File API
 
-`sbx.fs()` returns an `Fs` whose methods are named and shaped like `tokio::fs` functions. Three are native requests; the rest each run one command.
+`sbx.fs()` returns an [[crates/vercel-sandbox/src/fs/mod.rs#Fs]] whose methods are named and shaped like `tokio::fs` functions. Three are native requests; the rest, still planned from `try_exists` down, will each run one command.
 
 | `tokio::fs` | Sandbox | Backing |
 |---|---|---|
@@ -340,7 +341,7 @@ How the existing calls in `process/` send requests, decode the run stream and tr
 | `write` | same | `fs/write`, one tar entry |
 | `create_dir`, `create_dir_all` | same | `fs/mkdir` with `recursive` false or true |
 | `File::open` + `AsyncRead` | `fs.open(path)` → `File: AsyncRead` | `fs/read`, streamed |
-| `File::create` + `AsyncWrite` | `fs.create(path, len)` → `FileWriter: AsyncWrite` | `fs/write`; the size is required up front and the upload's outcome arrives at `shutdown` |
+| `File::create` + `AsyncWrite` | `fs.write_from(path, len, reader)`, pulling from any `AsyncRead` | `fs/write`, one tar entry; the size is required up front because the tar header precedes the data |
 | `try_exists` | same | `test -e` |
 | `metadata`, `symlink_metadata` | same → `Metadata` (`file_type`, `len`, `permissions`, `modified`, `uid`, `gid`) | `stat` (new; Python has `is_file`/`is_dir` only) |
 | `read_dir` → `ReadDir::next_entry` | same; entries arrive in one response | one listing command; `DirEntry::file_type()` is free |
@@ -350,23 +351,34 @@ How the existing calls in `process/` send requests, decode the run stream and tr
 | `set_permissions` | same, `Permissions::from_mode` | `chmod` (new) |
 | `symlink`, `read_link`, `hard_link`, `canonicalize` | later, if wanted | `ln`, `readlink`, `realpath` |
 | `OpenOptions`, `AsyncSeek`, `set_len`, `sync_all`, append, `create_new` | none | transfers are whole-file and sequential |
-| none | `fs.write_files().file(path, bytes).mode(0o755).send()` | many files in one archive |
-| none | `fs.upload(local, remote)`, `fs.download(remote, local)` | streamed, sized from the local file |
+| none | `fs.write_files().file(path, bytes).file_with_mode(path, bytes, 0o755).send()` | many files in one archive |
+| none | `fs.upload(local, remote)`, `fs.download(remote, local)` | streamed, sized from the local file; `upload` keeps Unix permission bits, as `tokio::fs::copy` does |
 
 - Paths are `impl AsRef<str>`, not `AsRef<Path>`: they are POSIX paths in JSON, and a local `Path` would be wrong on Windows and for non-UTF-8 names.
 - Relative paths resolve against the session `cwd`; `fs.with_current_dir(path)` gives a handle rooted elsewhere, replacing Python's per-call `cwd`.
 - Missing paths are `Error::is_not_found()` everywhere. Scripts report conditions through distinct exit codes instead of stderr text.
 - Command-backed calls use the streamed run, so each is one request; each is still a remote process and not atomic with the next call, which the docs must say.
 - No text modes, no newline translation, no implicit spooling of unsized writes.
+- Methods with generic arguments return a boxed `Send + 'static` future: an `impl Future + use<>` cannot leave out a type parameter such as `impl AsRef<str>`.
+
+#### File behaviour
+
+How the native calls in `fs/` send requests and stream bodies, using vercel-core's `transfer` plumbing ([[architecture#Crates#vercel-core]]).
+
+- **Reads**: `open` posts `fs/read` with ordinary retries until a response arrives, each attempt waiting at most the transfer timeout; the body then streams through core's `ResponseStream` and is never retried. `read`, `read_to_string` and `download` are built on it; `download` creates the local file only once the response has arrived, so a missing file leaves it untouched.
+- **Writes**: `write`, `write_files`, `write_from` and `upload` build the archive lazily ([[crates/vercel-sandbox/src/fs/archive.rs#stream]]), pulling each file's bytes only as the request takes compressed output; a large chunk, such as all of `write`'s bytes, is compressed 64 KiB per poll, so no poll holds the thread for the whole file. They send it once through core's `RequestBody`: like vercel-py, `fs/write` is never retried, not even on a `429` or `5xx`, though in-memory bytes and a reopened file could be sent again. With a `Sandbox`, a gone session resumes and the archive is built and sent again: in-memory bytes are cheap to clone and an uploaded file is reopened. `write_from` cannot replay its reader, so it is sent to the session current when it starts and is never resent: a sandbox is resumed first only if the handle already knows it has stopped, and a session the upload finds gone is returned as that error.
+- **Paths**: written entries are resolved on the client against the session `cwd` (preferred over a `cwd` the sandbox reports for itself, since the server resolves reads against the session's; else `/vercel/sandbox`) or `with_current_dir`, normalised and named relative to `/`, as vercel-py does; a path that resolves to `/` is `InvalidInput`, checked before any resume. Names and `cwd` bodies are resolved again for each attempt, so a resumed sandbox's new session `cwd` is used. Reads and `mkdir` send the path as given and a `with_current_dir` directory resolved the same way, so a relative one means the same for every call; without one they send no `cwd`, unless the session's is unknown, when they send the fallback writes use so the two agree. Modes above `0o777` are refused before sending. A non-recursive `mkdir` is retried only when unsent, as a retry after the server made the directory would fail with already-exists.
+- **Timeouts**: transfers are bounded by inactivity, the client's `timeout` or 5 minutes, through core's `Activity`. This matches vercel-py, whose httpx timeouts apply to each read and write; reqwest's timeout covers the whole request, so the inactivity bound is built here. Activity is marked as the body is sent, so a `write_from` reader that produces nothing for the timeout fails the write with `Timeout`; httpx's write timeout does not count waiting on vercel-py's source. Once the whole archive is sent, the wait for the response is allowed an extra second per 8 MiB, vercel-blob's measured storing rate (unmeasured here), so a large write the server is still flushing does not time out though it may have succeeded.
+- **Abandoned uploads**: observed live, the API keeps nothing of an upload cut off part way or never completed: no partial file appears.
 
 ### Internal Structure
 
-Modules mirror vercel-drives where the concerns match, with one directory per subsystem. The first three groups exist; the rest is planned.
+Modules mirror vercel-drives where the concerns match, with one directory per subsystem. The first four groups exist, `fs/` in part; the rest is planned.
 
 - `client`, `request` (credentials, scope, retries, decoding, as in vercel-drives; per-call retry modes, no-timeout long calls and the streamed open), `error`, `pages`, `types`, `mounts`.
 - `ops`: request builders for lifecycle calls; `handle`: both handles, the resume lock and the replay-once wrapper.
 - `process/`: `mod` (the `Target` and the `command`/`child`/`children` entry points), `command` (builder and run stream), `child`, `frames` (CBOR Sequence decoding), `types` (`CommandInfo`, `ExitStatus`, `Output`, `Signal`), `stdio` (`Stdio`, the demultiplexer and readers), `logs` (the logs stream, reconnecting by offsets), `stdin` (`ChildStdin` and its offset protocol).
-- Planned `fs/`: `mod` (the `Fs` surface), `archive` (tar.gz encoder), `scripts`, `file`, `read_dir`, `metadata`.
+- `fs/`: `mod` (the `Fs` surface and `WriteFiles`), `archive` (the streaming tar.gz encoder), `file` (`File`); planned `scripts`, `read_dir`, `metadata`.
 - Planned `network_policy`, `snapshot`, `user/`, and `pty/` behind a `pty` feature.
 
 ### Dependencies
@@ -375,7 +387,7 @@ New dependencies, each subject to [[build-speed]] and [[portability]].
 
 - CBOR: `ciborium`, decoding each item of the sequence to a `ciborium::Value` from the front of the buffer; an end-of-input error means the item is incomplete, anything else malformed. Items are bounded to 16 MiB and nesting to 16. Output items, the only large ones, are sized from their first headers with `ciborium-ll` and not parsed again until that many bytes arrive; other incomplete items are re-parsed per chunk.
 - `bytes` (already built by reqwest) for the stream buffer and output chunks.
-- Archive: `flate2` with the pure-Rust backend, and the `tar` crate for header bytes only (or a hand-written ustar and PAX writer).
+- Archive: `flate2` with the pure-Rust backend, and a hand-written ustar and PAX header writer (about 80 lines, where the `tar` crate brings a whole reader and filesystem layer). `tokio-util`'s `ReaderStream` reads uploaded files; both are already built for vercel-blob.
 - `base64` for stdin (already in the workspace). tokio's I/O traits need no feature; `futures-util` (already built by reqwest) supplies `unfold` for the logs stream.
 - PTY: a WebSocket client such as `tokio-tungstenite` on rustls, using vercel-core's TLS configuration, behind the `pty` feature.
 
@@ -386,14 +398,14 @@ A stack of PRs, each usable and tested against a scripted local server like verc
 | PR | Contents | Needs |
 |---|---|---|
 | 0a | vercel-core: hoist project credentials (token, team, project, provider, default chain) out of vercel-drives; Drives keeps its names as aliases (done) | |
-| 0b | vercel-core: move Blob's streaming body and idle-timeout plumbing to core, as [[architecture#Crates#vercel-core]] anticipates for a second streaming crate | |
+| 0b | vercel-core: move Blob's streaming body and idle-timeout plumbing to core as `transfer` (done) | |
 | 1 | Crate, client, request path, errors; `Sandbox`/`Session` types and handles; create, get, get-or-create, resume, list, update, delete, fork; stop, extend timeout; sessions list; wait-for-running; shared resume; mounts via vercel-drives (done) | 0a |
 | 2 | Network policy types, validation, readback; live update ordering | 1 |
 | 3 | Commands: frame decoder, `Command`, `output`, `status`, `spawn`, `wait`, `try_wait`, `kill`, `signal`, list and reattach (done) | 1 |
 | 4 | Output streams: logs endpoint, demultiplexer, `ChildStdout`/`ChildStderr`, reconnect by offsets, `wait_with_output` (done) | 3 |
 | 4.5 | Interrupted-run fallback: a run stream that breaks after its first record continues from the logs endpoint and a waiting GET | 4 |
 | 5 | Stdin: `ChildStdin`, offset protocol and retries, closing on `wait` (done) | 3 |
-| 6 | Native files: `read`, `write`, `write_files`, `create_dir(_all)`, `open`, `create`, `upload`, `download`; archive encoder | 1, 0b |
+| 6 | Native files: `read`, `write`, `write_files`, `create_dir(_all)`, `open`, `write_from`, `upload`, `download`; archive encoder (done) | 1, 0b |
 | 7 | Command-backed files: `try_exists`, `metadata`, `read_dir`, `remove_*`, `rename`, `copy`, `set_permissions` | 3, 6 |
 | 8 | Snapshots: `snapshot()`, list, get, delete, snapshot source, expiration and retention, `currentSnapshotId` on update | 1 |
 | 9 | PTY behind `pty` | 1 |

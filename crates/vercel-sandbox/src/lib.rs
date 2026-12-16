@@ -13,8 +13,8 @@
 //! </div>
 //!
 //! This version manages sandboxes and their sessions, runs commands in them,
-//! writes their input and reads their output as it is written. Reading and
-//! writing files is not implemented yet.
+//! writes their input and reads their output as it is written, and reads and
+//! writes files. Listing, removing and renaming files is not implemented yet.
 //!
 //! ```no_run
 //! # async fn run() -> vercel_sandbox::Result<()> {
@@ -61,6 +61,7 @@
 //! | Streams | [`ListSandboxes`] and [`ListSessions`] over every item; [`ListPages`] and [`SessionPages`] over pages |
 //! | Commands | [`Command`], [`Child`], [`Output`], [`ExitStatus`], [`Signal`], [`CommandInfo`] |
 //! | Command input and output | [`Stdio`], [`ChildStdin`], [`ChildStdout`], [`ChildStderr`], [`OutputStream`] |
+//! | Files | [`Fs`], [`File`], [`WriteFiles`] |
 //! | Errors | [`enum@Error`] and the [`Result`] alias |
 //! | Request builders | [`ops`]: one per operation, finished with `.send().await` or just `.await` |
 //!
@@ -166,6 +167,30 @@
 //! # Ok(()) }
 //! ```
 //!
+//! # Files
+//!
+//! [`Sandbox::fs`] and [`Session::fs`] return an [`Fs`], whose methods are
+//! named and shaped like `tokio::fs` functions, on POSIX paths in the
+//! sandbox. Relative paths resolve against the session's working directory.
+//!
+//! ```no_run
+//! # async fn run(sandbox: vercel_sandbox::Sandbox) -> Result<(), Box<dyn std::error::Error>> {
+//! use tokio::io::AsyncBufReadExt;
+//!
+//! let fs = sandbox.fs();
+//! fs.write("notes.txt", "one\ntwo\n").await?;
+//! let mut lines = fs.open("notes.txt").await?.lines();
+//! while let Some(line) = lines.next_line().await? {
+//!     println!("{line}");
+//! }
+//!
+//! // Stream a file of known size from any `AsyncRead`.
+//! let local = tokio::fs::File::open("data.bin").await?;
+//! let len = local.metadata().await?.len();
+//! fs.write_from("data.bin", len, local).await?;
+//! # Ok(()) }
+//! ```
+//!
 //! # Credentials
 //!
 //! Requests use the context's Vercel OIDC token, for the project and team it
@@ -191,6 +216,7 @@
 
 mod client;
 mod error;
+mod fs;
 mod handle;
 mod mounts;
 pub mod ops;
@@ -201,6 +227,7 @@ mod types;
 
 pub use client::{SandboxClient, SandboxClientBuilder};
 pub use error::{Error, Result};
+pub use fs::{File, Fs, WriteFiles};
 pub use handle::{GetOrCreateSandbox, Sandbox, Session};
 pub use pages::{ListPage, ListPages, ListSandboxes, ListSessions, SessionPage, SessionPages};
 pub use process::{

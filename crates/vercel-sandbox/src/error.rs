@@ -108,6 +108,21 @@ pub enum Error {
         source: Option<Box<Error>>,
     },
 
+    /// A file transfer made no progress for this long: no bytes moved and no
+    /// response arrived.
+    #[error("no progress for {0:?}")]
+    Timeout(std::time::Duration),
+
+    /// A local file could not be read or written, or a
+    /// [`write_from`](crate::Fs::write_from) reader yielded a different number
+    /// of bytes than declared.
+    #[error("local I/O error: {0}")]
+    Io(#[source] std::io::Error),
+
+    /// A file read as text is not UTF-8.
+    #[error("file is not valid UTF-8: {0}")]
+    InvalidUtf8(#[source] std::string::FromUtf8Error),
+
     /// A response body exceeded the size the client is willing to buffer.
     #[error("response body exceeds {limit} bytes")]
     ResponseTooLarge {
@@ -162,9 +177,14 @@ impl Error {
         }
     }
 
-    /// `true` if the sandbox, session or fork source does not exist.
+    /// `true` if the sandbox, session or fork source does not exist, or a
+    /// file or directory was not found: a `404`, or one of the codes
+    /// `not_found`, `path_not_found`, `file_not_found` and `ENOENT`.
     pub fn is_not_found(&self) -> bool {
-        self.status() == Some(StatusCode::NOT_FOUND)
+        matches!(
+            self.code(),
+            Some("not_found" | "path_not_found" | "file_not_found" | "ENOENT")
+        ) || self.status() == Some(StatusCode::NOT_FOUND)
     }
 
     // @lat: [[sandbox#Wire Protocol#Errors And Lifecycle]]
@@ -197,6 +217,7 @@ impl Error {
         match self {
             Self::Http(err) => err.is_timeout(),
             Self::Core(err) => err.is_timeout(),
+            Self::Timeout(_) => true,
             Self::Interrupted { source, .. } => source.is_timeout(),
             _ => false,
         }
@@ -205,6 +226,18 @@ impl Error {
     /// `true` if no credentials were configured or found in the environment.
     pub fn is_missing_credentials(&self) -> bool {
         matches!(self, Self::Core(err) if err.is_missing_credentials())
+    }
+}
+
+impl From<vercel_core::transfer::Stalled> for Error {
+    fn from(stalled: vercel_core::transfer::Stalled) -> Self {
+        Self::Timeout(stalled.0)
+    }
+}
+
+impl From<vercel_core::transfer::SizeChanged> for Error {
+    fn from(err: vercel_core::transfer::SizeChanged) -> Self {
+        Self::Io(std::io::Error::other(err))
     }
 }
 
