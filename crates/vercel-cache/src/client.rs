@@ -34,10 +34,10 @@ type KeyHash = Arc<dyn Fn(&str) -> String + Send + Sync>;
 /// request builder: set options, then `.send().await` (or just `.await`).
 ///
 /// ```no_run
-/// # async fn run() -> vercel_runtime_cache::Result<()> {
+/// # async fn run() -> vercel_cache::Result<()> {
 /// use std::time::Duration;
-/// use vercel_runtime_cache::RuntimeCacheClient;
-/// use vercel_runtime_cache::vercel_core::Context;
+/// use vercel_cache::RuntimeCacheClient;
+/// use vercel_cache::vercel_core::Context;
 ///
 /// let ctx = Context::from_env()?; // once, shared by every SDK client
 /// let cache = RuntimeCacheClient::builder(&ctx).namespace("products").build()?;
@@ -297,7 +297,7 @@ impl RuntimeCacheClientBuilder {
             true => RuntimeCacheClient::DEFAULT_NAMESPACE_SEPARATOR.to_owned(),
             false => self.separator,
         };
-        let user_agent = vercel_core::http::user_agent("runtime-cache", env!("CARGO_PKG_VERSION"));
+        let user_agent = vercel_core::http::user_agent("cache", env!("CARGO_PKG_VERSION"));
         Ok(RuntimeCacheClient {
             inner: Arc::new(Inner {
                 http,
@@ -375,7 +375,7 @@ mod tests {
             .unwrap()
     }
 
-    // @lat: [[tests#vercel-runtime-cache#Invalid configuration names the variable]]
+    // @lat: [[tests#vercel-cache#Invalid configuration names the variable]]
     #[test]
     fn invalid_configuration_names_the_variable() {
         for (name, value) in [
@@ -427,7 +427,7 @@ mod tests {
         assert_eq!(client.inner.timeout, Duration::from_secs(1));
     }
 
-    // @lat: [[tests#vercel-runtime-cache#Keys hash like the other SDKs]]
+    // @lat: [[tests#vercel-cache#Keys hash like the other SDKs]]
     #[test]
     fn keys_hash_like_the_other_sdks() {
         #[derive(serde::Deserialize)]

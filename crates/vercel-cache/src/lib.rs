@@ -15,11 +15,11 @@
 //! </div>
 //!
 //! ```no_run
-//! # async fn run() -> vercel_runtime_cache::Result<()> {
+//! # async fn run() -> vercel_cache::Result<()> {
 //! use std::time::Duration;
 //! use serde::{Deserialize, Serialize};
-//! use vercel_runtime_cache::RuntimeCacheClient;
-//! use vercel_runtime_cache::vercel_core::Context;
+//! use vercel_cache::RuntimeCacheClient;
+//! use vercel_cache::vercel_core::Context;
 //!
 //! #[derive(Serialize, Deserialize)]
 //! struct Product {

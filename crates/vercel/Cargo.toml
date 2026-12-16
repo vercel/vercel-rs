@@ -18,9 +18,9 @@ default = ["blob", "rustls-aws-lc-rs", "native-roots", "webpki-roots", "compress
 
 # --- services ---------------------------------------------------------------
 blob = ["dep:vercel-blob"]
+cache = ["dep:vercel-cache"]
 drives = ["dep:vercel-drives"]
 oidc = ["dep:vercel-oidc"]
-runtime-cache = ["dep:vercel-runtime-cache"]
 sandbox = ["dep:vercel-sandbox"]
 
 # --- forwarded to vercel-core (see its docs) --------------------------------
@@ -35,9 +35,9 @@ system-proxy = ["vercel-core/system-proxy"]
 
 [dependencies]
 vercel-blob = { workspace = true, optional = true }
+vercel-cache = { workspace = true, optional = true }
 vercel-drives = { workspace = true, optional = true }
 vercel-oidc = { workspace = true, optional = true }
-vercel-runtime-cache = { workspace = true, optional = true }
 vercel-sandbox = { workspace = true, optional = true }
 vercel-core.workspace = true
 

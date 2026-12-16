@@ -268,7 +268,7 @@ A `429` with `Retry-After` is retried after the server's delay, not the backoff'
 
 An exchange request's `Debug` shows its audience but not a token given with `.token(t)`.
 
-## vercel-runtime-cache
+## vercel-cache
 
 The Runtime Cache client against a scripted local cache service, plus unit tests of configuration and keys; behaviour follows [[runtime-cache]].
 

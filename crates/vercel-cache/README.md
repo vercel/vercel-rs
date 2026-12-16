@@ -1,4 +1,4 @@
-# vercel-runtime-cache
+# vercel-cache
 
 Rust SDK for [Vercel Runtime Cache](https://vercel.com/docs/runtime-cache): a regional key-value cache shared by a project's Vercel Functions, Routing Middleware and builds, holding JSON values with a TTL and tags.
 
@@ -14,10 +14,10 @@ Rust SDK for [Vercel Runtime Cache](https://vercel.com/docs/runtime-cache): a re
 
 ```rust,no_run
 use std::time::Duration;
-use vercel_runtime_cache::vercel_core::Context;
-use vercel_runtime_cache::RuntimeCacheClient;
+use vercel_cache::vercel_core::Context;
+use vercel_cache::RuntimeCacheClient;
 
-async fn run() -> vercel_runtime_cache::Result<()> {
+async fn run() -> vercel_cache::Result<()> {
     let ctx = Context::from_env()?;
     let cache = RuntimeCacheClient::builder(&ctx).namespace("products").build()?;
 

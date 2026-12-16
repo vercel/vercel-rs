@@ -36,7 +36,7 @@ In builds and `vercel dev` the platform sets both variables; deployed Rust funct
 
 ## Client
 
-[[crates/vercel-runtime-cache/src/client.rs#RuntimeCacheClient]] is built from a context like every other client, sharing its pool; settings are on its builder.
+[[crates/vercel-cache/src/client.rs#RuntimeCacheClient]] is built from a context like every other client, sharing its pool; settings are on its builder.
 
 - `namespace` and `namespace_separator` (default `$`; an empty one keeps the default, as in the other SDKs) prefix hashed keys ([[runtime-cache#Keys]]).
 - `key_hash` replaces SHA-256; entries are then shared only with clients that hash the same way.
