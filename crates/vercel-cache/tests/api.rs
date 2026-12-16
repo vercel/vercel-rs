@@ -14,8 +14,8 @@ use hyper::{Request, Response, server::conn::http1, service::service_fn};
 use hyper_util::rt::TokioIo;
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
-use vercel_core::{Context, RetryPolicy};
 use vercel_cache::{Error, RuntimeCacheClient};
+use vercel_core::{Context, RetryPolicy};
 
 const KEY_HASH: &str = "2c70e12b7a0646f92279f427c7b38e7334d8e5389cff167a1dc30e73f826b683";
 
@@ -180,10 +180,7 @@ async fn operations_send_the_cache_wire_format() {
         assert_eq!(request.headers["x-runtime-routing"], "route");
         assert_eq!(request.headers["authorization"], "Bearer platform");
         let user_agent = request.headers["user-agent"].to_str().unwrap();
-        assert!(
-            user_agent.starts_with("vercel-rs-cache/"),
-            "{user_agent}"
-        );
+        assert!(user_agent.starts_with("vercel-rs-cache/"), "{user_agent}");
     }
     let set = &requests[0];
     assert_eq!(set.headers["content-type"], "application/json");
