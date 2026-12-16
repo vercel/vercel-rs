@@ -18,19 +18,20 @@ use vercel_core::credentials::ProjectCredentials;
 use vercel_core::into_future;
 use vercel_drives::DriveMount;
 
-use crate::handle::{extend_session, fetch_session};
+use crate::handle::{extend_session, fetch_session, update_session_policy};
 use crate::request::{ApiCall, check_name};
 use crate::types::{SandboxResponse, SandboxesResponse, SessionsResponse, sandbox_info, to_millis};
 use crate::{
-    Error, GetOrCreateSandbox, ListPage, ListPages, ListSandboxes, ListSessions, Region, Result,
-    Sandbox, SandboxClient, SandboxInfo, Session, SessionPage, SessionPages, SortBy, SortOrder,
-    Source, Status, mounts,
+    Error, GetOrCreateSandbox, ListPage, ListPages, ListSandboxes, ListSessions, NetworkPolicy,
+    Region, Result, Sandbox, SandboxClient, SandboxInfo, Session, SessionPage, SessionPages,
+    SortBy, SortOrder, Source, Status, mounts, network_policy,
 };
 
 /// The configuration a sandbox can be created, forked or updated with.
 ///
 /// Serializes to the body fields it maps to directly; `mounts` and `region`
-/// need the project and client, so [`Config::body`] adds them.
+/// need the project and client, and `network_policy` is checked as it is
+/// encoded, so [`Config::body`] adds them.
 #[derive(Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Config {
@@ -48,6 +49,8 @@ struct Config {
     persistent: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     network_id: Option<String>,
+    #[serde(skip)]
+    network_policy: Option<NetworkPolicy>,
     #[serde(skip_serializing_if = "Option::is_none")]
     env: Option<BTreeMap<String, String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -84,6 +87,7 @@ impl fmt::Debug for Config {
             .field("resources", &self.resources)
             .field("persistent", &self.persistent)
             .field("network_id", &self.network_id)
+            .field("network_policy", &self.network_policy)
             .field("env", &env)
             .field("tags", &self.tags)
             .field("mounts", &self.mounts)
@@ -142,6 +146,12 @@ impl Config {
         }
         if let Some(region) = region {
             body.insert("region".into(), region.into());
+        }
+        if let Some(policy) = &self.network_policy {
+            body.insert(
+                "networkPolicy".into(),
+                network_policy::to_json(policy)?.into(),
+            );
         }
         Ok(body)
     }
@@ -202,6 +212,12 @@ macro_rules! config_setters {
         /// Attaches the sandbox to a Secure Compute network.
         pub fn network_id(mut self, network_id: impl Into<String>) -> Self {
             self.config.network_id = Some(network_id.into());
+            self
+        }
+
+        /// What the sandbox's sessions may reach on the network.
+        pub fn network_policy(mut self, policy: impl Into<NetworkPolicy>) -> Self {
+            self.config.network_policy = Some(policy.into());
             self
         }
 
@@ -866,9 +882,19 @@ into_future!(ListSessionsRequest => SessionPage);
 /// Changes a sandbox's configuration. Created by [`Sandbox::update`].
 ///
 /// Only what is set is changed, and the change applies to the sandbox's
-/// next session, with one exception: a longer
+/// next session, with two exceptions: a longer
 /// [`execution_time_limit`](Self::execution_time_limit) also extends a
-/// session that is running. A stopped sandbox is not resumed.
+/// session that is running, and a
+/// [`network_policy`](Self::network_policy) is also applied to the current
+/// session unless it is stopping, stopped, failed or aborted. These live
+/// changes are made first: if one fails, nothing is saved, unless it is the
+/// extension and it failed only because the session is ending. The saved
+/// change is a separate request, so if it fails the running session keeps
+/// its live changes. After saving, the policy is also applied to the
+/// sandbox's current session if that session is still running and did not
+/// get it before the save, for example because it was started concurrently.
+/// If that fails, the error is returned even though the change was saved. A
+/// stopped sandbox is not resumed.
 #[derive(Clone, Debug)]
 #[must_use = "requests do nothing until you call `send` or `.await` them"]
 pub struct UpdateRequest {
@@ -908,6 +934,7 @@ impl UpdateRequest {
     /// also records.
     pub async fn send(self) -> Result<SandboxInfo> {
         let sandbox = self.sandbox;
+        check_name(sandbox.name(), "sandbox name")?;
         let client = sandbox.client().clone();
         // The client's default region is for new sandboxes only.
         let region = self.config.region(&client, false);
@@ -936,22 +963,64 @@ impl UpdateRequest {
             }
         }
 
-        check_name(sandbox.name(), "sandbox name")?;
+        // @lat: [[sandbox#Rust Design#Lifecycle]]
+        let policy = match body.get("networkPolicy") {
+            Some(Value::Object(policy)) => Some(policy.clone()),
+            _ => None,
+        };
+        let mut posted = None;
+        let info = sandbox.info();
+        // Handles from `list()` have no session attached, so this falls back
+        // to the sandbox's status.
+        if let Some(policy) = &policy
+            && !is_ending(info.effective_status())
+        {
+            let session =
+                update_session_policy(&client, &info.current_session_id, policy.clone()).await?;
+            sandbox.apply_session(&session);
+            posted = Some(info.current_session_id);
+        }
+
         let call = ApiCall::new(Method::PATCH, ["v2", "sandboxes", sandbox.name()])
             .project_id(Some(sandbox.project_id().into()))
             .body(body);
         let response: SandboxResponse = client.call(call).await?;
         let info = response.into_update_of(&sandbox.info())?;
-        sandbox.set_info(info.clone());
-        Ok(info)
+        let current = info.current_session_id.clone();
+        let status = info.status;
+        sandbox.set_info(info);
+
+        // The PATCH only affects future sessions. If the current session is
+        // one we didn't post to above (our cached status said it had
+        // stopped, or a concurrent resume started it), it may be running
+        // with the old policy, so post to it now. If it has stopped by then,
+        // that's fine: any session started after the PATCH uses the new
+        // policy.
+        if let Some(policy) = policy
+            && posted.as_ref() != Some(&current)
+            && !is_ending(status)
+        {
+            match update_session_policy(&client, &current, policy).await {
+                Ok(session) => sandbox.apply_session(&session),
+                Err(err) if session_is_going_away(&err) => {}
+                Err(err) => return Err(err),
+            }
+        }
+        Ok(sandbox.info())
     }
+}
+
+fn is_ending(status: Option<Status>) -> bool {
+    matches!(
+        status,
+        Some(Status::Stopping | Status::Stopped | Status::Failed | Status::Aborted)
+    )
 }
 
 into_future!(UpdateRequest => SandboxInfo);
 
-/// A live change failed only because its session is ending, which the
-/// saved configuration does not depend on: any `410`, or `422
-/// sandbox_stopping`, as in vercel-py.
+/// Whether a live change failed because its session has stopped or is
+/// stopping: any `410`, or `422 sandbox_stopping`, as in vercel-py.
 fn session_is_going_away(err: &Error) -> bool {
     match err.status() {
         Some(StatusCode::GONE) => true,

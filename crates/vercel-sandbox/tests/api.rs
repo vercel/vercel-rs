@@ -11,7 +11,7 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use bytes::Bytes;
 use futures_util::TryStreamExt;
-use http::HeaderMap;
+use http::{HeaderMap, StatusCode};
 use http_body_util::{BodyExt, Full};
 use hyper::{Request, Response, server::conn::http1, service::service_fn};
 use hyper_util::rt::TokioIo;
@@ -21,9 +21,12 @@ use tokio::net::TcpListener;
 use vercel_core::credentials::ProjectCredentials;
 use vercel_core::{Context, RetryPolicy};
 use vercel_drives::{Drive, DriveMount, MountMode};
+use vercel_sandbox::network_policy::{
+    CustomNetworkPolicy, CustomNetworkPolicyInfo, Matcher, NetworkRule, ProxyResponse, RequestMatch,
+};
 use vercel_sandbox::{
-    Error, ExitStatus, GitSource, Region, SandboxClient, Signal, SortBy, SortOrder, Status, Stdio,
-    StopReason,
+    Error, ExitStatus, GitSource, NetworkPolicy, NetworkPolicyInfo, Region, SandboxClient, Signal,
+    SortBy, SortOrder, Status, Stdio, StopReason,
 };
 
 #[derive(Clone, Debug)]
@@ -3232,4 +3235,497 @@ async fn file_futures_are_send_and_static() {
     tokio::spawn(write_from).await.unwrap().unwrap();
     tokio::spawn(upload).await.unwrap().unwrap();
     tokio::spawn(download).await.unwrap().unwrap();
+}
+
+fn github_policy() -> CustomNetworkPolicy {
+    CustomNetworkPolicy::new().allow("registry.npmjs.org").rule(
+        "api.github.com",
+        NetworkRule::inject_headers([("authorization", "Bearer ghp_secret")])
+            .when(RequestMatch::new().path(Matcher::starts_with("/repos/"))),
+    )
+}
+
+fn github_policy_json() -> Value {
+    json!({
+        "allow": {
+            "registry.npmjs.org": [],
+            "api.github.com": [{
+                "match": { "path": { "startsWith": "/repos/" } },
+                "transform": [{ "headers": { "authorization": "Bearer ghp_secret" } }],
+            }],
+        },
+    })
+}
+
+/// The redacted shape the API reports for [`github_policy`].
+fn github_readback() -> Value {
+    json!({
+        "mode": "custom",
+        "allowedDomains": ["registry.npmjs.org", "api.github.com"],
+        "injectionRules": [{
+            "domain": "api.github.com",
+            "headerNames": ["authorization"],
+            "matchDimensions": ["path"],
+        }],
+    })
+}
+
+fn custom_info(info: Option<NetworkPolicyInfo>) -> CustomNetworkPolicyInfo {
+    match info {
+        Some(NetworkPolicyInfo::Custom(custom)) => custom,
+        other => panic!("not a custom policy: {other:?}"),
+    }
+}
+
+// @lat: [[tests#vercel-sandbox#Network policies are sent and read back]]
+#[tokio::test]
+async fn network_policies_are_sent_and_read_back() {
+    let api = Api::start(|_, _| {
+        let mut response = sandbox_json("sbx_1", "running");
+        response["session"]["networkPolicy"] = github_readback();
+        reply(200, response)
+    })
+    .await;
+    let sandboxes = client(&api);
+
+    let sandbox = sandboxes
+        .create()
+        .network_policy(github_policy())
+        .await
+        .unwrap();
+    assert_eq!(api.last().body["networkPolicy"], github_policy_json());
+    // The sandbox reports no policy of its own, so it takes the session's.
+    let info = sandbox.info();
+    let policy = custom_info(info.network_policy.clone());
+    assert_eq!(
+        policy.allowed_domains,
+        ["registry.npmjs.org", "api.github.com"]
+    );
+    assert_eq!(policy.header_rules[0].header_names, ["authorization"]);
+    assert_eq!(info.network_policy, info.session.unwrap().network_policy);
+
+    sandboxes
+        .fork("base")
+        .network_policy(NetworkPolicy::AllowAll)
+        .await
+        .unwrap();
+    assert_eq!(
+        api.last().body["networkPolicy"],
+        json!({ "mode": "allow-all" })
+    );
+
+    // Saved on a stopped sandbox without a live step; the sandbox's own
+    // policy is the one it reports.
+    let stopped = Api::start(|request, _| match request.method.as_str() {
+        "GET" => reply(200, sandbox_json("sbx_1", "stopped")),
+        _ => reply(
+            200,
+            json!({ "sandbox": {
+                "name": "preview", "currentSessionId": "sbx_1", "networkPolicy": { "mode": "deny-all" },
+            } }),
+        ),
+    })
+    .await;
+    let sandbox = client(&stopped).get("preview").await.unwrap();
+    let info = sandbox
+        .update()
+        .network_policy(NetworkPolicy::DenyAll)
+        .await
+        .unwrap();
+    assert_eq!(stopped.requests().len(), 2);
+    assert_eq!(
+        stopped.last().body,
+        json!({ "networkPolicy": { "mode": "deny-all" } })
+    );
+    assert_eq!(info.network_policy, Some(NetworkPolicyInfo::DenyAll));
+
+    // Invalid policies fail before anything is sent, on every builder.
+    let invalid = || {
+        CustomNetworkPolicy::new().rule(
+            "example.com",
+            NetworkRule::respond(
+                ProxyResponse::new(StatusCode::NO_CONTENT).body("text/plain", "x"),
+            ),
+        )
+    };
+    let gone = Api::start(|_, _| reply(404, error_json("not_found"))).await;
+    let before = api.requests().len();
+    let errors = [
+        sandboxes
+            .create()
+            .network_policy(invalid())
+            .await
+            .unwrap_err(),
+        sandboxes
+            .fork("base")
+            .network_policy(invalid())
+            .await
+            .unwrap_err(),
+        client(&gone)
+            .get_or_create("preview")
+            .network_policy(invalid())
+            .await
+            .unwrap_err(),
+        sandbox
+            .update()
+            .network_policy(invalid())
+            .await
+            .unwrap_err(),
+    ];
+    for err in errors {
+        assert!(is_invalid(&err), "{err}");
+    }
+    assert_eq!(api.requests().len(), before);
+    assert_eq!(stopped.requests().len(), 2);
+    assert_eq!(gone.requests().len(), 1);
+
+    // Secrets stay out of `Debug`.
+    let debug = format!("{:?}", sandboxes.create().network_policy(github_policy()));
+    assert!(
+        debug.contains("authorization") && !debug.contains("ghp_secret"),
+        "{debug}"
+    );
+
+    // A policy this version cannot read leaves the rest of the response
+    // readable.
+    let api = Api::start(|_, _| {
+        let mut response = sandbox_json("sbx_1", "running");
+        response["session"]["networkPolicy"] = json!({ "mode": "allow-some" });
+        reply(200, response)
+    })
+    .await;
+    let sandbox = client(&api).get("preview").await.unwrap();
+    assert_eq!(
+        sandbox.info().network_policy,
+        Some(NetworkPolicyInfo::Unknown)
+    );
+}
+
+/// A sandbox whose session has `status` (none if `None`), answering the
+/// live policy POST with `policy` and the `PATCH` with only the sandbox.
+async fn update_api(status: Option<&'static str>, policy: u16) -> Api {
+    Api::start(move |request, _| match request.method.as_str() {
+        "GET" => {
+            let mut response = sandbox_json("sbx_1", status.unwrap_or("running"));
+            if status.is_none() {
+                response["session"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("status");
+            }
+            reply(200, response)
+        }
+        "POST" if request.path.ends_with("/extend-timeout") => {
+            let mut session = session_json("sbx_1", "running");
+            session["timeout"] = json!(900_000);
+            reply(200, json!({ "session": session }))
+        }
+        "POST" if policy == 200 => {
+            let mut session = session_json("sbx_1", "running");
+            session["timeout"] = json!(900_000);
+            session["networkPolicy"] = json!({ "mode": "deny-all" });
+            reply(200, json!({ "session": session }))
+        }
+        "POST" => reply(policy, error_json("policy_failed")),
+        _ => reply(
+            200,
+            json!({ "sandbox": { "name": "preview", "currentSessionId": "sbx_1" } }),
+        ),
+    })
+    .await
+}
+
+/// The requests after the initial `GET`.
+fn sent_after_get(api: &Api) -> Vec<String> {
+    api.requests()
+        .iter()
+        .skip(1)
+        .map(|r| format!("{} {}", r.method, r.path))
+        .collect()
+}
+
+// @lat: [[tests#vercel-sandbox#Update applies a network policy to the live session first]]
+#[tokio::test]
+async fn update_applies_a_network_policy_to_the_live_session_first() {
+    let api = update_api(Some("running"), 200).await;
+    let sandbox = client(&api).get("preview").await.unwrap();
+    let info = sandbox
+        .update()
+        .execution_time_limit(Duration::from_secs(900))
+        .network_policy(NetworkPolicy::DenyAll)
+        .tag("env", "prod")
+        .await
+        .unwrap();
+    assert_eq!(
+        sent_after_get(&api),
+        [
+            "POST /v2/sandboxes/sessions/sbx_1/extend-timeout",
+            "POST /v2/sandboxes/sessions/sbx_1/network-policy",
+            "PATCH /v2/sandboxes/preview",
+        ]
+    );
+    let requests = api.requests();
+    assert_eq!(requests[2].query, query(&TEAM));
+    assert_eq!(requests[2].body, json!({ "mode": "deny-all" }));
+    assert_eq!(
+        requests[3].body,
+        json!({ "timeout": 900_000, "networkPolicy": { "mode": "deny-all" }, "tags": { "env": "prod" } })
+    );
+    // The PATCH response leaves the session out: the live one is kept.
+    let session = info.session.unwrap();
+    assert_eq!(session.network_policy, Some(NetworkPolicyInfo::DenyAll));
+    assert_eq!(session.execution_time_limit, Some(Duration::from_secs(900)));
+    assert_eq!(
+        sandbox.current_session().unwrap().info().network_policy,
+        Some(NetworkPolicyInfo::DenyAll)
+    );
+
+    // Only a session that is running or may yet run gets the live change.
+    for (status, live) in [
+        (Some("pending"), true),
+        (Some("snapshotting"), true),
+        (None, true),
+        (Some("stopping"), false),
+        (Some("stopped"), false),
+        (Some("failed"), false),
+        (Some("aborted"), false),
+    ] {
+        let api = update_api(status, 200).await;
+        let sandbox = client(&api).get("preview").await.unwrap();
+        sandbox
+            .update()
+            .network_policy(NetworkPolicy::DenyAll)
+            .await
+            .unwrap();
+        let expected: &[&str] = if live {
+            &[
+                "POST /v2/sandboxes/sessions/sbx_1/network-policy",
+                "PATCH /v2/sandboxes/preview",
+            ]
+        } else {
+            &["PATCH /v2/sandboxes/preview"]
+        };
+        assert_eq!(sent_after_get(&api), expected, "{status:?}");
+    }
+
+    // A listed handle has no session: the sandbox's status decides, and the
+    // policy goes to its current session.
+    for (status, live) in [("running", true), ("stopped", false)] {
+        let api = Api::start(move |request, _| match request.method.as_str() {
+            "GET" => reply(
+                200,
+                json!({
+                    "sandboxes": [{ "name": "preview", "currentSessionId": "sbx_1", "status": status }],
+                    "pagination": { "count": 1, "next": null },
+                }),
+            ),
+            "POST" => reply(200, json!({ "session": session_json("sbx_1", "running") })),
+            _ => reply(
+                200,
+                json!({ "sandbox": { "name": "preview", "currentSessionId": "sbx_1", "status": status } }),
+            ),
+        })
+        .await;
+        let page = client(&api).list().await.unwrap();
+        let sandbox = &page.sandboxes[0];
+        assert!(sandbox.info().session.is_none());
+        sandbox
+            .update()
+            .network_policy(NetworkPolicy::DenyAll)
+            .await
+            .unwrap();
+        let expected: &[&str] = if live {
+            &[
+                "POST /v2/sandboxes/sessions/sbx_1/network-policy",
+                "PATCH /v2/sandboxes/preview",
+            ]
+        } else {
+            &["PATCH /v2/sandboxes/preview"]
+        };
+        assert_eq!(sent_after_get(&api), expected, "{status}");
+    }
+
+    // A failed live change saves nothing, even when the session has ended
+    // since it was fetched, and the sandbox is not resumed; a transient
+    // failure is retried first.
+    for (status, attempts) in [(500, 3), (403, 1), (410, 1)] {
+        let api = update_api(Some("running"), status).await;
+        let sandbox = client(&api).get("preview").await.unwrap();
+        let err = sandbox
+            .update()
+            .network_policy(NetworkPolicy::DenyAll)
+            .tag("env", "prod")
+            .await
+            .unwrap_err();
+        assert_eq!(err.code(), Some("policy_failed"));
+        assert_eq!(
+            sent_after_get(&api),
+            vec!["POST /v2/sandboxes/sessions/sbx_1/network-policy"; attempts],
+            "{status}"
+        );
+    }
+}
+
+/// A sandbox remembered with session `sbx_1` in `cached` status, whose
+/// `PATCH` reply names session `current` in `status`. A live policy POST
+/// to `sbx_1` before the `PATCH` succeeds; the one after it is answered
+/// with `post`.
+async fn recheck_api(
+    cached: &'static str,
+    current: &'static str,
+    status: &'static str,
+    post: u16,
+) -> Api {
+    Api::start(move |request, _| match request.method.as_str() {
+        "GET" => reply(200, sandbox_json("sbx_1", cached)),
+        "POST" => {
+            let id = request.path.split('/').nth(4).unwrap().to_owned();
+            if post == 200 || (cached == "running" && id == "sbx_1") {
+                let mut session = session_json(&id, "running");
+                session["networkPolicy"] = json!({ "mode": "deny-all" });
+                reply(200, json!({ "session": session }))
+            } else {
+                reply(post, error_json("policy_failed"))
+            }
+        }
+        _ => reply(
+            200,
+            json!({ "sandbox": { "name": "preview", "currentSessionId": current, "status": status } }),
+        ),
+    })
+    .await
+}
+
+// @lat: [[tests#vercel-sandbox#Update applies a network policy to a session the save missed]]
+#[tokio::test]
+async fn update_applies_a_network_policy_to_a_session_the_save_missed() {
+    // The handle thought the session had stopped, but it is running.
+    let api = recheck_api("stopped", "sbx_1", "running", 200).await;
+    let sandbox = client(&api).get("preview").await.unwrap();
+    let info = sandbox
+        .update()
+        .network_policy(NetworkPolicy::DenyAll)
+        .await
+        .unwrap();
+    assert_eq!(
+        sent_after_get(&api),
+        [
+            "PATCH /v2/sandboxes/preview",
+            "POST /v2/sandboxes/sessions/sbx_1/network-policy",
+        ]
+    );
+    assert_eq!(api.last().body, json!({ "mode": "deny-all" }));
+    assert_eq!(info, sandbox.info());
+    let session = info.session.unwrap();
+    assert_eq!(session.network_policy, Some(NetworkPolicyInfo::DenyAll));
+
+    // Another session started before the save.
+    let api = recheck_api("running", "sbx_2", "running", 200).await;
+    let sandbox = client(&api).get("preview").await.unwrap();
+    let info = sandbox
+        .update()
+        .network_policy(NetworkPolicy::DenyAll)
+        .await
+        .unwrap();
+    assert_eq!(
+        sent_after_get(&api),
+        [
+            "POST /v2/sandboxes/sessions/sbx_1/network-policy",
+            "PATCH /v2/sandboxes/preview",
+            "POST /v2/sandboxes/sessions/sbx_2/network-policy",
+        ]
+    );
+    assert_eq!(info.session.unwrap().id, "sbx_2");
+
+    // A current session that has ended, or ends before the POST, starts
+    // nothing that could miss the saved policy.
+    let api = recheck_api("stopped", "sbx_1", "stopped", 200).await;
+    let sandbox = client(&api).get("preview").await.unwrap();
+    sandbox
+        .update()
+        .network_policy(NetworkPolicy::DenyAll)
+        .await
+        .unwrap();
+    assert_eq!(sent_after_get(&api), ["PATCH /v2/sandboxes/preview"]);
+    let api = recheck_api("stopped", "sbx_1", "running", 410).await;
+    let sandbox = client(&api).get("preview").await.unwrap();
+    sandbox
+        .update()
+        .network_policy(NetworkPolicy::DenyAll)
+        .await
+        .unwrap();
+    assert_eq!(api.requests().len(), 3);
+
+    // Any other failure is returned, though the change was saved.
+    let api = recheck_api("stopped", "sbx_1", "running", 403).await;
+    let sandbox = client(&api).get("preview").await.unwrap();
+    let err = sandbox
+        .update()
+        .network_policy(NetworkPolicy::DenyAll)
+        .await
+        .unwrap_err();
+    assert_eq!(err.code(), Some("policy_failed"));
+    assert_eq!(
+        sent_after_get(&api),
+        [
+            "PATCH /v2/sandboxes/preview",
+            "POST /v2/sandboxes/sessions/sbx_1/network-policy",
+        ]
+    );
+    assert_eq!(sandbox.info().status, Some(Status::Running));
+}
+
+// @lat: [[tests#vercel-sandbox#A session's network policy changes only that session]]
+#[tokio::test]
+async fn a_sessions_network_policy_changes_only_that_session() {
+    let api = Api::start(|request, _| match request.method.as_str() {
+        "GET" if request.path.contains("/sessions/") => session_reply("sbx_2", "running"),
+        "GET" => reply(200, sandbox_json("sbx_1", "running")),
+        _ if request.path.contains("/sbx_1/") => {
+            let mut session = session_json("sbx_1", "running");
+            session["networkPolicy"] = github_readback();
+            reply(200, json!({ "session": session }))
+        }
+        _ => session_reply("sbx_1", "running"),
+    })
+    .await;
+    let sandboxes = client(&api);
+    let sandbox = sandboxes.get("preview").await.unwrap();
+    let session = sandbox.current_session().unwrap();
+
+    let update = session.clone().update_network_policy(github_policy());
+    let info = tokio::spawn(update).await.unwrap().unwrap();
+    let post = api.last();
+    assert_eq!(
+        (post.method.as_str(), post.path.as_str()),
+        ("POST", "/v2/sandboxes/sessions/sbx_1/network-policy")
+    );
+    assert_eq!(
+        (post.query, post.body),
+        (query(&TEAM), github_policy_json())
+    );
+    let policy = custom_info(info.network_policy);
+    assert_eq!(policy.header_rules[0].domain, "api.github.com");
+    assert_eq!(
+        session.info().network_policy,
+        Some(NetworkPolicyInfo::Custom(policy))
+    );
+    // The sandbox's saved policy is untouched; nothing else was sent.
+    assert_eq!(sandbox.info().network_policy, None);
+    assert_eq!(api.requests().len(), 2);
+
+    // An invalid policy sends nothing; a reply about another session is
+    // refused.
+    let err = session
+        .update_network_policy(CustomNetworkPolicy::new().rule("a", NetworkRule::transform([])))
+        .await
+        .unwrap_err();
+    assert!(is_invalid(&err), "{err}");
+    assert_eq!(api.requests().len(), 2);
+    let other = sandboxes.session("sbx_2").await.unwrap();
+    let err = other
+        .update_network_policy(NetworkPolicy::AllowAll)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, Error::UnexpectedResponse(_)), "{err}");
 }
