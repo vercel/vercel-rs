@@ -338,16 +338,16 @@ macro_rules! spec_setters {
 
         /// Lets the sandbox install private npm packages with the team's
         /// Vercel-managed credentials, without a token inside the sandbox.
-        pub fn npm_credentials(mut self, enabled: bool) -> Self {
-            self.spec.npm_credentials = enabled;
+        pub fn npm_credentials(mut self) -> Self {
+            self.spec.npm_credentials = true;
             self
         }
 
         /// Lets code in the sandbox call Vercel AI Gateway as the sandbox's
         /// project, with no API key inside the sandbox. The team must have
         /// AI Gateway enabled.
-        pub fn ai_gateway_credentials(mut self, enabled: bool) -> Self {
-            self.spec.ai_gateway_credentials = enabled;
+        pub fn ai_gateway_credentials(mut self) -> Self {
+            self.spec.ai_gateway_credentials = true;
             self
         }
     };
