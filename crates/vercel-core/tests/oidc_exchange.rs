@@ -132,7 +132,7 @@ async fn exchanges_the_contexts_token_for_an_audience() {
         json!({ "token": "env", "aud": "api://one", "jti": "j1" })
     );
 
-    // Nothing is cached: the same exchange is sent again.
+    // Without the `jti`, it is another exchange.
     oidc.exchange("api://one").await.unwrap();
     assert_eq!(issuer.count(), 2);
     assert_eq!(
@@ -154,6 +154,92 @@ async fn exchanges_the_contexts_token_for_an_audience() {
         .unwrap();
     prefixed.exchange("api://x").await.unwrap();
     assert_eq!(issuer.last().1, "/base/~token");
+}
+
+// @lat: [[tests#vercel-core#OIDC Exchange#Exchanged tokens are reused until they expire]]
+#[tokio::test]
+async fn exchanged_tokens_are_reused_until_they_expire() {
+    let exchanges = AtomicUsize::new(0);
+    let issuer = Issuer::start(move |request| {
+        let n = exchanges.fetch_add(1, Ordering::SeqCst);
+        let token = request.body["token"].as_str().unwrap();
+        let expiry = match token {
+            "no-expiry" => Value::Null,
+            "expired" => json!(1),
+            _ => json!(4102444800u64),
+        };
+        (
+            200,
+            json!({ "token": format!("{token}-{n}"), "expiry": expiry }),
+        )
+    })
+    .await;
+    let ctx = context(&[(OIDC_TOKEN_VAR, "env")]);
+    let oidc = client(&issuer, &ctx);
+
+    let first = oidc.exchange("api://x").jti("j").await.unwrap();
+    assert_eq!(first.expose(), "env-0");
+    let again = oidc.exchange("api://x").jti("j").await.unwrap();
+    assert_eq!(again.expose(), "env-0");
+    assert_eq!(issuer.count(), 1);
+
+    // Derived contexts and other clients built from the context share the
+    // cache, keyed by the token exchanged: another request's token is
+    // exchanged on its own.
+    let same = oidc.with_context(&ctx.with_headers(&HeaderMap::new()));
+    assert_eq!(
+        same.exchange("api://x").jti("j").await.unwrap().expose(),
+        "env-0"
+    );
+    let other = client(&issuer, &ctx).exchange("api://x").jti("j");
+    assert_eq!(other.await.unwrap().expose(), "env-0");
+    let mut headers = HeaderMap::new();
+    headers.insert(OIDC_HEADER, HeaderValue::from_static("request"));
+    let request = oidc.with_context(&ctx.with_headers(&headers));
+    assert_eq!(
+        request.exchange("api://x").jti("j").await.unwrap().expose(),
+        "request-1"
+    );
+    assert_eq!(issuer.count(), 2);
+
+    // Any other audience, `jti` or issuer is another exchange.
+    oidc.exchange("api://y").jti("j").await.unwrap();
+    oidc.exchange("api://x").jti("k").await.unwrap();
+    oidc.exchange("api://x").await.unwrap();
+    let prefixed = OidcClient::builder(&ctx)
+        .oidc_url(format!("{}/base", issuer.url))
+        .build()
+        .unwrap();
+    prefixed.exchange("api://x").jti("j").await.unwrap();
+    assert_eq!(issuer.count(), 6);
+
+    // `skip_cache` exchanges again, and its token replaces the cached one.
+    let fresh = oidc
+        .exchange("api://x")
+        .jti("j")
+        .skip_cache()
+        .await
+        .unwrap();
+    assert_eq!(fresh.expose(), "env-6");
+    let again = oidc.exchange("api://x").jti("j").await.unwrap();
+    assert_eq!(again.expose(), "env-6");
+    assert_eq!(issuer.count(), 7);
+
+    // Another context has its own cache.
+    let ctx2 = context(&[(OIDC_TOKEN_VAR, "env")]);
+    client(&issuer, &ctx2)
+        .exchange("api://x")
+        .jti("j")
+        .await
+        .unwrap();
+    assert_eq!(issuer.count(), 8);
+
+    // Tokens without an expiry, or already expired, are not kept.
+    for token in ["no-expiry", "expired"] {
+        oidc.exchange("api://x").token(token).await.unwrap();
+        oidc.exchange("api://x").token(token).await.unwrap();
+    }
+    assert_eq!(issuer.count(), 12);
 }
 
 // @lat: [[tests#vercel-core#OIDC Exchange#Contexts exchange without a client]]

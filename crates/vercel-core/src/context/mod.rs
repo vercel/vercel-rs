@@ -83,6 +83,8 @@ struct Shared {
     /// `<issuer>/~token`.
     #[cfg(feature = "oidc-exchange")]
     oidc_token_url: Arc<str>,
+    #[cfg(feature = "oidc-exchange")]
+    oidc_cache: crate::oidc::cache::ExchangeCache,
 }
 
 /// The configured pool, or one built with the SDK defaults when first needed.
@@ -200,8 +202,9 @@ impl Context {
     /// [`ExchangeRequest::token`](crate::oidc::ExchangeRequest::token)) for
     /// one with this audience, at the issuer set with
     /// [`ContextBuilder::oidc_url`] (default `https://oidc.vercel.com`). The
-    /// exchanged token expires when the original does. Every call exchanges
-    /// again: nothing is cached.
+    /// exchanged token expires when the original does, and is reused until
+    /// then for the same issuer, token, audience and `jti` by this context
+    /// and the contexts derived from it.
     #[cfg(feature = "oidc-exchange")]
     #[doc(hidden)]
     pub fn exchange_oidc_token(&self, audience: impl Into<String>) -> crate::oidc::ExchangeRequest {
@@ -209,8 +212,13 @@ impl Context {
     }
 
     #[cfg(feature = "oidc-exchange")]
-    pub(crate) fn oidc_token_url(&self) -> &str {
+    pub(crate) fn oidc_token_url(&self) -> &Arc<str> {
         &self.shared.oidc_token_url
+    }
+
+    #[cfg(feature = "oidc-exchange")]
+    pub(crate) fn oidc_cache(&self) -> &crate::oidc::cache::ExchangeCache {
+        &self.shared.oidc_cache
     }
 }
 
@@ -334,6 +342,8 @@ impl ContextBuilder {
                 },
                 #[cfg(feature = "oidc-exchange")]
                 oidc_token_url,
+                #[cfg(feature = "oidc-exchange")]
+                oidc_cache: Default::default(),
             }),
             headers: None,
         })

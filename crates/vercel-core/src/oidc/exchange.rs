@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::future::IntoFuture;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::retry::{self, RetryDecision};
 use crate::token::BoxFuture;
@@ -11,6 +11,8 @@ use http::StatusCode;
 use secrecy::zeroize::Zeroizing;
 use serde::Deserialize;
 use serde::de::Error as _;
+
+use super::cache::Key;
 
 const TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_RESPONSE_BYTES: usize = 64 * 1024;
@@ -26,6 +28,7 @@ pub struct ExchangeRequest {
     audience: String,
     token: Option<Token>,
     jti: Option<String>,
+    skip_cache: bool,
 }
 
 impl fmt::Debug for ExchangeRequest {
@@ -34,6 +37,7 @@ impl fmt::Debug for ExchangeRequest {
             .field("audience", &self.audience)
             .field("token", &self.token)
             .field("jti", &self.jti)
+            .field("skip_cache", &self.skip_cache)
             .finish_non_exhaustive()
     }
 }
@@ -46,6 +50,7 @@ impl ExchangeRequest {
             audience,
             token: None,
             jti: None,
+            skip_cache: false,
         }
     }
 
@@ -58,6 +63,13 @@ impl ExchangeRequest {
     /// The `jti` claim to set on the exchanged token.
     pub fn jti(mut self, jti: impl Into<String>) -> Self {
         self.jti = Some(jti.into());
+        self
+    }
+
+    /// Exchanges again even if a token exchanged earlier for the same inputs
+    /// is still valid; the new one replaces it.
+    pub fn skip_cache(mut self) -> Self {
+        self.skip_cache = true;
         self
     }
 
@@ -76,12 +88,17 @@ impl ExchangeRequest {
     async fn run(self) -> Result<Token> {
         let http = &self.context.http_client()?;
         let user_agent = &crate::http::user_agent("oidc", env!("CARGO_PKG_VERSION"));
-        let (context, given, audience, jti) =
-            (&self.context, &self.token, &self.audience, &self.jti);
+        let (context, given, audience, jti) = (
+            &self.context,
+            &self.token,
+            &self.audience,
+            self.jti.as_deref(),
+        );
         let token_url = self
             .token_url
-            .as_deref()
-            .unwrap_or_else(|| self.context.oidc_token_url());
+            .as_ref()
+            .unwrap_or_else(|| context.oidc_token_url());
+        let (cache, skip_cache) = (context.oidc_cache(), self.skip_cache);
         RetryPolicy::default()
             .run(
                 move |_attempt| async move {
@@ -93,19 +110,28 @@ impl ExchangeRequest {
                             &looked_up
                         }
                     };
+                    let key = Key::new(token_url, token, audience, jti);
+                    if !skip_cache && let Some(exchanged) = cache.get(&key, SystemTime::now()) {
+                        return Ok(exchanged);
+                    }
                     let mut body =
                         BTreeMap::from([("token", token.expose()), ("aud", audience.as_str())]);
                     if let Some(jti) = jti {
                         body.insert("jti", jti);
                     }
                     let request = http
-                        .post(token_url)
+                        .post(&**token_url)
                         .header(http::header::CONTENT_TYPE, "application/json")
                         .header(http::header::ACCEPT, "application/json")
                         .header(http::header::USER_AGENT, user_agent)
                         .timeout(TIMEOUT)
                         .body(serde_json::to_vec(&body).unwrap_or_default());
-                    exchange_once(request).await
+                    let (exchanged, expiry) = exchange_once(request).await?;
+                    let now = SystemTime::now();
+                    if let Some(expires_at) = expiry.filter(|at| *at > now) {
+                        cache.insert(key, &exchanged, expires_at, now);
+                    }
+                    Ok(exchanged)
                 },
                 Failure::decision,
             )
@@ -126,6 +152,9 @@ impl IntoFuture for ExchangeRequest {
 #[derive(Deserialize)]
 struct ExchangeResponse {
     token: String,
+    /// The exchanged token's `exp`, in Unix seconds.
+    #[serde(default)]
+    expiry: serde_json::Value,
 }
 
 enum Failure {
@@ -153,7 +182,9 @@ impl Failure {
     }
 }
 
-async fn exchange_once(request: reqwest::RequestBuilder) -> Result<Token, Failure> {
+async fn exchange_once(
+    request: reqwest::RequestBuilder,
+) -> Result<(Token, Option<SystemTime>), Failure> {
     let transport = |err: reqwest::Error| match retry::is_transient(&err) {
         true => Failure::Retry(Error::Http(err)),
         false => Failure::Stop(Error::Http(err)),
@@ -171,13 +202,17 @@ async fn exchange_once(request: reqwest::RequestBuilder) -> Result<Token, Failur
                 "the OIDC token exchange response is too large",
             )));
         }
-        let ExchangeResponse { token } = serde_json::from_slice(&body).map_err(decode)?;
+        let ExchangeResponse { token, expiry } = serde_json::from_slice(&body).map_err(decode)?;
         if token.is_empty() {
             return Err(decode(serde_json::Error::custom(
                 "the OIDC token exchange response has an empty token",
             )));
         }
-        return Ok(Token::from(token));
+        let expiry = expiry
+            .as_f64()
+            .and_then(|secs| Duration::try_from_secs_f64(secs).ok())
+            .and_then(|secs| UNIX_EPOCH.checked_add(secs));
+        return Ok((Token::from(token), expiry));
     }
     let headers = response.headers();
     let err = Error::from(ApiError::from_parts(status, headers, &body));

@@ -71,8 +71,8 @@ system-proxy = ["reqwest/system-proxy"]
 local-refresh = ["tokio/rt", "tokio/sync", "tokio/process"]
 # Not a stable API: the OIDC token exchange for the Vercel service crates
 # (`Context::exchange_oidc_token`), re-exported for applications by vercel-oidc.
-# No extra dependencies.
-oidc-exchange = []
+# Adds `subtle` (already in the graph via rustls) to compare cached tokens.
+oidc-exchange = ["dep:subtle"]
 
 [dependencies]
 backon.workspace = true
@@ -87,6 +87,7 @@ rustls-native-certs = { workspace = true, optional = true }
 secrecy.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+subtle = { workspace = true, optional = true }
 sync_wrapper.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["fs", "sync", "time"] }

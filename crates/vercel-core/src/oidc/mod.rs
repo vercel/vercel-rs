@@ -3,6 +3,7 @@
 //! `Context::exchange_oidc_token`; vercel-oidc re-exports [`OidcClient`] for
 //! applications. Hidden: not a stable API.
 
+pub(crate) mod cache;
 mod client;
 mod exchange;
 
