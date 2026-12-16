@@ -670,11 +670,13 @@ A status in the reply beats the remembered session's. The last of `network_id` a
 
 Policies the API would refuse fail as `InvalidInput` before sending.
 
-That covers an empty transform list, a match with no dimension, a response status outside 200 to 599, a body with 204, 205 or 304, a header name repeated in any case (in a response or a transform), a proxy-managed header (`connection`, `content-length`, `keep-alive`, `proxy-connection`, `trailer`, `transfer-encoding`, `upgrade`), a body with an empty content type, a `content-type` header beside a body, and a forward URL that is not `https` or has credentials, a query or a fragment.
+That covers an empty transform list, a match with no dimension, a response status outside 200 to 599, a body with 204, 205 or 304, a proxy-managed header (`connection`, `content-length`, `keep-alive`, `proxy-connection`, `trailer`, `transfer-encoding`, `upgrade`), a body with an empty content type, a `content-type` header beside a body, and a forward URL that is not `https` or has credentials, a query or a fragment.
 
 ### Network policies serialize to the wire shape
 
 Allow-all and deny-all are `{mode}`; a custom policy has no `mode`, only `allow` (a domain map of rules with `match`, `transform`, `forwardURL` or `response`) and `subnets` when set. `Debug` hides injected header values.
+
+Header names are lowercased, and one set again in another case replaces the earlier value.
 
 ### Network policies read back in every reported shape
 

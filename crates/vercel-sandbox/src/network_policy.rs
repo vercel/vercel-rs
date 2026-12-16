@@ -37,14 +37,15 @@
 //!
 //! # Applying a policy
 //!
-//! `.network_policy(..)` on create, fork, get-or-create and update sets the
-//! sandbox's saved policy, which later sessions start with;
+//! `.network_policy(..)` on create, fork and update sets the sandbox's saved
+//! policy, which later sessions start with, and so does get-or-create when it
+//! creates the sandbox; when it finds one, the policy is not applied.
 //! [`Sandbox::update`](crate::Sandbox::update) also applies it to the running
 //! session. [`Session::update_network_policy`](crate::Session::update_network_policy)
 //! changes one running session, and the API saves that policy too.
 //!
 //! Most policies the API refuses cannot be built. The rest, such as a
-//! non-HTTPS forward URL or a repeated header name, fail as
+//! non-HTTPS forward URL or a proxy-managed response header, fail as
 //! [`Error::InvalidInput`] when sent, before any request.
 //!
 //! # Reading a policy back
@@ -228,7 +229,8 @@ impl NetworkRule {
     }
 }
 
-/// Headers to set on a request. `Debug` prints only their names, since the
+/// Headers to set on a request. Names are lowercased, so setting one again
+/// in any case replaces it. `Debug` prints only their names, since the
 /// values are often credentials.
 #[derive(Clone, Default, PartialEq, Eq)]
 #[must_use]
@@ -244,7 +246,8 @@ impl HeaderTransform {
 
     /// Sets the header `name` to `value`. May be repeated.
     pub fn header(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
-        self.headers.insert(name.into(), value.into());
+        self.headers
+            .insert(name.into().to_ascii_lowercase(), value.into());
         self
     }
 
@@ -254,8 +257,11 @@ impl HeaderTransform {
         K: Into<String>,
         V: Into<String>,
     {
-        self.headers
-            .extend(headers.into_iter().map(|(k, v)| (k.into(), v.into())));
+        self.headers.extend(
+            headers
+                .into_iter()
+                .map(|(k, v)| (k.into().to_ascii_lowercase(), v.into())),
+        );
         self
     }
 }
@@ -271,10 +277,10 @@ impl fmt::Debug for HeaderTransform {
 /// A response the proxy sends without contacting the origin.
 ///
 /// The status must be between 200 and 599. A body is not allowed with 204,
-/// 205 or 304 and needs a nonempty content type, and headers cannot repeat a
-/// name (in any case) or set `connection`, `content-length`, `keep-alive`,
-/// `proxy-connection`, `trailer`, `transfer-encoding` or `upgrade`, which
-/// the proxy manages.
+/// 205 or 304 and needs a nonempty content type. Header names are
+/// lowercased, so setting one again in any case replaces it. Headers cannot
+/// set `connection`, `content-length`, `keep-alive`, `proxy-connection`,
+/// `trailer`, `transfer-encoding` or `upgrade`, which the proxy manages.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[must_use]
 pub struct ProxyResponse {
@@ -295,7 +301,8 @@ impl ProxyResponse {
 
     /// Sets the header `name` to `value`. May be repeated.
     pub fn header(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
-        self.headers.insert(name.into(), value.into());
+        self.headers
+            .insert(name.into().to_ascii_lowercase(), value.into());
         self
     }
 
@@ -646,7 +653,6 @@ fn rule_json(domain: &str, rule: &NetworkRule) -> Result<Value> {
         Action::Transform(transforms) => {
             let mut wire = Vec::with_capacity(transforms.len());
             for transform in transforms {
-                header_names(&transform.headers).map_err(invalid)?;
                 let mut json = Map::new();
                 if !transform.headers.is_empty() {
                     json.insert("headers".into(), string_map(&transform.headers));
@@ -664,20 +670,6 @@ fn rule_json(domain: &str, rule: &NetworkRule) -> Result<Value> {
         }
     }
     Ok(Value::Object(json))
-}
-
-/// The header names, lowercased; HTTP names are case-insensitive, so two
-/// that differ only in case are refused.
-fn header_names(headers: &BTreeMap<String, String>) -> Result<Vec<String>, &'static str> {
-    let mut names: Vec<String> = Vec::new();
-    for name in headers.keys() {
-        let name = name.to_ascii_lowercase();
-        if names.contains(&name) {
-            return Err("repeats a header name");
-        }
-        names.push(name);
-    }
-    Ok(names)
 }
 
 fn check_forward_url(url: &str) -> Result<(), &'static str> {
@@ -708,7 +700,7 @@ fn response_json(response: &ProxyResponse) -> Result<Value, &'static str> {
     {
         return Err("has a response body, which status 204, 205 and 304 do not allow");
     }
-    for name in header_names(&response.headers)? {
+    for name in response.headers.keys() {
         if PROXY_MANAGED_HEADERS.contains(&name.as_str()) {
             return Err("sets a response header the proxy manages");
         }
@@ -975,7 +967,6 @@ mod tests {
             NetworkRule::forward("https://user:pw@p/"),
             NetworkRule::forward("https://p/?q=1"),
             NetworkRule::forward("https://p/#f"),
-            NetworkRule::inject_headers([("Authorization", "a"), ("authorization", "b")]),
             respond(
                 ProxyResponse::new(StatusCode::FORBIDDEN)
                     .header("Content-Type", "text/html")
@@ -986,11 +977,6 @@ mod tests {
             respond(ProxyResponse::new(StatusCode::NO_CONTENT).body("text/plain", "x")),
             respond(ProxyResponse::new(StatusCode::RESET_CONTENT).body("text/plain", "")),
             respond(ProxyResponse::new(StatusCode::NOT_MODIFIED).body("text/plain", "x")),
-            respond(
-                ProxyResponse::new(StatusCode::FORBIDDEN)
-                    .header("X-A", "1")
-                    .header("x-a", "2"),
-            ),
             respond(ProxyResponse::new(StatusCode::FORBIDDEN).header("Content-Length", "0")),
             respond(ProxyResponse::new(StatusCode::FORBIDDEN).header("connection", "close")),
             respond(ProxyResponse::new(StatusCode::OK).header("Transfer-Encoding", "chunked")),
@@ -1062,7 +1048,7 @@ mod tests {
             )
             .rule(
                 "api.example.com",
-                NetworkRule::inject_headers([("X-Fallback", "fallback")]),
+                NetworkRule::inject_headers([("X-Fallback", "old"), ("x-fallback", "fallback")]),
             )
             .rule(
                 "api.example.com",
@@ -1095,17 +1081,17 @@ mod tests {
                         {
                             "match": matched,
                             "transform": [
-                                { "headers": { "Authorization": "Bearer secret", "X-Trace": "one" } },
-                                { "headers": { "X-Trace": "two" } },
+                                { "headers": { "authorization": "Bearer secret", "x-trace": "one" } },
+                                { "headers": { "x-trace": "two" } },
                             ],
                         },
                         { "match": matched, "forwardURL": "https://forward-proxy.internal/ingress/" },
-                        { "transform": [{ "headers": { "X-Fallback": "fallback" } }] },
+                        { "transform": [{ "headers": { "x-fallback": "fallback" } }] },
                         {
                             "match": matched,
                             "response": {
                                 "statusCode": 403,
-                                "headers": { "X-Policy": "blocked" },
+                                "headers": { "x-policy": "blocked" },
                                 "body": r#"{"error":"forbidden"}"#,
                                 "contentType": "application/json",
                             },
@@ -1124,7 +1110,7 @@ mod tests {
         // Injected header values are secrets.
         let debug = format!("{policy:?}");
         assert!(
-            debug.contains("Authorization") && !debug.contains("Bearer secret"),
+            debug.contains("authorization") && !debug.contains("Bearer secret"),
             "{debug}"
         );
     }
