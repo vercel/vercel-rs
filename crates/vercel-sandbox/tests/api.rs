@@ -4318,6 +4318,7 @@ async fn users_are_looked_up_once_per_session() {
     let alice = sandbox.user("alice").unwrap();
     alice.command("ls").status().await.unwrap();
     alice.fs().remove_file("x").await.unwrap();
+    assert_eq!(alice.home_dir().await.unwrap(), "/home/alice");
     let commands: Vec<_> = api.requests()[1..]
         .iter()
         .map(|r| r.body["command"].as_str().unwrap().to_owned())
@@ -4362,11 +4363,12 @@ async fn users_are_looked_up_once_per_session() {
     assert!(missing(dave.command("ls").spawn().await.unwrap_err()));
     assert!(missing(dave.fs().read("f").await.unwrap_err()));
     assert!(missing(dave.fs().write("f", "x").await.unwrap_err()));
+    assert!(missing(dave.home_dir().await.unwrap_err()));
     let sent: Vec<_> = api.requests()[before..]
         .iter()
         .map(|r| r.body["command"].clone())
         .collect();
-    assert_eq!(sent, vec![json!("getent"); 4]);
+    assert_eq!(sent, vec![json!("getent"); 5]);
 }
 
 // @lat: [[tests#vercel-sandbox#A user's staged upload is removed if never placed]]

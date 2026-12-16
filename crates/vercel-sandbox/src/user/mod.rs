@@ -51,7 +51,7 @@ const GIVEN: &str = "VERCEL_SANDBOX_USER_";
 ///
 /// The account is looked up with `getent passwd` before the first call in
 /// each session, so that call takes one more request; a missing account is
-/// [`Error::NoSuchUser`]. A working directory the account cannot enter
+/// [`Error::NoSuchUser`]. [`home_dir`](User::home_dir) gives the home found. A working directory the account cannot enter
 /// fails the command with exit status 1 and the reason on its stderr, as
 /// `cd` would; without one, a home it cannot enter runs the command in
 /// `/`, as `sudo -u` does.
@@ -71,6 +71,17 @@ impl User {
     /// The account's name.
     pub fn name(&self) -> &str {
         self.target.user().unwrap_or_default()
+    }
+
+    /// The account's home, as `getent passwd` gives it in the current
+    /// session: looked up first unless an earlier call in that session
+    /// already did. A missing account is [`Error::NoSuchUser`].
+    pub fn home_dir(&self) -> impl Future<Output = Result<String>> + Send + 'static + use<> {
+        let target = self.target.clone();
+        async move {
+            target.with_session(|_| async { Ok(()) }).await?;
+            Ok(target.home().unwrap_or_default())
+        }
     }
 
     /// A command running `program` as the account, to configure and run as
