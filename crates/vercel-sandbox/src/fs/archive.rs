@@ -32,6 +32,18 @@ pub(crate) struct Entry {
     pub(crate) data: Source<Error>,
 }
 
+impl Entry {
+    /// An empty directory, written as `name` with a trailing slash.
+    pub(crate) fn dir(name: &str, mode: u32) -> Self {
+        Self {
+            name: format!("{name}/"),
+            mode,
+            size: 0,
+            data: Box::pin(futures_util::stream::empty()),
+        }
+    }
+}
+
 /// A tar archive written through gzip, its output taken as it is produced.
 pub(crate) struct Encoder {
     gzip: GzEncoder<Vec<u8>>,
@@ -50,7 +62,8 @@ impl Encoder {
         }
     }
 
-    /// Starts a regular file of `size` bytes named `name`.
+    /// Starts a regular file of `size` bytes named `name`, or a directory if
+    /// `name` ends with a slash.
     pub(crate) fn start(&mut self, name: &str, mode: u32, size: u64) {
         let header = header(name, mode, size);
         self.compress(&header);
@@ -97,7 +110,7 @@ impl Encoder {
     }
 }
 
-/// A ustar header for a regular file, after a PAX header for a name or size
+/// A ustar header for a regular file or a directory, after a PAX header for a name or size
 /// that ustar cannot hold, as Python's `tarfile` writes in PAX format: owned
 /// by root, with a modification time of 0.
 fn header(name: &str, mode: u32, size: u64) -> Vec<u8> {
@@ -120,7 +133,8 @@ fn header(name: &str, mode: u32, size: u64) -> Vec<u8> {
         out.extend(records);
         out.resize(out.len() + padding, 0);
     }
-    out.extend(ustar(name, mode, size.min(MAX_USTAR_SIZE), b'0'));
+    let kind = if name.ends_with('/') { b'5' } else { b'0' };
+    out.extend(ustar(name, mode, size.min(MAX_USTAR_SIZE), kind));
     out
 }
 
@@ -339,6 +353,7 @@ mod tests {
                 size: 2,
                 data: data(b"hi"),
             },
+            Entry::dir("d", 0o700),
         ])
         .await
         .unwrap();
@@ -377,9 +392,16 @@ mod tests {
 
         let file = &tar[4 * BLOCK..5 * BLOCK];
         assert_eq!(field(file, 100..108), "0000755");
+        assert_eq!(file[156], b'0');
         assert_eq!(&tar[5 * BLOCK..5 * BLOCK + 2], b"hi");
-        assert_eq!(tar.len(), 8 * BLOCK);
-        assert!(tar[6 * BLOCK..].iter().all(|&b| b == 0));
+
+        let dir = &tar[6 * BLOCK..7 * BLOCK];
+        assert_eq!(field(dir, 0..100), "d/");
+        assert_eq!(field(dir, 100..108), "0000700");
+        assert_eq!(field(dir, 124..136), "00000000000");
+        assert_eq!(dir[156], b'5');
+        assert_eq!(tar.len(), 9 * BLOCK);
+        assert!(tar[7 * BLOCK..].iter().all(|&b| b == 0));
     }
 
     // @lat: [[tests#vercel-sandbox#Archive entries must match their size]]

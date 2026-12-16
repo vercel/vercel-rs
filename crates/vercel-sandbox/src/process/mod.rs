@@ -9,7 +9,7 @@ mod stdin;
 mod stdio;
 mod types;
 
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use http::Method;
 
@@ -30,11 +30,45 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 /// Where commands run: the sandbox's current session, resuming it if it has
-/// stopped, or one pinned session.
+/// stopped, or one pinned session; as the default account, or as the named
+/// one ([`User`](crate::User)).
 #[derive(Clone, Debug)]
 pub(crate) enum Target {
     Sandbox(Sandbox),
     Session(Session),
+    User(Box<Target>, Arc<Account>),
+}
+
+/// The account a [`Target::User`] runs as, and its home as looked up in the
+/// last session it was used in.
+#[derive(Debug)]
+pub(crate) struct Account {
+    pub(crate) name: String,
+    /// The session and the home found in it.
+    home: Mutex<Option<(String, String)>>,
+}
+
+impl Account {
+    pub(crate) fn new(name: String) -> Self {
+        Self {
+            name,
+            home: Mutex::new(None),
+        }
+    }
+
+    /// Looks the account up in `session` unless it already was: a missing
+    /// one is [`Error::NoSuchUser`].
+    async fn resolve(&self, target: &Target, session: String) -> Result<()> {
+        if lock(&self.home)
+            .as_ref()
+            .is_some_and(|(seen, _)| *seen == session)
+        {
+            return Ok(());
+        }
+        let home = crate::user::home(target, &self.name, session.clone()).await?;
+        *lock(&self.home) = Some((session, home));
+        Ok(())
+    }
 }
 
 impl Target {
@@ -42,6 +76,23 @@ impl Target {
         match self {
             Self::Sandbox(sandbox) => sandbox.client(),
             Self::Session(session) => session.client(),
+            Self::User(target, _) => target.client(),
+        }
+    }
+
+    /// The account commands run as, if not the default one.
+    pub(crate) fn user(&self) -> Option<&str> {
+        match self {
+            Self::User(_, account) => Some(&account.name),
+            _ => None,
+        }
+    }
+
+    /// The account's home, once it has been looked up.
+    pub(crate) fn home(&self) -> Option<String> {
+        match self {
+            Self::User(_, account) => lock(&account.home).as_ref().map(|(_, home)| home.clone()),
+            _ => None,
         }
     }
 
@@ -55,14 +106,37 @@ impl Target {
                 info.session.and_then(|session| session.cwd).or(info.cwd)
             }
             Self::Session(session) => session.info().cwd,
+            Self::User(target, _) => target.cwd(),
         }
     }
 
     /// Runs `op` on the target's session:
     /// - a `Sandbox` target: on its current session, or a resumed one, with
     ///   [`Sandbox::with_session`];
-    /// - a `Session` target: on that session.
+    /// - a `Session` target: on that session;
+    /// - a `User` target: as its inner one, once the account has been
+    ///   looked up in the session.
     pub(crate) async fn with_session<T, F, Fut>(&self, op: F) -> Result<T>
+    where
+        F: Fn(String) -> Fut,
+        Fut: Future<Output = Result<T>>,
+    {
+        match self {
+            Self::User(target, account) => {
+                let op = &op;
+                let resolved = move |session: String| async move {
+                    account.resolve(target, session.clone()).await?;
+                    op(session).await
+                };
+                target.in_session(resolved).await
+            }
+            _ => self.in_session(op).await,
+        }
+    }
+
+    /// [`with_session`](Self::with_session) without looking accounts up,
+    /// which would nest a new closure type at each level.
+    async fn in_session<T, F, Fut>(&self, op: F) -> Result<T>
     where
         F: Fn(String) -> Fut,
         Fut: Future<Output = Result<T>>,
@@ -70,6 +144,7 @@ impl Target {
         match self {
             Self::Sandbox(sandbox) => sandbox.with_session(op).await,
             Self::Session(session) => op(session.id().to_owned()).await,
+            Self::User(target, _) => Box::pin(target.in_session(op)).await,
         }
     }
 }

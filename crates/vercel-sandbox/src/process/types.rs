@@ -15,7 +15,8 @@ pub struct CommandInfo {
     pub name: String,
     /// Its arguments, not including the program.
     pub args: Vec<String>,
-    /// The directory it runs in.
+    /// The directory it runs in. For a [`User`](crate::User)'s command, as
+    /// it was resolved against the account's home, such as `/home/alice/proj`.
     pub cwd: String,
     /// The session it runs in.
     pub session_id: String,
@@ -243,12 +244,18 @@ impl From<WireCommand> for CommandInfo {
     fn from(wire: WireCommand) -> Self {
         let mut wire_argv = vec![wire.name];
         wire_argv.extend(wire.args);
-        let (name, args) = unwrap_sudo(&wire_argv);
+        let (name, args, cwd) = match crate::user::unwrap(&wire_argv[0], &wire_argv[1..]) {
+            Some(given) => (given.name, given.args, given.cwd),
+            None => {
+                let (name, args) = unwrap_sudo(&wire_argv);
+                (name, args, wire.cwd)
+            }
+        };
         Self {
             id: wire.id,
             name,
             args,
-            cwd: wire.cwd,
+            cwd,
             session_id: wire.session_id,
             started_at: UNIX_EPOCH
                 .checked_add(Duration::from_millis(wire.started_at))

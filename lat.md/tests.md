@@ -864,6 +864,8 @@ An abandoned write's failure is returned by the next call.
 
 The archive encoder writes ustar headers (mode, uid and gid 0, mtime 0, checksum) with 512-byte padding and two zero blocks, and a PAX `path` record that counts its own length for a long or non-ASCII name.
 
+A directory entry is typeflag `5`, named with a trailing slash.
+
 ### A large chunk is compressed a piece at a time
 
 A single 1 MiB chunk of file data is compressed one 64 KiB piece per poll, so output starts before most of it is read and no poll compresses it all.
@@ -933,3 +935,33 @@ A missing path is `is_not_found`; `DirectoryNotEmpty` and `NotADirectory` are to
 ### File futures are Send and static
 
 `Fs`, `File` and `WriteFiles` are `Send + Sync + 'static`, and every file future runs on `tokio::spawn` after its handle and arguments are dropped.
+
+### User commands run through the helper
+
+A `User`'s command is sent as `python3 -I -S -c <run.py> run <user> <cwd> <program> <args…>` with `sudo: true`: its directory goes in the arguments, not `cwd`, and the account variables it sets are renamed so `sudo` keeps them.
+
+`sudo(true)` sends a plain `sudo` command under `setpriv`, and exit 2 is the program's status. Bad names are refused unsent, and listed commands unwrap to the program and its absolute `cwd`.
+
+### Users are looked up once per session
+
+A `User`'s first call in a session runs `getent passwd` first, unprivileged, and later calls skip it until a resume brings a new session, where it runs again.
+
+`home_dir()` returns the home found, sending nothing more. A missing account is `NoSuchUser` from `output()`, `spawn()`, reads, writes and `home_dir()`, each sending only the lookup.
+
+### Users are created with useradd
+
+`create_user` runs `useradd --create-home --user-group --shell /bin/bash -- <name>` with `sudo` under `LC_ALL=C`; another failure is `Error::Fs` with `useradd`'s message.
+
+Exit 9 is `UserExists` only if `getent` then finds the account; for a group of that name it is `Error::Fs`.
+
+### User file calls run as the user
+
+Reads run `cat`, directories `mkdir` and other calls their usual command, all through the helper and with a `with_current_dir` directory as its `cwd`; a missing file is `is_not_found`.
+
+A write's archive leads with its staging directory at mode `0o700`.
+
+Writes upload the archive to a new `/tmp/vercel-upload-…` directory, then run the helper's `place` with the destinations, resolved against the home and normalised, in the same session; `/` is refused before sending; a refused destination is `PermissionDenied`. `open` spawns `cat`, streams its output, and fails there for a missing file.
+
+### A user's staged upload is removed if never placed
+
+When the upload fails, or the `place` request fails before the helper runs, the next request is `sudo rm -rf -- <staging>` for the directory the archive named.
