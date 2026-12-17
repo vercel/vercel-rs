@@ -56,7 +56,7 @@ CI runs third-party code with access to our repository, so workflows are hardene
 - Actions are pinned to full commit SHAs with the release as a comment (`actions/checkout@<sha> # v7.0.1`). Tags are mutable: during review, `actions/checkout@v4` and `Swatinem/rust-cache@v2` resolved to different commits than a scan a short while earlier. Resolve SHAs from release tags (dereference annotated tags) and read the release notes before bumping.
 - Checkouts use `persist-credentials: false`, so the job token never lands in `.git/config` where later steps or artifacts could read it.
 - Least-privilege `permissions: contents: read`, widened per job only where a write is needed ([[releases#Repository Setup#Workflow Token]]); untrusted `${{ ... }}` values (PR titles, branch names) reach `run:` only through `env:`. Container images run by workflows are pinned by digest.
-- The privileged release workflow uses successful main CI events or explicit retries; it validates main ancestry and CI success before running on a selected commit. It consumes no upstream artifacts or untrusted PR code. The one workflow_run audit suppression documents this boundary ([[releases#Repository Setup]]).
+- The privileged release workflow runs on pushes to main or explicit retries; it validates main ancestry and waits for CI success before publishing a selected commit. It consumes no upstream artifacts or untrusted PR code ([[releases#Repository Setup]]).
 - The `zizmor` job runs zizmor's online audits (impostor commits, known-vulnerable actions, stale pins) and fails on any finding; the workflow is clean even under the `pedantic` persona.
 - Dependency scanning: Socket and the Vercel security review run on every PR; osv-scanner over `Cargo.lock` reported no known vulnerabilities.
 
