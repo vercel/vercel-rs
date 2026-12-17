@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Move OIDC token exchange into vercel-core ([#63](https://github.com/vercel/vercel-rs/pull/63))
 - Remove the blocking API; document calling the SDK from sync code ([#38](https://github.com/vercel/vercel-rs/pull/38)) (**breaking**)
+  `vercel_core::blocking` and the `blocking` feature are removed. From synchronous code, run the async API on a tokio runtime, as shown in [skills/vercel-rs-blocking](https://github.com/vercel/vercel-rs/blob/main/skills/vercel-rs-blocking/SKILL.md).
 - Mint OIDC tokens by invoking CLI (feature local-refresh) ([#23](https://github.com/vercel/vercel-rs/pull/23))
 - Drop `OidcTokenRequest::expiration_buffer`; re-read the token file every 5 minutes ([#28](https://github.com/vercel/vercel-rs/pull/28)) (**breaking**)
   `OidcTokenRequest::expiration_buffer` is removed. Check

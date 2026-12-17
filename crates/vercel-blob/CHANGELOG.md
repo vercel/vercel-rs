@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - Remove the blocking API; document calling the SDK from sync code ([#38](https://github.com/vercel/vercel-rs/pull/38)) (**breaking**)
+  `vercel_blob::blocking` and the `blocking` feature are removed. From synchronous code, run the async API on a tokio runtime, as shown in [skills/vercel-rs-blocking](https://github.com/vercel/vercel-rs/blob/main/skills/vercel-rs-blocking/SKILL.md).
 - Authenticate with Vercel OIDC through credentials providers ([#21](https://github.com/vercel/vercel-rs/pull/21)) (**breaking**)
   without credentials, `BlobClient::new` / `build` no longer fail; the first request fails with missing credentials instead, as in the other SDKs.
 
