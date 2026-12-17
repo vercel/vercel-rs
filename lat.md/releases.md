@@ -14,13 +14,13 @@ Publishable packages are discovered from Cargo metadata: `publish = false` exclu
 
 Publishing remains opt-in until maintainers configure credentials, branch protection and crate ownership; the operational checklist lives in `CONTRIBUTING.md`.
 
-The repository variable `RELEASE_ENABLED` controls automation. Publication alone receives the crates.io credential from the `crates-io` environment.
+The repository variable `RELEASE_ENABLED` controls automation. Publication uses crates.io trusted publishing from the `crates-io` environment; no crates.io token is stored.
 
 ### Workflow Token
 
 Both release jobs use the workflow's own `GITHUB_TOKEN`, so the repository stores no GitHub credential to rotate or leak.
 
-- The workflow default stays `contents: read`. Preparation gets `contents`/`pull-requests: write` for the release branch and PR. Publication gets `contents: write` for tags and releases, plus `pull-requests: read` for `release_always`.
+- The workflow default stays `contents: read`. Preparation gets `contents`/`pull-requests: write` for the release branch and PR. Publication gets `contents: write` for tags and releases, `pull-requests: read` for `release_always`, and `id-token: write` for trusted publishing.
 - release-plz commits through GitHub's API, so release-branch commits are verified under the org's signed-commit rule.
 - GitHub starts no workflows for events caused by this token, so opening or updating the release PR runs no CI. CI also listens for `edited`, and the required acknowledgment is an edit: ticking the [[pr-policy-tests#Release Acknowledgment]] box runs every check on the current head. After a tool update, re-tick (or close and reopen) for fresh checks.
 - Tags and releases it creates trigger nothing either; no workflow depends on them.
@@ -29,7 +29,7 @@ Both release jobs use the workflow's own `GITHUB_TOKEN`, so the repository store
 
 The Blob SDK publishes as `vercel-blob`, matching its directory and its `vercel_blob` import path; the core crate publishes as `vercel-core`.
 
-`vercel_blob` used to be another project's crate (lancedb/lance), which briefly pushed us to an interim `vercel-blob-rs`. It was deleted from crates.io, so both names start without foreign history, and the first release is `0.1.0-alpha.1`. The crates.io token is scoped to these two names; the first upload claims them.
+`vercel_blob` used to be another project's crate (lancedb/lance), which briefly pushed us to an interim `vercel-blob-rs`. It was deleted from crates.io, so both names start without foreign history, and the first release is `0.1.0-alpha.1`. vercel-drives, vercel-sandbox and vercel-oidc publish under their directory names too. Names for planned crates are claimed early with `0.0.0` placeholders, since crates.io cannot create a crate through trusted publishing.
 
 ## Experimental Notice
 
@@ -56,7 +56,7 @@ Developers merge ordinary PRs; release-plz maintains a release candidate and a m
 
 Each crate's `CHANGELOG.md` (also its GitHub release text) lists only changes that matter to that crate's users; `release-plz.toml`'s `[changelog]` encodes the rules.
 
-- A crate's first release (not yet on crates.io, so the template's `previous` is unset) says "Initial release." Its development history is not a change for users, including `!` commits from before anything shipped.
+- A crate's first release (nothing on crates.io, or only the `0.0.0` name placeholder) says "Initial release." Its development history is not a change for users, including `!` commits from before anything shipped.
 - Later releases keep a commit only if its scope names this crate (`blob` → `vercel-blob`, per [[standards#Commits And Branches]]) or it has no scope; release-plz alone would list every commit touching the crate's files. A crate left with nothing says it was released to keep the workspace version aligned.
 - `ci`, `test`, `style`, `build` and `refactor` commits and release-plz's own `chore: release` commits are skipped, except breaking ones (`protect_breaking_commits`). The rest are grouped Added, Fixed, Performance, Documentation, Other.
 - A breaking entry carries the first paragraph of its `BREAKING CHANGE:` footer as the migration note, which drops GitHub's squash commit list after it.

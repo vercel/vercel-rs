@@ -4,9 +4,9 @@ vercel-rs is a Cargo workspace of small, focused SDK crates for Vercel services.
 
 ## Scope
 
-The first milestone ships only Vercel Blob: [[architecture#Crates#vercel-core]], [[architecture#Crates#vercel-blob]] and the [[architecture#Crates#vercel facade]]. [[architecture#Crates#vercel-oidc]] (OIDC token exchange) is in the workspace but not yet published.
+Published crates: [[architecture#Crates#vercel-core]], [[architecture#Crates#vercel-blob]], [[architecture#Crates#vercel-drives]], [[architecture#Crates#vercel-sandbox]] and [[architecture#Crates#vercel-oidc]]. [[architecture#Crates#vercel-cache]] and the [[architecture#Crates#vercel facade]] are in the workspace but not yet published.
 
-Other Vercel services offered by other-language SDKs (functions, projects/deployments API, sandbox, queue, workflow, connect) are deferred. Every SDK client is configured from one shared [[architecture#Crates#vercel-core#Context]]: the environment snapshot, the connection pool, the request being handled and the OIDC token they lead to. OIDC token verification is deferred. vercel-drives manages Drives ([[drives]]), the persistent filesystems sandboxes mount. Blob uses the context's OIDC token with `BLOB_STORE_ID`, or a read-write token ([[blob#Authentication]]).
+Other Vercel services offered by other-language SDKs (functions, projects/deployments API, queue, workflow, connect) are deferred. Every SDK client is configured from one shared [[architecture#Crates#vercel-core#Context]]: the environment snapshot, the connection pool, the request being handled and the OIDC token they lead to. OIDC token verification is deferred. vercel-drives manages Drives ([[drives]]), the persistent filesystems sandboxes mount. Blob uses the context's OIDC token with `BLOB_STORE_ID`, or a read-write token ([[blob#Authentication]]).
 
 vercel-cache reads and writes [[runtime-cache]] entries, configured by the platform's environment.
 
@@ -190,7 +190,7 @@ The Vercel Drives SDK, behaviour in [[drives]]. It lives in `crates/vercel-drive
 - `ops`: one request builder per operation (`get`, `get_or_create`, `fork`, `delete`, `list`), each with `send()` and `IntoFuture`; `pages` names the `ListPages` and `ListDrives` streams, aliases of core's ([[architecture#Crates#vercel-core]]).
 - `credentials`: `DriveCredentials` and their providers, aliases and re-exports of core's [[architecture#Crates#vercel-core#Project Credentials]] ([[drives#Authentication]]). `types`: `Drive`, `GetOrCreateDrive`, `ListPage`, `SortBy`/`SortOrder`, `DriveMount`/`MountMode`; core's `Region` is re-exported. `error`: one `Error` enum.
 
-It is a crate of its own, not part of the sandbox crate, as in vercel-py and TypeScript: Drives are managed without a sandbox, and vercel-sandbox depends on it for mounts. Example: `manage`. It has `publish = false` until the crates.io token covers its name.
+It is a crate of its own, not part of the sandbox crate, as in vercel-py and TypeScript: Drives are managed without a sandbox, and vercel-sandbox depends on it for mounts. Example: `manage`.
 
 ### vercel-sandbox
 
@@ -205,13 +205,13 @@ The Vercel Sandbox SDK, behaviour and plan in [[sandbox]]. It lives in `crates/v
 - `network_policy` (public module): policy inputs, their checks, serialization and readback decoding ([[sandbox#Rust Design#Network Policy]]).
 - `mounts`: validates and serializes Drive mounts. `types`: `SandboxInfo`, `SessionInfo`, `Status`, `StopReason`, `Route`, `Mount`, `Source`/`GitSource`, `SortBy`/`SortOrder`. `error`: one `Error` enum.
 
-It takes vercel-core's [[crates/vercel-core/src/region.rs#Region]], re-exported as `vercel_sandbox::Region`. It depends on vercel-drives for [[crates/vercel-drives/src/types.rs#DriveMount]], and re-exports that crate as `vercel_sandbox::vercel_drives` rather than its items. `request`'s retry classifier and bounded read duplicate vercel-drives'; they move to core when a third crate needs them. There is no blocking mirror ([[runtime#Synchronous Callers]]), and it has `publish = false`.
+It takes vercel-core's [[crates/vercel-core/src/region.rs#Region]], re-exported as `vercel_sandbox::Region`. It depends on vercel-drives for [[crates/vercel-drives/src/types.rs#DriveMount]], and re-exports that crate as `vercel_sandbox::vercel_drives` rather than its items. `request`'s retry classifier and bounded read duplicate vercel-drives'; they move to core when a third crate needs them. There is no blocking mirror ([[runtime#Synchronous Callers]]).
 
 ### vercel-oidc
 
 Vercel OIDC for applications: a thin wrapper re-exporting vercel-core's `oidc` module with feature `oidc-exchange` on; behaviour follows [[oidc]].
 
-It lives in `crates/vercel-oidc` and is imported as `vercel_oidc`. It has no logic of its own: the exchange is in core so service crates that need a token for their own audience can use it, and no service crate depends on vercel-oidc. It has `publish = false` until the crates.io token covers the name.
+It lives in `crates/vercel-oidc` and is imported as `vercel_oidc`. It has no logic of its own: the exchange is in core so service crates that need a token for their own audience can use it, and no service crate depends on vercel-oidc.
 
 ### vercel-cache
 
@@ -227,7 +227,7 @@ It depends on `sha2` (RustCrypto, pure Rust) for key hashing: the TLS provider's
 
 The `vercel` crate re-exports service crates behind cargo features (`blob`, default, `cache`, `drives`, `oidc` and `sandbox`), so users can depend on one crate and pick services.
 
-It currently has `publish = false`: initial [[releases]] ship only vercel-core and vercel-blob. The facade remains available inside the workspace until its publication is explicitly enabled.
+It currently has `publish = false`: [[releases]] ship vercel-core, vercel-blob, vercel-drives, vercel-sandbox and vercel-oidc. The facade remains available inside the workspace until its publication is explicitly enabled.
 
 It contains no logic of its own: `vercel::blob` is `vercel_blob`, `vercel::drives` is `vercel_drives`, `vercel::oidc` is `vercel_oidc`, `vercel::cache` is `vercel_cache` and `vercel::core` is `vercel_core`. TLS, compression and protocol features are forwarded to vercel-core.
 

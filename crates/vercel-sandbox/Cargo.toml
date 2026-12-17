@@ -10,8 +10,6 @@ homepage.workspace = true
 authors.workspace = true
 keywords = ["vercel", "sdk", "sandbox", "microvm"]
 categories.workspace = true
-# Not published yet: the crates.io token is scoped to the published crates.
-publish = false
 
 [features]
 default = ["rustls-aws-lc-rs", "native-roots", "webpki-roots", "compression"]

@@ -49,7 +49,8 @@ commit_parsers = [
     { message = ".*", group = "<!-- 9 -->Other" },
 ]
 # One release of one crate (lat.md/releases.md#Changelogs):
-# - a crate's first release (nothing on crates.io yet) is "Initial release";
+# - a crate's first release (nothing on crates.io yet, or only the 0.0.0 name
+#   placeholder) is "Initial release";
 #   its pre-release development history is not a change for users.
 # - later releases list only commits for this crate: a scope names a crate
 #   without its `vercel-` prefix (`fix(blob): ...`), so `blob` commits stay out
@@ -57,8 +58,10 @@ commit_parsers = [
 # - a migration note is the first paragraph of the `BREAKING CHANGE:` footer,
 #   which drops GitHub's squash commit list after it.
 body = """
-## [{{ version }}]({{ release_link }}) - {{ timestamp | date(format="%Y-%m-%d") }}
-{%- if not previous or not previous.version %}
+{%- set first = not previous or not previous.version or previous.version == "0.0.0" %}
+{%- if first %}{% set link = "https://github.com/vercel/vercel-rs/releases/tag/" ~ package ~ "-v" ~ version %}{% else %}{% set link = release_link %}{% endif -%}
+## [{{ version }}]({{ link }}) - {{ timestamp | date(format="%Y-%m-%d") }}
+{%- if first %}
 
 Initial release.
 {%- else %}
