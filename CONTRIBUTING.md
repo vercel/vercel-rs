@@ -26,10 +26,10 @@ No system libraries (OpenSSL etc.) are needed, and none may be added.
 
 Your ordinary release flow is:
 
-1. Merge code PRs as usual. After successful main CI, the Release workflow prepares or updates a release PR (authored by `github-actions[bot]`) for changes to packaged files.
+1. Merge code PRs as usual. On each push to main, the Release workflow prepares or updates a release PR (authored by `github-actions[bot]`) for changes to packaged files.
 2. Review the compatibility report and generated notes. Add missing migration instructions and check the **Maintainer review** checkbox, explicitly acknowledging any breaks. **Checking the box starts CI:** the PR is created with the workflow's `GITHUB_TOKEN`, and GitHub starts no workflows for events caused by that token, but a maintainer's edit (`edited`) does. If release-plz later updates the PR, uncheck and recheck the box (or close and reopen the PR) so CI runs on the new head.
 3. Approve the current head and **squash-merge** the release PR after required checks pass, keeping the `chore: release` title. Org rules allow only squash merges on main. That is safe here: release-plz recognizes the squash commit's release PR, and the publisher releases exactly the commit whose main CI passed, so a later merge cannot slip into the release.
-4. Successful main CI runs the publisher on that commit. `release_always = false` prevents an ordinary code merge from publishing. The tool publishes dependencies first and creates its standard per-package tags/GitHub releases.
+4. The merge's push runs the publisher, which waits for main CI to pass on that commit. `release_always = false` prevents an ordinary code merge from publishing. The tool publishes dependencies first and creates its standard per-package tags/GitHub releases.
 
 The shared version starts at `0.1.0-alpha.1`; release-plz increments numeric alpha suffixes. `publish = false` keeps the facade unpublished, and new publishable workspace crates are discovered automatically. Exact internal requirement style is preserved by the tool, including on promotion.
 
@@ -58,7 +58,7 @@ While frozen, new code on main waits for the next release. Closing promotion cha
 
 | Situation | Simple action |
 |---|---|
-| Close an unmerged alpha or stable candidate | Nothing publishes. The next successful main CI, six-hour schedule or manual preparation may generate another candidate. Closing is not a persistent pause. |
+| Close an unmerged alpha or stable candidate | Nothing publishes. The next push to main, six-hour schedule or manual preparation may generate another candidate. Closing is not a persistent pause. |
 | Want to pause editing a candidate | Keep it open with `release-ready`. |
 | Want to pause automation across runs | Set `RELEASE_ENABLED=false`; enable it again when ready. |
 | Need a candidate without merging more code | **Actions → Release → Run workflow**, on `main`, `operation=prepare`. |

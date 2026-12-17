@@ -1,11 +1,10 @@
 name: Release
 
-# A successful main CI run authorizes trusted source, not artifacts from another
-# workflow. Manual retries must also identify a main commit with successful CI.
-on: # zizmor: ignore[dangerous-triggers]
-  workflow_run:
-    workflows: [CI]
-    types: [completed]
+# Publication waits for main CI to succeed on the commit it releases. It runs on
+# push, not workflow_run: crates.io trusted publishing rejects workflow_run.
+on:
+  push:
+    branches: [main]
   schedule:
     - cron: '23 */6 * * *'
   workflow_dispatch:
@@ -35,18 +34,16 @@ jobs:
     name: Publish approved release
     if: >-
       vars.RELEASE_ENABLED == 'true' &&
-      ((github.event_name == 'workflow_run' &&
-        github.event.workflow_run.head_branch == 'main' &&
-        github.event.workflow_run.conclusion == 'success') ||
+      (github.event_name == 'push' ||
        (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' &&
         inputs.operation == 'publish'))
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 90
     environment: crates-io
     permissions:
       contents: write # create the per-package git tags and GitHub releases
       pull-requests: read # release_always = false: find the release PR of the commit
-      actions: read # verify CI success for the exact requested commit
+      actions: read # wait for and verify CI success on the exact commit
       id-token: write # crates.io trusted publishing: exchange GitHub OIDC for a short-lived token
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -57,13 +54,29 @@ jobs:
       - name: Select a main commit with successful CI
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_COMMIT: ${{ github.event.workflow_run.head_sha || inputs.release_commit }}
+          RELEASE_COMMIT: ${{ github.event_name == 'push' && github.sha || inputs.release_commit }}
+          WAIT_FOR_CI: ${{ github.event_name == 'push' }}
         run: |
           if [[ ! "$RELEASE_COMMIT" =~ ^[0-9a-f]{40}$ ]]; then
             echo 'publish requires a full main merge/squash commit SHA.' >&2
             exit 1
           fi
           git merge-base --is-ancestor "$RELEASE_COMMIT" origin/main
+          if [ "$WAIT_FOR_CI" = "true" ]; then
+            run_id=
+            for _ in $(seq 30); do
+              run_id=$(gh run list --workflow ci.yml --commit "$RELEASE_COMMIT" \
+                --event push --limit 100 --json databaseId,headBranch \
+                --jq 'map(select(.headBranch == "main"))[0].databaseId // empty')
+              [ -n "$run_id" ] && break
+              sleep 10
+            done
+            if [ -z "$run_id" ]; then
+              echo 'No main CI run started for this commit.' >&2
+              exit 1
+            fi
+            gh run watch "$run_id" --interval 30 > /dev/null || true
+          fi
           success=$(gh run list --workflow ci.yml --commit "$RELEASE_COMMIT" \
             --event push --status success --limit 100 --json headBranch \
             --jq 'any(.[]; .headBranch == "main")')
@@ -89,9 +102,7 @@ jobs:
     if: >-
       !cancelled() && vars.RELEASE_ENABLED == 'true' &&
       (needs.publish.result == 'success' || needs.publish.result == 'skipped') &&
-      ((github.event_name == 'workflow_run' &&
-        github.event.workflow_run.head_branch == 'main' &&
-        github.event.workflow_run.conclusion == 'success') ||
+      (github.event_name == 'push' ||
        github.event_name == 'schedule' ||
        (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' &&
         inputs.operation == 'prepare'))

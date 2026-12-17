@@ -46,7 +46,7 @@ Until stable promotion, every user-facing page states that the SDK is an experim
 Developers merge ordinary PRs; release-plz maintains a release candidate and a maintainer reviews its notes and merges it to authorize publication.
 
 - Squash-merge every PR, including release PRs, using [[standards#Commits And Branches]]; org rules on main allow only squash merges and linear history.
-- Successful main CI triggers publication first, then preparation. `release_always = false` prevents ordinary main commits from authorizing a release.
+- Each push to main runs publication first, then preparation. Publication waits for main CI to succeed on the pushed commit; it is not triggered by `workflow_run` because crates.io trusted publishing rejects that event. `release_always = false` prevents ordinary main commits from authorizing a release.
 - The publisher selects the successful CI commit, verifies it is a main ancestor and never substitutes moving main for a retry. release-plz identifies a squash commit's release PR through GitHub's commit-to-PR association and releases that commit, so a code PR merged right after it is not published by its run.
 - Release-plz updates the shared version, dependency requirements, lockfile and changelogs. Git tags and GitHub releases use its standard per-package names; `git_release_type = "auto"` derives prerelease designation from SemVer.
 - A six-hour schedule and manual `Release` workflow (`operation=prepare`) recover missed preparation events. Publication runs are serialized and not canceled mid-upload.
@@ -86,7 +86,7 @@ Main stays alpha until this PR merges. Later code merges while the PR is frozen 
 
 Cancellation and retry use Cargo, GitHub PRs and registry state rather than custom dismissal records or publication journals.
 
-- Closing an unmerged promotion leaves main's alpha version unchanged and uploads nothing. The next successful main CI, scheduled run or manual preparation can create an alpha candidate; there is no immediate close-event handler.
+- Closing an unmerged promotion leaves main's alpha version unchanged and uploads nothing. The next push to main, scheduled run or manual preparation can create an alpha candidate; there is no immediate close-event handler.
 - Closing any candidate does not permanently pause regeneration. Disable `RELEASE_ENABLED` for a pause across runs, or keep an open candidate frozen with `release-ready`. Do not reopen old candidates to restore promotion; use the tool's current PR.
 - After stable promotion merges, closing later candidates cannot downgrade main to alpha. Main's Cargo version remains the channel source of truth.
 - Retry publication with `operation=publish` and the full original main merge/squash SHA. The workflow verifies successful main CI; release-plz skips already-published versions and handles dependency order. Missed/coalesced workflow events can be retried the same way.
