@@ -46,6 +46,17 @@
 //! | `system-proxy` | | macOS/Windows system proxy settings |
 //! | `local-refresh` | | mint OIDC tokens with the Vercel CLI in local development |
 //!
+//! With `default-features = false` and neither `rustls-aws-lc-rs` nor
+//! `rustls-ring`, the crate still builds, but the connection pools it builds
+//! speak only `http://`, so requests to Vercel fail at runtime. That build is
+//! for applications that bring their own TLS-capable `reqwest::Client` (for
+//! example one using native-tls) through
+//! [`ContextBuilder::http_client`](context::ContextBuilder::http_client).
+//!
+//! A TLS backend also needs a root source: with neither `native-roots` nor
+//! `webpki-roots`, building a client fails with "no trusted root
+//! certificates" unless [`TlsConfig`] adds roots.
+//!
 //! No feature links a system dynamic library, so applications can ship fully
 //! static binaries (e.g. `x86_64-unknown-linux-musl`). The default build needs
 //! only a C compiler; no cmake, Go or NASM.

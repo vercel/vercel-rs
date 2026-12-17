@@ -89,4 +89,6 @@ one per feature area.
 | `compression` | yes | decode gzip, deflate and brotli responses |
 | `rustls-ring`, `http2`, `hickory-dns`, `system-proxy` | | forwarded to `vercel-core` |
 
+Turning off default features also turns off TLS: enable `rustls-aws-lc-rs` or `rustls-ring`, plus `native-roots` and/or `webpki-roots` for trusted roots, or pass your own TLS-capable `reqwest::Client` to `ContextBuilder::http_client`.
+
 Minimum supported Rust version: 1.88. Licensed under the [Apache License, Version 2.0](LICENSE).

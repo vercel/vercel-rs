@@ -136,6 +136,11 @@
 //!
 //! No feature links a system library, so applications can ship static musl
 //! binaries.
+//!
+//! Turning off default features also turns off TLS: enable `rustls-aws-lc-rs`
+//! or `rustls-ring`, plus `native-roots` and/or `webpki-roots` for trusted
+//! roots, or pass your own TLS-capable client to
+//! [`ContextBuilder::http_client`](vercel_core::context::ContextBuilder::http_client).
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
 mod blob_ref;
