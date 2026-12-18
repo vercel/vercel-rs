@@ -44,7 +44,6 @@ impl VercelSpanProcessor {
 impl fmt::Debug for VercelSpanProcessor {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("VercelSpanProcessor")
-            .field("open_spans", &self.requests().len())
             .finish_non_exhaustive()
     }
 }
