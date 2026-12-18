@@ -146,6 +146,13 @@ fn resource_attributes_follow_the_environment() {
             .end();
         let frames = frames.lock().unwrap();
         let attributes = frames[0].1[0]["resource"]["attributes"].as_array().unwrap();
+        let keys: Vec<&str> = attributes
+            .iter()
+            .map(|kv| kv["key"].as_str().unwrap())
+            .collect();
+        let mut sorted = keys.clone();
+        sorted.sort_unstable();
+        assert_eq!(keys, sorted, "resource attributes must be sorted by key");
         attributes
             .iter()
             .map(|kv| (kv["key"].as_str().unwrap().to_owned(), kv["value"].clone()))
@@ -243,6 +250,36 @@ fn spans_encode_in_the_subset_the_platform_accepts() {
     assert!(
         !text.contains("flags") && !text.contains("schemaUrl"),
         "{text}"
+    );
+
+    // An empty scope version is omitted; a non-empty one is kept.
+    let scope_frames = Frames::default();
+    let provider = reporting(builder(&[]), &scope_frames);
+    let empty_version = provider.tracer_with_scope(
+        opentelemetry::InstrumentationScope::builder("empty-ver")
+            .with_version("")
+            .build(),
+    );
+    empty_version
+        .start_with_context("op", &extract(&request_headers("2")))
+        .end();
+    let with_version = provider.tracer_with_scope(
+        opentelemetry::InstrumentationScope::builder("with-ver")
+            .with_version("1.2.3")
+            .build(),
+    );
+    with_version
+        .start_with_context("op", &extract(&request_headers("2")))
+        .end();
+    let scope_frames = scope_frames.lock().unwrap();
+    assert!(
+        scope_frames[0].1[0]["scopeSpans"][0]["scope"]
+            .get("version")
+            .is_none()
+    );
+    assert_eq!(
+        scope_frames[1].1[0]["scopeSpans"][0]["scope"]["version"],
+        "1.2.3"
     );
 }
 
