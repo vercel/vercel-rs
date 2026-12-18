@@ -47,8 +47,13 @@ pub enum EvaluationError {
     FlagNotFound,
     /// The flag's value does not deserialize into the requested type.
     TypeMismatch(Arc<str>),
+    /// No flag definitions are available: the first fetch has not succeeded
+    /// yet, or the client's driver is not running.
+    Unavailable(Arc<str>),
     /// The flag's definition could not be decoded or evaluated.
     InvalidDefinition(Arc<str>),
+    /// The entities given to the evaluation could not be serialized.
+    InvalidEntities(Arc<str>),
 }
 
 impl fmt::Display for EvaluationError {
@@ -56,7 +61,9 @@ impl fmt::Display for EvaluationError {
         match self {
             Self::FlagNotFound => f.write_str("flag not found"),
             Self::TypeMismatch(message) => write!(f, "type mismatch: {message}"),
+            Self::Unavailable(message) => write!(f, "flag definitions unavailable: {message}"),
             Self::InvalidDefinition(message) => write!(f, "invalid flag definition: {message}"),
+            Self::InvalidEntities(message) => write!(f, "invalid entities: {message}"),
         }
     }
 }
