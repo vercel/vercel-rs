@@ -2230,10 +2230,20 @@ dependencies = [
 name = "vercel-flags-core"
 version = "0.1.0-alpha.2"
 dependencies = [
+ "bytes",
+ "http",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "percent-encoding",
  "regress",
+ "reqwest",
  "serde",
  "serde_json",
  "thiserror",
+ "tokio",
+ "tracing",
+ "vercel-core",
  "xxhash-rust",
 ]
 
