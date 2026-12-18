@@ -194,7 +194,17 @@ Token exchange (feature `oidc-exchange`) against a scripted OIDC issuer ([[oidc#
 
 #### Exchanges the context's token for an audience
 
-The context's token, from the environment or a request's context, is posted to `/~token` with the audience and `jti`, and the issuer's token is returned; each call exchanges again, and an issuer URL with a path keeps it.
+The context's token, from the environment or a request's context, is posted to `/~token` with the audience and `jti`, and the issuer's token is returned; an issuer URL with a path keeps it.
+
+#### Exchanged tokens are reused until they expire
+
+A repeated exchange with the same issuer, token, audience and `jti` is served from the context's cache, shared with derived contexts and every client built from them; responses without a future `expiry` are not kept.
+
+Another request's token, audience, `jti` or issuer, another context, or `.skip_cache()` exchanges again; `.skip_cache()`'s token replaces the entry.
+
+#### The exchange cache expires and is bounded
+
+A cached exchange is not served at or after its expiry; past 1000 entries the least recently used, counting lookups, is evicted, and expired entries are dropped on the next insert.
 
 #### Contexts exchange without a client
 

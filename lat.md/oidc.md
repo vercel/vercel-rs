@@ -33,4 +33,15 @@ The exchange is a [[crates/vercel-core/src/context/mod.rs#Context]] method, so s
 - The issuer accepts only an original Vercel OIDC token (audience `https://vercel.com/<owner>`, never exchanged before) and keeps its `exp`, so the exchanged token never outlives the original.
 - There is no expiration buffer, as in `@vercel/oidc`'s `exchangeVercelOidcToken`: the exchanged token expires with the original, so a caller that needs one lasting a while checks the original's expiry itself.
 - Transport errors, `429` and `5xx` are retried with the default `RetryPolicy`, looking the context's token up again on each attempt so a rotated one is picked up; failures that outlast the retries are `CredentialsUnavailable`, others are `Api` errors with the issuer's status and message. A success response without a non-empty `token`, or over 64 KiB, is a `Decode` error; error bodies over 64 KiB are truncated, keeping their status.
-- Exchanged tokens are not cached: each call exchanges again. `@vercel/oidc` keeps an in-process LRU keyed by token, audience and `jti`; one can be added when a consumer exchanges often enough to need it.
+- Exchanged tokens are reused until they expire ([[oidc#Token Exchange#Cache]]); `.skip_cache()` exchanges again.
+
+### Cache
+
+Each context keeps the tokens exchanged through it, shared with the contexts derived from it and every client built from them, as `@vercel/oidc` does in a process-wide LRU.
+
+- It lives in the context, like the token file, so a service crate and the app's `OidcClient` built from one context reuse each other's exchanges, and a request's context shares the app's cache.
+- Entries are keyed by the issuer, the token exchanged, the audience and the `jti`, so a rotated token, another request's, or an `OidcClient` with its own issuer is a new exchange. The cache is checked on each attempt, after the context's token is looked up.
+- An entry lasts until the response's `expiry` (the exchanged token's `exp`, Unix seconds), with no buffer, as in `@vercel/oidc`. Responses without a numeric future `expiry` are not kept.
+- `.skip_cache()` exchanges even on a hit, and its token replaces the entry.
+- At most 1000 entries, least recently used evicted, so callers passing a fresh `jti` each time cannot grow it without bound; expired entries are dropped on each insert.
+- [[crates/vercel-core/src/oidc/cache.rs#ExchangeCache]] is a `std::sync::Mutex` around a `HashMap` keyed by the inputs. `Token` has no `Hash` or `Eq` ([[standards#Secrets Handling]]), so the cache's private key type implements them, comparing the token in constant time with `subtle` (already in the graph via rustls; optional, enabled by `oidc-exchange`). Concurrent misses each exchange: no single flight, as in `@vercel/oidc`.

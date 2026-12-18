@@ -56,8 +56,9 @@ impl OidcClient {
 
     /// Exchanges the context's OIDC token (or one given with
     /// [`ExchangeRequest::token`]) for one with this audience. The exchanged
-    /// token expires when the original does. Every call exchanges again:
-    /// nothing is cached.
+    /// token expires when the original does, and is reused until then for
+    /// the same token, audience and `jti` by every client built from this
+    /// context or the contexts derived from it.
     pub fn exchange(&self, audience: impl Into<String>) -> ExchangeRequest {
         ExchangeRequest::new(
             self.context.clone(),

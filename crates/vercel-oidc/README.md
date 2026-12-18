@@ -27,5 +27,6 @@ async fn handle(ctx: &Context, oidc: &OidcClient, headers: &http::HeaderMap) -> 
 }
 ```
 
-Exchanged tokens expire when the original does, and are not cached: every
-call exchanges again.
+Exchanged tokens expire when the original does. Until then, they are reused
+for the same token, audience and `jti` by every client built from the same
+`Context` or the contexts derived from it.

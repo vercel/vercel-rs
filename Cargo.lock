@@ -2188,6 +2188,7 @@ dependencies = [
  "secrecy",
  "serde",
  "serde_json",
+ "subtle",
  "sync_wrapper",
  "tempfile",
  "thiserror",

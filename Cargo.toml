@@ -64,6 +64,8 @@ secrecy = { version = "0.10", default-features = false }
 # Typed response decoding (vercel-core derives only on private structs).
 serde = { version = "1.0", default-features = false, features = ["std", "derive"] }
 serde_json = { version = "1.0", default-features = false, features = ["std"] }
+# Constant-time comparison of secrets (already in the graph via rustls).
+subtle = { version = "2.6", default-features = false, features = ["std"] }
 # Makes streaming upload bodies `Sync` (as reqwest requires) through exclusive
 # `&mut` access instead of a lock; already in the graph via reqwest and tower.
 sync_wrapper = { version = "1", default-features = false }
