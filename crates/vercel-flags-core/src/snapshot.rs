@@ -6,6 +6,7 @@ use std::sync::Arc;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
+use crate::client::{Inner, lock};
 use crate::{Datafile, Evaluation, EvaluationError};
 
 /// The flag definitions as they were when the snapshot was taken, so every
@@ -27,6 +28,7 @@ pub struct Snapshot {
     datafile: Option<Datafile>,
     /// Why there are no definitions.
     unavailable: Option<Arc<str>>,
+    inner: Arc<Inner>,
 }
 
 impl fmt::Debug for Snapshot {
@@ -39,10 +41,15 @@ impl fmt::Debug for Snapshot {
 }
 
 impl Snapshot {
-    pub(crate) fn new(datafile: Option<Datafile>, unavailable: Option<String>) -> Self {
+    pub(crate) fn new(
+        datafile: Option<Datafile>,
+        unavailable: Option<String>,
+        inner: Arc<Inner>,
+    ) -> Self {
         Self {
             datafile,
             unavailable: unavailable.map(Arc::from),
+            inner,
         }
     }
 
@@ -54,7 +61,7 @@ impl Snapshot {
     /// Evaluates `key` for `entities` (a JSON object such as
     /// `{"user": {"id": "u1"}}`), serving `default` when the flag is missing
     /// or invalid, its value is not a `T`, or there are no definitions.
-    /// Synchronous.
+    /// Synchronous; the evaluation is counted for the usage report.
     pub fn evaluate<T: DeserializeOwned>(
         &self,
         key: &str,
@@ -65,6 +72,16 @@ impl Snapshot {
             let message = self.unavailable.clone().unwrap_or_else(|| "".into());
             return Evaluation::from_error(default, EvaluationError::Unavailable(message));
         };
-        datafile.evaluate(key, default, entities)
+        let evaluation = datafile.evaluate(key, default, entities);
+        if self.inner.evaluation_metrics {
+            let recorded = lock(&self.inner.shared).usage.record_evaluation(
+                key,
+                evaluation.variant_id(),
+                evaluation.reason(),
+                datafile.revision(),
+            );
+            self.inner.recorded(recorded);
+        }
+        evaluation
     }
 }

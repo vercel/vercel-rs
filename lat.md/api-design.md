@@ -152,3 +152,4 @@ Intentional interface differences from other-language Vercel SDKs, so future wor
 | Flags: the stream and schedulers start implicitly inside `createClient` | `FlagsClient::new` returns the client and a `Driver` the app spawns | No hidden spawns ([[runtime#Runtime Compatibility Rules]]); a pair is hard to forget ([[flags#Client#Driver]]) |
 | Flags: reads the ambient request context | `flags.with_context(&ctx.with_headers(&headers))` | Nothing is ambient ([[architecture#Crates#vercel-core#Context]]) |
 | Flags: `createClient()` ignores `FLAGS` | The builder reads `FLAGS`, then falls back to OIDC | One constructor for both credentials |
+| Flags: usage is flushed through the runtime's `waitUntil` | `flags.flush()` to await where needed, `flags.shutdown()` before exit | The driver reports on its own schedule; no ambient request to extend ([[flags#Client#Flushing]]) |

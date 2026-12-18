@@ -7,10 +7,10 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use http::HeaderMap;
-use http_body_util::Full;
+use http_body_util::{BodyExt, Full};
 use hyper::{Request, Response, server::conn::http1, service::service_fn};
 use hyper_util::rt::TokioIo;
-use serde_json::json;
+use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use vercel_core::{Context, RetryPolicy, Token};
 use vercel_flags_core::{
@@ -22,6 +22,7 @@ struct Recorded {
     method: String,
     path: String,
     headers: HeaderMap,
+    body: Bytes,
 }
 
 struct Reply {
@@ -77,11 +78,12 @@ impl Api {
                 let service = service_fn(move |request: Request<hyper::body::Incoming>| {
                     let (handler, recorded) = (handler.clone(), recorded.clone());
                     async move {
-                        let (parts, _body) = request.into_parts();
+                        let (parts, body) = request.into_parts();
                         let request = Recorded {
                             method: parts.method.to_string(),
                             path: parts.uri.path().to_owned(),
                             headers: parts.headers,
+                            body: body.collect().await.unwrap().to_bytes(),
                         };
                         let reply = {
                             let mut recorded = recorded.lock().unwrap();
@@ -105,6 +107,19 @@ impl Api {
 
     fn requests(&self) -> Vec<Recorded> {
         self.requests.lock().unwrap().clone()
+    }
+
+    /// The usage reports received so far, each with its events.
+    fn reports(&self) -> Vec<(Recorded, Vec<Value>)> {
+        let ingest = |request: &Recorded| request.path == "/v1/ingest";
+        self.requests()
+            .into_iter()
+            .filter(ingest)
+            .map(|request| {
+                let events = serde_json::from_slice(&request.body).unwrap();
+                (request, events)
+            })
+            .collect()
     }
 
     fn builder(&self, context: &Context) -> FlagsClientBuilder {
@@ -401,4 +416,176 @@ async fn client_futures_are_send_and_static() {
     assert!(*tokio::spawn(evaluate).await.unwrap().value());
     assert!(tokio::spawn(snapshot).await.unwrap().datafile().is_some());
     tokio::spawn(ready).await.unwrap().unwrap();
+}
+
+/// Serves the datafile and accepts usage reports.
+fn serving(request: &Recorded, _before: usize) -> Reply {
+    match request.path.as_str() {
+        "/v1/datafile" => ok(datafile(1, true)),
+        _ => ok(String::new()),
+    }
+}
+
+fn events<'a>(events: &'a [Value], kind: &str) -> Vec<&'a Value> {
+    let of_kind = |event: &&Value| event["type"] == kind;
+    events.iter().filter(of_kind).collect()
+}
+
+// @lat: [[tests#vercel-flags-core#The driver reports config reads and evaluations]]
+#[tokio::test]
+async fn the_driver_reports_config_reads_and_evaluations() {
+    let api = Api::start(serving).await;
+    let ctx = context(&[
+        ("FLAGS", "vf_server_key"),
+        ("VERCEL_OIDC_TOKEN", "deployment-token"),
+        ("VERCEL_ENV", "production"),
+        ("VERCEL_DEPLOYMENT_ID", "dpl_1"),
+        ("VERCEL_REGION", "iad1"),
+    ]);
+    let (flags, driver) = api.builder(&ctx).client_name("shop").build().unwrap();
+    let driver = tokio::spawn(driver);
+    let incoming = |id: &str| {
+        let headers = [("x-vercel-id", id), ("host", "shop.test")];
+        flags.with_context(&request(&ctx, &headers))
+    };
+
+    // Two requests; the first reads its flags three times.
+    let first = incoming("req-1");
+    for _ in 0..3 {
+        assert!(*first.evaluate("flag", false).await.value());
+    }
+    assert!(!*incoming("req-2").evaluate("missing", false).await.value());
+    // Outside a request, evaluations are counted but nothing is billed.
+    assert!(*flags.evaluate("flag", false).await.value());
+    assert!(api.reports().is_empty());
+
+    flags.flush().await;
+    let reports = api.reports();
+    assert_eq!(reports.len(), 1);
+    let (report, sent) = &reports[0];
+    assert_eq!(report.method, "POST");
+    assert_eq!(report.headers["authorization"], "Bearer vf_server_key");
+    assert_eq!(report.headers["content-type"], "application/json");
+    assert_eq!(
+        report.headers["x-vercel-flags-flush-reason"],
+        "idle_timeout"
+    );
+    assert_eq!(report.headers["x-vercel-env"], "production");
+    // With an SDK key, the deployment's own token says who evaluated.
+    assert_eq!(
+        report.headers["x-vercel-flags-oidc-token"],
+        "deployment-token"
+    );
+
+    // One config read per request, however many flags it read.
+    let reads = events(sent, "FLAGS_CONFIG_READ");
+    assert_eq!(reads.len(), 2);
+    let read = &reads[0]["payload"];
+    assert_eq!(read["vercelRequestId"], "req-1");
+    assert_eq!(read["invocationHost"], "shop.test");
+    assert_eq!(read["deploymentId"], "dpl_1");
+    assert_eq!(read["region"], "iad1");
+    assert_eq!(read["environment"], "production");
+    assert_eq!(read["configOrigin"], "in-memory");
+    assert_eq!(read["cacheStatus"], "MISS");
+    assert_eq!(read["cacheIsBlocking"], true);
+    assert_eq!(read["cacheIsFirstRead"], true);
+    assert_eq!(read["mode"], "poll");
+    assert_eq!(read["revision"], "1");
+    let later = &reads[1]["payload"];
+    assert_eq!(later["cacheStatus"], "HIT");
+    assert!(later.get("cacheIsFirstRead").is_none());
+
+    // Evaluations are counted per flag, variant and reason.
+    let counts = events(sent, "FLAG_EVALUATION");
+    assert_eq!(counts.len(), 2);
+    let count = |key: &str| {
+        let named = |event: &&&Value| event["payload"]["flagKey"] == key;
+        counts.iter().find(named).unwrap()["payload"].clone()
+    };
+    assert_eq!(count("flag")["evaluationCount"], 4);
+    assert_eq!(count("flag")["reason"], "paused");
+    assert_eq!(count("flag")["clientName"], "shop");
+    assert_eq!(count("missing")["evaluationCount"], 1);
+    assert_eq!(count("missing")["reason"], "error");
+
+    // Nothing new: nothing sent. Shutting down sends what is pending.
+    flags.flush().await;
+    assert_eq!(api.reports().len(), 1);
+    assert!(*flags.evaluate("flag", false).await.value());
+    flags.shutdown().await;
+    driver.await.unwrap();
+    let reports = api.reports();
+    assert_eq!(reports.len(), 2);
+    assert_eq!(
+        reports[1].0.headers["x-vercel-flags-flush-reason"],
+        "shutdown"
+    );
+}
+
+// @lat: [[tests#vercel-flags-core#Usage is flushed on a schedule]]
+#[tokio::test]
+async fn usage_is_flushed_on_a_schedule() {
+    let api = Api::start(serving).await;
+    let (flags, driver) = api.builder(&sdk_key()).build().unwrap();
+    tokio::spawn(driver);
+    let reason = |report: usize| {
+        let reports = api.reports();
+        reports[report].0.headers["x-vercel-flags-flush-reason"].clone()
+    };
+
+    // Five seconds after the batch's last event.
+    assert!(*flags.evaluate("flag", false).await.value());
+    skip(Duration::from_secs(4)).await;
+    assert!(*flags.evaluate("flag", false).await.value());
+    skip(Duration::from_secs(4)).await;
+    assert!(
+        api.reports().is_empty(),
+        "the second event moved the deadline"
+    );
+    skip(Duration::from_secs(2)).await;
+    eventually(|| async { api.reports().len() == 1 }).await;
+    assert_eq!(reason(0), "idle_timeout");
+    assert_eq!(api.reports()[0].1[0]["payload"]["evaluationCount"], 2);
+
+    // A minute after its first, however busy.
+    for _ in 0..16 {
+        assert!(*flags.evaluate("flag", false).await.value());
+        skip(Duration::from_secs(4)).await;
+    }
+    eventually(|| async { api.reports().len() == 2 }).await;
+    assert_eq!(reason(1), "max_timeout");
+}
+
+// @lat: [[tests#vercel-flags-core#Reporting never affects evaluations]]
+#[tokio::test]
+async fn reporting_never_affects_evaluations() {
+    // Usage reports are refused.
+    let api = Api::start(|request, _| match request.path.as_str() {
+        "/v1/datafile" => ok(datafile(1, true)),
+        _ => status(500),
+    })
+    .await;
+    let ctx = sdk_key();
+    let (flags, driver) = api.builder(&ctx).evaluation_metrics(false).build().unwrap();
+    tokio::spawn(driver);
+    let incoming = flags.with_context(&request(&ctx, &[("x-vercel-id", "req-1")]));
+    assert!(*incoming.evaluate("flag", false).await.value());
+    flags.flush().await;
+
+    // With evaluation metrics off, only the config read was sent.
+    let reports = api.reports();
+    assert_eq!(reports.len(), 1);
+    assert_eq!(events(&reports[0].1, "FLAGS_CONFIG_READ").len(), 1);
+    assert!(events(&reports[0].1, "FLAG_EVALUATION").is_empty());
+
+    // The refused batch is dropped, not sent again, and flags still evaluate.
+    assert!(*flags.evaluate("flag", false).await.value());
+    flags.flush().await;
+    assert_eq!(api.reports().len(), 1);
+
+    // Without a driver, flushing returns.
+    let (flags, driver) = api.builder(&ctx).build().unwrap();
+    drop(driver);
+    flags.flush().await;
 }

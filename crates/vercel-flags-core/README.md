@@ -27,20 +27,31 @@ async fn run() -> vercel_flags_core::Result<()> {
         .entities(&json!({ "user": { "id": "u1" } }))
         .await;
     println!("{} ({})", sale.value(), sale.reason());
+
+    flags.shutdown().await; // sends pending usage reports
     Ok(())
 }
 ```
 
 The client does no network work itself: the `Driver` returned with it does,
 and the application spawns it. **Without a running driver every flag serves
-its default.**
+its default and no usage is reported.**
 
 On Vercel, give each request's headers to the client
 (`flags.with_context(&ctx.with_headers(&headers))`): they name the current
 version of the definitions, so the driver fetches a flag change as soon as a
-request reports it, and carry the deployment's OIDC token.
+request reports it, identify the request for the usage report, and carry the
+deployment's OIDC token.
 
 A `Datafile` (`vercel flags datafile --json`) also evaluates by itself, with
 no client or network: `Datafile::from_json(bytes)?.evaluate(key, default, &entities)`.
 
-Usage reporting and the update stream are not implemented yet.
+## Usage reports
+
+The driver reports config reads (one per request that reads flags, which is
+what Vercel Flags bills) and evaluation counts (the dashboard's charts) to
+Vercel in batches; no entities or flag values are sent. Call
+`flags.shutdown().await` before the process exits, for example on `SIGTERM`,
+so the last batch is sent.
+
+The update stream is not implemented yet.

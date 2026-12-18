@@ -16,6 +16,7 @@ use crate::driver::{Driver, Worker};
 use crate::ops::EvaluateRequest;
 use crate::request::RequestInfo;
 use crate::snapshot::Snapshot;
+use crate::usage::{ConfigRead, Process, Recorded, Usage};
 use crate::{Datafile, Error, Result};
 
 /// After the driver checked for definitions, readers and the driver take the
@@ -40,6 +41,7 @@ pub(crate) struct State {
 /// What clients tell the driver, behind one lock held for a few instructions.
 #[derive(Default)]
 pub(crate) struct Shared {
+    pub(crate) usage: Usage,
     /// The latest request context that carried an OIDC token: the driver
     /// works outside requests and on Vercel has no other token.
     pub(crate) request_context: Option<Context>,
@@ -48,7 +50,9 @@ pub(crate) struct Shared {
     pub(crate) version_headers: bool,
     /// When a request last named the version that is held.
     confirmed_at: Option<Instant>,
+    first_read_done: bool,
     warned_not_running: bool,
+    warned_dropped: bool,
 }
 
 pub(crate) fn lock(shared: &Mutex<Shared>) -> MutexGuard<'_, Shared> {
@@ -58,33 +62,55 @@ pub(crate) fn lock(shared: &Mutex<Shared>) -> MutexGuard<'_, Shared> {
 pub(crate) enum Control {
     /// Definitions at least this new are wanted (`None`: any).
     Refresh(Option<f64>),
+    /// A usage batch started, so the driver has a flush to schedule.
+    UsagePending,
+    Flush(oneshot::Sender<()>),
     Shutdown(oneshot::Sender<()>),
 }
 
 pub(crate) struct Inner {
     state: watch::Receiver<State>,
     control: mpsc::Sender<Control>,
-    shared: Arc<Mutex<Shared>>,
+    pub(crate) shared: Arc<Mutex<Shared>>,
     timeout: Duration,
     stale_while_revalidate: Duration,
+    pub(crate) evaluation_metrics: bool,
 }
 
 impl Inner {
     fn warn_not_running(&self) {
         if !std::mem::replace(&mut lock(&self.shared).warned_not_running, true) {
             tracing::warn!(
-                "the Vercel Flags driver is not running, so flags serve their defaults: \
-                 spawn the `Driver` returned with the client"
+                "the Vercel Flags driver is not running, so flags serve their defaults and \
+                 no usage is reported: spawn the `Driver` returned with the client"
             );
         }
     }
 
+    /// Follows up on a usage event: wakes the driver for a new batch, or
+    /// warns (once) that events are being dropped.
+    pub(crate) fn recorded(&self, recorded: Recorded) {
+        match recorded {
+            Recorded::Counted => {}
+            // Full only when the driver has messages to wake it anyway.
+            Recorded::Started => drop(self.control.try_send(Control::UsagePending)),
+            Recorded::Dropped => {
+                if !std::mem::replace(&mut lock(&self.shared).warned_dropped, true) {
+                    tracing::warn!(
+                        "Vercel Flags usage is being dropped: too much is pending. \
+                         Is the `Driver` returned with the client running?"
+                    );
+                }
+            }
+        }
+    }
+
     /// The published state, after waiting for the driver when definitions
-    /// are missing or older than `expected`.
-    async fn current(&self, expected: Option<f64>) -> State {
+    /// are missing or older than `expected`, and whether it waited.
+    async fn current(&self, expected: Option<f64>) -> (State, bool) {
         let state = self.state.borrow().clone();
         if !wanted(&state, expected) {
-            return state;
+            return (state, false);
         }
         // Full only when refreshes are already queued.
         let _ = self.control.try_send(Control::Refresh(expected));
@@ -98,7 +124,7 @@ impl Inner {
         if !state.running {
             self.warn_not_running();
         }
-        state
+        (state, true)
     }
 
     /// Waits for the driver to start being polled; `false` if it has not by
@@ -119,8 +145,9 @@ impl Inner {
 /// definitions its [`Driver`] loads and keeps current.
 ///
 /// Building a client returns the client and its driver. The driver does all
-/// of the client's network work (loading definitions and refreshing them)
-/// and must be spawned; **without it, every flag serves its default**.
+/// of the client's network work (loading definitions, refreshing them,
+/// reporting usage) and must be spawned; **without it, every flag serves its
+/// default and no usage is reported**.
 ///
 /// ```no_run
 /// # async fn run() -> vercel_flags_core::Result<()> {
@@ -138,7 +165,7 @@ impl Inner {
 ///     .await; // never fails: errors serve the default
 /// println!("{} ({})", sale.value(), sale.reason());
 ///
-/// flags.shutdown().await; // stops the driver
+/// flags.shutdown().await; // sends pending usage reports
 /// # Ok(()) }
 /// ```
 ///
@@ -149,7 +176,8 @@ impl Inner {
 ///
 /// On Vercel, give each request's headers to the client with
 /// [`with_context`](Self::with_context): they say whether the definitions
-/// are current and carry the deployment's OIDC token.
+/// are current, identify the request for the usage report and carry the
+/// deployment's OIDC token.
 ///
 /// ```no_run
 /// # async fn handler(
@@ -207,6 +235,8 @@ impl FlagsClient {
             retry: RetryPolicy::new(2),
             poll_interval: Self::DEFAULT_POLL_INTERVAL,
             stale_while_revalidate: Self::DEFAULT_STALE_WHILE_REVALIDATE,
+            evaluation_metrics: true,
+            client_name: None,
         }
     }
 
@@ -218,7 +248,7 @@ impl FlagsClient {
 
     /// This client for one request: `context` is the app's context with the
     /// request's headers (`ctx.with_headers(&headers)`). The copy shares the
-    /// definitions and the driver.
+    /// definitions, the driver and the usage counts.
     pub fn with_context(&self, context: &Context) -> Self {
         Self {
             inner: Arc::clone(&self.inner),
@@ -244,18 +274,21 @@ impl FlagsClient {
 
     // @lat: [[flags#Client#Reading Definitions]]
     /// The current definitions, to evaluate several flags against one
-    /// revision. Waits like [`evaluate`](Self::evaluate).
+    /// revision. Waits like [`evaluate`](Self::evaluate), and counts as the
+    /// request's one config read.
     pub fn snapshot(&self) -> impl Future<Output = Snapshot> + Send + 'static + use<> {
         let inner = Arc::clone(&self.inner);
         let context = self.context.clone();
         async move {
+            let started = Instant::now();
+            let cached = inner.state.borrow().datafile.is_some();
             let request = RequestInfo::from_context(&context);
             if request.has_oidc_token {
                 lock(&inner.shared).request_context = Some(context);
             }
             // The header names versions by project, which is known only once
             // definitions are loaded.
-            let mut state = inner.current(None).await;
+            let (mut state, mut blocking) = inner.current(None).await;
             let expected = state
                 .datafile
                 .as_ref()
@@ -279,9 +312,31 @@ impl FlagsClient {
                     if current_within(confirmed_at) || current_within(state.checked_at) {
                         let _ = inner.control.try_send(Control::Refresh(Some(expected)));
                     } else {
-                        state = inner.current(Some(expected)).await;
+                        (state, blocking) = inner.current(Some(expected)).await;
                     }
                 }
+            }
+
+            // Billing counts requests that read the definitions.
+            if let (Some(datafile), Some(request_id)) = (&state.datafile, request.request_id) {
+                let recorded = {
+                    let mut shared = lock(&inner.shared);
+                    let read = ConfigRead {
+                        request_id,
+                        host: request.host,
+                        cached,
+                        blocking,
+                        first_read: !std::mem::replace(&mut shared.first_read_done, true),
+                        duration: started.elapsed(),
+                        fetched: state.fetched,
+                        version_headers: shared.version_headers,
+                        driver_running: state.running,
+                        config_updated_at: datafile.config_updated_at(),
+                        revision: datafile.revision(),
+                    };
+                    shared.usage.record_read(read)
+                };
+                inner.recorded(recorded);
             }
 
             let unavailable = match (&state.datafile, &state.error) {
@@ -290,7 +345,7 @@ impl FlagsClient {
                 (None, None) if state.running => Some("timed out loading definitions".to_owned()),
                 (None, None) => Some(Error::DriverNotRunning.to_string()),
             };
-            Snapshot::new(state.datafile, unavailable)
+            Snapshot::new(state.datafile, unavailable, inner)
         }
     }
 
@@ -316,16 +371,37 @@ impl FlagsClient {
         }
     }
 
-    /// Stops the driver. Afterwards flags keep evaluating against the last
-    /// definitions, which no longer refresh.
+    // @lat: [[flags#Client#Flushing]]
+    /// Waits until the driver has sent the usage counted so far. Await it
+    /// before a response where the process may be frozen right after one,
+    /// as on Vercel Functions; a server that keeps running needs only
+    /// [`shutdown`](Self::shutdown).
+    ///
+    /// The driver does the sending, so this returns at once (with a warning)
+    /// when the driver is not running.
+    pub fn flush(&self) -> impl Future<Output = ()> + Send + 'static + use<> {
+        self.ask(Control::Flush)
+    }
+
+    /// Sends pending usage reports and stops the driver. Call it before the
+    /// process exits, for example on `SIGTERM`. Afterwards flags keep
+    /// evaluating against the last definitions, which no longer refresh,
+    /// and usage is no longer reported.
     pub fn shutdown(&self) -> impl Future<Output = ()> + Send + 'static + use<> {
+        self.ask(Control::Shutdown)
+    }
+
+    fn ask(
+        &self,
+        message: fn(oneshot::Sender<()>) -> Control,
+    ) -> impl Future<Output = ()> + Send + 'static + use<> {
         let inner = Arc::clone(&self.inner);
         async move {
             if !inner.running().await {
                 return;
             }
             let (done, finished) = oneshot::channel();
-            if inner.control.send(Control::Shutdown(done)).await.is_ok() {
+            if inner.control.send(message(done)).await.is_ok() {
                 // An error means the driver stopped, which also ends the wait.
                 let _ = finished.await;
             }
@@ -369,6 +445,8 @@ pub struct FlagsClientBuilder {
     retry: RetryPolicy,
     poll_interval: Duration,
     stale_while_revalidate: Duration,
+    evaluation_metrics: bool,
+    client_name: Option<String>,
 }
 
 impl fmt::Debug for FlagsClientBuilder {
@@ -383,6 +461,8 @@ impl fmt::Debug for FlagsClientBuilder {
             .field("retry", &self.retry)
             .field("poll_interval", &self.poll_interval)
             .field("stale_while_revalidate", &self.stale_while_revalidate)
+            .field("evaluation_metrics", &self.evaluation_metrics)
+            .field("client_name", &self.client_name)
             .finish()
     }
 }
@@ -460,6 +540,19 @@ impl FlagsClientBuilder {
         self
     }
 
+    /// Whether evaluation counts (the dashboard's charts) are reported;
+    /// they are by default. Config reads, which are billed, always are.
+    pub fn evaluation_metrics(mut self, enabled: bool) -> Self {
+        self.evaluation_metrics = enabled;
+        self
+    }
+
+    /// Names this client in evaluation reports.
+    pub fn client_name(mut self, name: impl Into<String>) -> Self {
+        self.client_name = Some(name.into());
+        self
+    }
+
     // @lat: [[flags#Client#Configuration]]
     /// Builds the client and its [`Driver`], without any I/O. Spawn the
     /// driver: `tokio::spawn(driver)`.
@@ -499,8 +592,9 @@ impl FlagsClientBuilder {
             .as_deref()
             .map(|project| header("project id", project))
             .transpose()?;
-        let vercel_env = env
-            .get("VERCEL_ENV")
+        let environment = env.get("VERCEL_ENV").map(str::to_owned);
+        let vercel_env = environment
+            .as_deref()
             .map(|value| header("VERCEL_ENV", value))
             .transpose()?;
         let user_agent = vercel_core::http::user_agent("flags", env!("CARGO_PKG_VERSION"));
@@ -520,6 +614,11 @@ impl FlagsClientBuilder {
             vercel_env,
             project,
             credential,
+            process: Process {
+                deployment_id: env.get("VERCEL_DEPLOYMENT_ID").map(str::to_owned),
+                region: env.get("VERCEL_REGION").map(str::to_owned),
+                environment: environment.or_else(|| env.get("NODE_ENV").map(str::to_owned)),
+            },
             context: self.context.clone(),
             shared: Arc::clone(&shared),
             state: state_tx,
@@ -527,6 +626,7 @@ impl FlagsClientBuilder {
             timeout: self.timeout,
             retry: self.retry,
             poll_interval: self.poll_interval,
+            client_name: self.client_name,
         };
         let client = FlagsClient {
             inner: Arc::new(Inner {
@@ -535,6 +635,7 @@ impl FlagsClientBuilder {
                 shared,
                 timeout: self.timeout,
                 stale_while_revalidate: self.stale_while_revalidate,
+                evaluation_metrics: self.evaluation_metrics,
             }),
             context: self.context,
         };

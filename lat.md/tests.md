@@ -1037,3 +1037,21 @@ A dropped driver is noticed at once and an unpolled one after the client's timeo
 ### Client futures are Send and 'static
 
 `evaluate`, `snapshot` and `ready` futures can be `tokio::spawn`ed after the client is dropped ([[api-design#Rust Idioms]]).
+
+### Usage is aggregated into ingest events
+
+Evaluations are counted per flag, variant, reason, revision and minute, and config reads once per request id, with the wire field names of `/v1/ingest`; only a batch's first event asks for the driver to be woken, and taking a batch empties it.
+
+### The driver reports config reads and evaluations
+
+`flush()` posts one `/v1/ingest` request with the SDK key, the flush reason, `X-Vercel-Env` and the deployment's OIDC token: one config read per request id with the request's and process's details, and evaluation counts per flag.
+
+Evaluations outside a request are counted but not billed; an empty batch sends nothing; `shutdown()` sends what is pending with reason `shutdown`.
+
+### Usage is flushed on a schedule
+
+A batch is sent five seconds after its last event (`idle_timeout`), a later event moving the deadline, and a minute after its first however busy (`max_timeout`).
+
+### Reporting never affects evaluations
+
+A refused usage report is dropped, not sent again, and flags keep evaluating; with evaluation metrics off only config reads are sent; without a driver `flush()` returns.
