@@ -7,6 +7,7 @@ use std::task::{Context as TaskContext, Poll};
 use std::time::Duration;
 
 use http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header};
+use serde_json::Value;
 use tokio::sync::{mpsc, watch};
 use tokio::time::Instant;
 use vercel_core::retry::{self, RetryDecision};
@@ -15,6 +16,7 @@ use vercel_core::{ApiError, Context, RetryPolicy, Token};
 
 use crate::auth::Credential;
 use crate::client::{Control, RECHECK, Shared, State, is_behind, lock};
+use crate::usage::{FlushReason, Process};
 use crate::{Datafile, Error, Result};
 
 /// Largest datafile accepted; real ones are far smaller.
@@ -24,10 +26,14 @@ const MAX_ERROR_BYTES: usize = 64 * 1024;
 
 const VERCEL_ENV: HeaderName = HeaderName::from_static("x-vercel-env");
 const SOURCE_PROJECT: HeaderName = HeaderName::from_static("x-vercel-flags-project-id");
+const FLUSH_REASON: HeaderName = HeaderName::from_static("x-vercel-flags-flush-reason");
+const EVALUATING_OIDC_TOKEN: HeaderName = HeaderName::from_static("x-vercel-flags-oidc-token");
+/// Events per ingest request (the server's limit is above this).
+const MAX_EVENTS_PER_REQUEST: usize = 2000;
 
 // @lat: [[flags#Client#Driver]]
 /// The background work of a [`FlagsClient`](crate::FlagsClient): loading the
-/// flag definitions and keeping them current. Returned with
+/// flag definitions, keeping them current and reporting usage. Returned with
 /// the client and run by the application:
 ///
 /// ```no_run
@@ -41,7 +47,7 @@ const SOURCE_PROJECT: HeaderName = HeaderName::from_static("x-vercel-flags-proje
 /// [`shutdown`](crate::FlagsClient::shutdown), or once every clone of the
 /// client is dropped. The client never spawns it itself, so the application
 /// chooses the runtime and owns the task.
-#[must_use = "a FlagsClient serves only defaults until its driver is spawned"]
+#[must_use = "a FlagsClient serves only defaults and reports no usage until its driver is spawned"]
 pub struct Driver {
     future: BoxFuture<'static, ()>,
 }
@@ -76,6 +82,7 @@ pub(crate) struct Worker {
     pub(crate) vercel_env: Option<HeaderValue>,
     pub(crate) project: Option<HeaderValue>,
     pub(crate) credential: Credential,
+    pub(crate) process: Process,
     pub(crate) context: Context,
     pub(crate) shared: Arc<Mutex<Shared>>,
     pub(crate) state: watch::Sender<State>,
@@ -83,6 +90,7 @@ pub(crate) struct Worker {
     pub(crate) timeout: Duration,
     pub(crate) retry: RetryPolicy,
     pub(crate) poll_interval: Duration,
+    pub(crate) client_name: Option<String>,
 }
 
 impl Worker {
@@ -93,14 +101,15 @@ impl Worker {
         loop {
             // With version headers the platform says when definitions change;
             // without them, ask on a schedule.
-            let polling = !lock(&self.shared).version_headers;
-            let message = if polling {
-                let until_poll = self.poll_interval.saturating_sub(polled_at.elapsed());
-                tokio::time::timeout(until_poll, self.control.recv())
-                    .await
-                    .ok()
-            } else {
-                Some(self.control.recv().await)
+            let (polling, flush_at) = {
+                let shared = lock(&self.shared);
+                (!shared.version_headers, shared.usage.due_at())
+            };
+            let poll_at = polling.then(|| polled_at + self.poll_interval);
+            let wake_at = poll_at.into_iter().chain(flush_at.map(|(at, _)| at)).min();
+            let message = match wake_at {
+                Some(at) => tokio::time::timeout_at(at, self.control.recv()).await.ok(),
+                None => Some(self.control.recv().await),
             };
             match message {
                 Some(Some(Control::Refresh(expected))) => {
@@ -109,18 +118,37 @@ impl Worker {
                         polled_at = Instant::now();
                     }
                 }
+                // The next turn of the loop schedules the batch's flush.
+                Some(Some(Control::UsagePending)) => {}
+                Some(Some(Control::Flush(done))) => {
+                    self.flush(FlushReason::IdleTimeout).await;
+                    let _ = done.send(());
+                }
                 Some(Some(Control::Shutdown(done))) => {
+                    self.flush(FlushReason::Shutdown).await;
                     let _ = done.send(());
                     break;
                 }
                 // Every client was dropped.
-                Some(None) => break,
-                // The poll is due, unless version headers arrived meanwhile.
+                Some(None) => {
+                    self.flush(FlushReason::Shutdown).await;
+                    break;
+                }
                 None => {
-                    if !lock(&self.shared).version_headers {
-                        self.fetch().await;
+                    // The poll is due, unless version headers arrived meanwhile.
+                    if poll_at.is_some_and(|at| at <= Instant::now()) {
+                        if !lock(&self.shared).version_headers {
+                            self.fetch().await;
+                        }
+                        polled_at = Instant::now();
                     }
-                    polled_at = Instant::now();
+                    // The batch is due, unless later events moved its deadline.
+                    let due = lock(&self.shared).usage.due_at();
+                    if let Some((at, reason)) = due
+                        && at <= Instant::now()
+                    {
+                        self.flush(reason).await;
+                    }
                 }
             }
         }
@@ -195,6 +223,51 @@ impl Worker {
         Datafile::from_json(&body)
     }
 
+    // @lat: [[flags#Client#Driver#Reporting]]
+    /// Sends everything counted so far to `/v1/ingest`. A batch that keeps
+    /// failing is dropped: reporting never fails evaluations.
+    async fn flush(&self, reason: FlushReason) {
+        let events = lock(&self.shared)
+            .usage
+            .take(&self.process, self.client_name.as_deref());
+        if events.is_empty() {
+            return;
+        }
+        let url = self.endpoint("/v1/ingest");
+        let mut headers = self.base_headers();
+        headers.insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("application/json"),
+        );
+        headers.insert(FLUSH_REASON, HeaderValue::from_static(reason.as_str()));
+        // With an SDK key, the deployment's own token says who evaluated.
+        if matches!(self.credential, Credential::SdkKey(_))
+            && let Ok(token) = self.oidc_token().await
+            && let Ok(mut value) = HeaderValue::try_from(token.expose())
+        {
+            value.set_sensitive(true);
+            headers.insert(EVALUATING_OIDC_TOKEN, value);
+        }
+        for chunk in events.chunks(MAX_EVENTS_PER_REQUEST) {
+            let body = Value::Array(chunk.to_vec()).to_string();
+            let sent = self
+                .send(
+                    |token| {
+                        self.http
+                            .post(url.clone())
+                            .headers(headers.clone())
+                            .bearer_auth(token.expose())
+                            .body(body.clone())
+                    },
+                    MAX_ERROR_BYTES,
+                )
+                .await;
+            if let Err(error) = sent {
+                tracing::warn!(%error, events = chunk.len(), "failed to report Vercel Flags usage");
+            }
+        }
+    }
+
     fn endpoint(&self, path: &str) -> reqwest::Url {
         let mut url = self.api_url.clone();
         let joined = format!("{}{path}", url.path().trim_end_matches('/'));
@@ -220,7 +293,14 @@ impl Worker {
     async fn oidc_token(&self) -> Result<Token> {
         let context = lock(&self.shared).request_context.clone();
         let context = context.as_ref().unwrap_or(&self.context);
-        Ok(context.oidc_token().send().await?)
+        let lookup = context.oidc_token();
+        // With an SDK key the token only labels reports, which is not worth
+        // minting one with the Vercel CLI.
+        let lookup = match self.credential {
+            Credential::Oidc => lookup,
+            _ => lookup.without_local_refresh(),
+        };
+        Ok(lookup.send().await?)
     }
 
     async fn bearer(&self) -> Result<Token> {

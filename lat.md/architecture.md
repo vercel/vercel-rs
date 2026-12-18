@@ -10,7 +10,7 @@ Other Vercel services offered by other-language SDKs (functions, projects/deploy
 
 vercel-cache reads and writes [[runtime-cache]] entries, configured by the platform's environment.
 
-vercel-flags-core loads a project's Vercel Flags definitions and evaluates them locally ([[flags]]); usage reporting is not implemented yet.
+vercel-flags-core loads a project's Vercel Flags definitions, evaluates them locally and reports usage ([[flags]]).
 
 vercel-sandbox manages sandboxes and their sessions, runs commands in them, writes their input, streams their output and reads, writes, lists and removes files ([[sandbox]]); snapshots and PTYs follow the plan there.
 
@@ -231,7 +231,8 @@ It depends on `sha2` (RustCrypto, pure Rust) for key hashing: the TLS provider's
 Vercel Flags: a client that loads a project's definitions and the engine that evaluates them, a Rust `@vercel/flags-core`; behaviour in [[flags]].
 
 - `client`: [[crates/vercel-flags-core/src/client.rs#FlagsClient]], its builder and the state it shares with the driver.
-- `driver`: [[crates/vercel-flags-core/src/driver.rs#Driver]], the one task that fetches, returned with the client and spawned by the application.
+- `driver`: [[crates/vercel-flags-core/src/driver.rs#Driver]], the one task that fetches and reports, returned with the client and spawned by the application.
+- `usage`: the pending usage counts and the `/v1/ingest` events they become.
 - `snapshot`, `ops`: one revision of the definitions for a request, and the `evaluate` request builder.
 - `datafile`: [[crates/vercel-flags-core/src/datafile.rs#Datafile]], the parsed definitions, which also evaluate without a client.
 - `engine/`: the decoded datafile model (`model`), evaluation (`eval`, a port of `evaluate.ts`) and the JavaScript semantics it needs (`js`).
