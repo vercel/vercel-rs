@@ -10,6 +10,7 @@ This directory defines the high-level concepts, business logic, and architecture
 - [[pr-policy-tests]] — small workflow checks for migration notes and explicit release acknowledgment
 - [[blob]] — Vercel Blob behaviour: auth, endpoints, headers, retries, multipart, errors
 - [[drives]] — Vercel Drives behaviour: endpoints, credentials, regions, retries, mounts
+- [[flags]] — Vercel Flags: datafile format and the local evaluation engine
 - [[oidc]] — Vercel OIDC for applications: token exchange
 - [[runtime-cache]] — Vercel Runtime Cache behaviour: configuration, keys, operations, credentials
 - [[sandbox]] — Vercel Sandbox: vercel-py's design, wire protocol, the Rust design and the PR plan

@@ -969,3 +969,35 @@ Writes upload the archive to a new `/tmp/vercel-upload-…` directory, then run 
 ### A user's staged upload is removed if never placed
 
 When the upload fails, or the `place` request fails before the helper runs, the next request is `sudo rm -rf -- <staging>` for the directory the archive named.
+
+## vercel-flags-core
+
+Engine parity with `@vercel/flags-core`: expected values are those its own tests state ([[flags#Evaluation Engine]]).
+
+### Buckets match the TypeScript engine
+
+xxHash32 reference vectors pass, and splits assign exactly as upstream states: 10 000 ids over four equal weights with seed 9 give 2477/2602/2458/2463, and single ids land on the variants upstream names.
+
+### Segment splits match the TypeScript engine
+
+Segment `passPromille` splits pass exactly the counts upstream states for 10 000 names: 5023 at 50 %, 118 at 1 % and 9903 at 99 %.
+
+### Rollouts follow their slots and equal splits
+
+Before its start a rollout serves the old variant, after its slots everyone gets the new one, and at any promille it assigns every id exactly like the equivalent split, in both variant orders.
+
+### Comparators follow JavaScript semantics
+
+Each comparator matches, misses and handles unset values as in JavaScript; unknown comparators never match.
+
+Covered: strict equality, case folding, `containsAllOf`'s unique-string fast path, relational coercion, ECMAScript regex with the 10 000-unit cap and ISO dates.
+
+### Evaluation order follows the TypeScript engine
+
+Targets win over rules, rules over the fallthrough; paused environments and `reuse` serve their variant; variant ids come back with the value.
+
+### Failed evaluations serve the default
+
+Every evaluation failure serves the default with `Reason::Error` and the matching error, without failing other flags or panicking.
+
+Covered: a missing flag, a value of the wrong type, a missing environment, circular reuse, an out-of-range variant, an unknown outcome and a malformed definition.
