@@ -23,6 +23,7 @@ vercel-blob = { path = "crates/vercel-blob", version = "=0.1.0-alpha.2", default
 vercel-cache = { path = "crates/vercel-cache", version = "=0.1.0-alpha.2", default-features = false }
 vercel-drives = { path = "crates/vercel-drives", version = "=0.1.0-alpha.2", default-features = false }
 vercel-oidc = { path = "crates/vercel-oidc", version = "=0.1.0-alpha.2", default-features = false }
+vercel-otel = { path = "crates/vercel-otel", version = "=0.1.0-alpha.2", default-features = false }
 vercel-sandbox = { path = "crates/vercel-sandbox", version = "=0.1.0-alpha.2", default-features = false }
 
 # --- third party (pure Rust, musl-friendly) ---------------------------------
@@ -42,6 +43,10 @@ futures-core = { version = "0.3", default-features = false, features = ["std"] }
 # Already built with `alloc` by reqwest: stream adapters and bounded concurrency.
 futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
 http = { version = "1.3", default-features = false, features = ["std"] }
+# OpenTelemetry API and SDK, traces only (vercel-otel). No batch processor or
+# exporter: spans go to the Vercel runtime synchronously.
+opentelemetry = { version = "0.33", default-features = false, features = ["trace"] }
+opentelemetry_sdk = { version = "0.33", default-features = false, features = ["trace"] }
 # Standards-compliant HTTP dates, with no dependencies.
 httpdate = { version = "1", default-features = false }
 # Streams response bodies frame by frame (already in the graph via reqwest).

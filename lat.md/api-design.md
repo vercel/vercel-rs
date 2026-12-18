@@ -146,3 +146,9 @@ Intentional interface differences from other-language Vercel SDKs, so future wor
 | `set` options `{ ttl, tags, name }` with `ttl` in seconds | `.ttl(Duration)`, `.tag(..)`/`.tags(..)`, `.name(..)` | Builder setters; `Duration` rounded up to whole seconds |
 | `expireTag(tag \| tag[])` | `expire_tags(tags)` | One method taking any iterator of tags |
 | `@vercel/functions` sends the key as the display name by default | No display name unless `.name(..)` is set (as vercel-go) | The key may be private; only its hash leaves the process |
+| `registerOTel()` / `register_otel()` install the global tracer provider and propagator | `tracer_provider(&ctx)...build()` returns an `SdkTracerProvider` and `propagator()` a propagator; the app installs them | The SDK owns no global state; apps also compose them with `tracing-opentelemetry` ([[otel#Setup]]) |
+| The runtime gives the SDK its request through ambient state (`AsyncLocalStorage`, `ContextVar`) | The request ID travels in the OpenTelemetry `Context`, from the header, and the app passes `vercel_runtime::report_spans` once | Nothing is ambient; spans in spawned tasks keep their request ([[otel#Request Routing]]) |
+| `@vercel/otel` batches spans and flushes them in `waitUntil` within `flushTimeoutMillis` | Each sampled span is sent when it ends; no flush or timeout | Nothing is buffered and no task is hidden, as in the Python port ([[otel#Timing]]) |
+| `registerOTel()` options `propagators`, `traceExporter`, `instrumentations`, `attributesFromHeaders`, automatic OTLP export | Not offered; `span_processor(..)` takes any processor, `VercelRuntimePropagator` composes with any propagator | The Python port's scope |
+| vercel-py's second `register_otel()` reuses the first provider | Each `build()` makes a new provider | There is no global to guard |
+| vercel-py keeps some empty `VERCEL_*` values as attributes | Empty variables are unset | `Env` treats empty values as unset everywhere |

@@ -4,11 +4,13 @@ vercel-rs is a Cargo workspace of small, focused SDK crates for Vercel services.
 
 ## Scope
 
-Published crates: [[architecture#Crates#vercel-core]], [[architecture#Crates#vercel-blob]], [[architecture#Crates#vercel-drives]], [[architecture#Crates#vercel-sandbox]] and [[architecture#Crates#vercel-oidc]]. [[architecture#Crates#vercel-cache]] and the [[architecture#Crates#vercel facade]] are in the workspace but not yet published.
+Published crates: [[architecture#Crates#vercel-core]], [[architecture#Crates#vercel-blob]], [[architecture#Crates#vercel-drives]], [[architecture#Crates#vercel-sandbox]] and [[architecture#Crates#vercel-oidc]]. [[architecture#Crates#vercel-cache]], [[architecture#Crates#vercel-otel]] and the [[architecture#Crates#vercel facade]] are in the workspace but not yet published.
 
 Other Vercel services offered by other-language SDKs (functions, projects/deployments API, queue, workflow, connect) are deferred. Every SDK client is configured from one shared [[architecture#Crates#vercel-core#Context]]: the environment snapshot, the connection pool, the request being handled and the OIDC token they lead to. OIDC token verification is deferred. vercel-drives manages Drives ([[drives]]), the persistent filesystems sandboxes mount. Blob uses the context's OIDC token with `BLOB_STORE_ID`, or a read-write token ([[blob#Authentication]]).
 
 vercel-cache reads and writes [[runtime-cache]] entries, configured by the platform's environment.
+
+vercel-otel sets up OpenTelemetry so that spans reach Vercel Tracing through the Vercel Rust runtime ([[otel]]).
 
 vercel-sandbox manages sandboxes and their sessions, runs commands in them, writes their input, streams their output and reads, writes, lists and removes files ([[sandbox]]); snapshots and PTYs follow the plan there.
 
@@ -30,6 +32,7 @@ vercel-rs/
     ├── vercel-cache/     # Runtime Cache SDK (async)
     ├── vercel-drives/    # Drives SDK
     ├── vercel-oidc/      # OIDC token exchange
+    ├── vercel-otel/      # OpenTelemetry setup for Vercel Tracing
     ├── vercel-sandbox/   # Sandbox SDK (async; lifecycle, commands and output so far)
     └── vercel/           # facade, re-exports behind features
 ```
@@ -38,7 +41,7 @@ This mirrors google-cloud-rust (shared `gax` core + per-service crates) and asyn
 
 ## Crates
 
-Each crate has a single responsibility; the dependency graph is `vercel` → `vercel-blob`, `vercel-cache`, `vercel-drives`, `vercel-oidc` → `vercel-core`.
+Each crate has a single responsibility; the dependency graph is `vercel` → `vercel-blob`, `vercel-cache`, `vercel-drives`, `vercel-oidc`, `vercel-otel` → `vercel-core`.
 
 ### vercel-core
 
@@ -222,6 +225,17 @@ The Vercel Runtime Cache SDK, behaviour in [[runtime-cache]]. It lives in `crate
 - `error`: one `Error` enum.
 
 It depends on `sha2` (RustCrypto, pure Rust) for key hashing: the TLS provider's digest cannot be relied on, since aws-lc-rs and ring are alternatives. There is no blocking mirror yet, and it has `publish = false`.
+
+### vercel-otel
+
+OpenTelemetry setup for Vercel Tracing, behaviour in [[otel]]. It lives in `crates/vercel-otel` and is imported as `vercel_otel`, named like `@vercel/otel` and vercel-py's `vercel-otel`.
+
+- `lib`: [[crates/vercel-otel/src/lib.rs#tracer_provider]], its builder and the resource attributes; [[crates/vercel-otel/src/lib.rs#propagator]].
+- `propagator`: [[crates/vercel-otel/src/propagator.rs#VercelRuntimePropagator]].
+- `processor`: the private span processor that sends each span through the runtime.
+- `encode`: the OTLP/JSON subset that the platform accepts.
+
+It depends on `opentelemetry` and `opentelemetry_sdk` with only `trace` (no batch processor, no exporter, no runtime), and uses `vercel-core` only for the context's environment. It has `publish = false`.
 
 ### vercel facade
 
