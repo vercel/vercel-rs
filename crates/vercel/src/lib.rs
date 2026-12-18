@@ -21,6 +21,7 @@
 //! | `cache` | | `cache`: Vercel Runtime Cache, a key-value cache for functions and builds (`vercel-cache`) |
 //! | `drives` | | `drives`: Vercel Drives, persistent filesystems for sandboxes (`vercel-drives`) |
 //! | `oidc` | | `oidc`: exchanging Vercel OIDC tokens for other audiences (`vercel-oidc`) |
+//! | `otel` | | `otel`: OpenTelemetry setup that sends spans to Vercel Tracing (`vercel-otel`) |
 //! | `sandbox` | | `sandbox`: Vercel Sandbox, isolated microVMs (`vercel-sandbox`) |
 //!
 //! TLS, compression and protocol features (`rustls-aws-lc-rs`, `rustls-ring`,
@@ -55,6 +56,10 @@ pub use vercel_drives as drives;
 /// Vercel OIDC: exchanging tokens for other audiences.
 #[cfg(feature = "oidc")]
 pub use vercel_oidc as oidc;
+
+/// OpenTelemetry for Vercel Functions: spans in Vercel Tracing.
+#[cfg(feature = "otel")]
+pub use vercel_otel as otel;
 
 /// Vercel Sandbox: isolated microVMs for running untrusted code.
 #[cfg(feature = "sandbox")]

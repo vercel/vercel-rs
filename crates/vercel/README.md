@@ -16,6 +16,7 @@ so builds only compile what they use.
 | `blob` | yes | [Vercel Blob](https://docs.rs/vercel-blob) object storage |
 | `drives` | | Vercel Drives: persistent filesystems that sandboxes mount |
 | `oidc` | | [Vercel OIDC](https://vercel.com/docs/oidc) token exchange |
+| `otel` | | OpenTelemetry setup for [Vercel Tracing](https://vercel.com/docs/tracing) |
 | `sandbox` | | Vercel Sandbox: isolated microVMs for running untrusted code |
 
 ```rust,no_run

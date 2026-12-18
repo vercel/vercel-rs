@@ -2211,6 +2211,7 @@ dependencies = [
  "vercel-core",
  "vercel-drives",
  "vercel-oidc",
+ "vercel-otel",
  "vercel-sandbox",
 ]
 
