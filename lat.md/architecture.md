@@ -239,11 +239,11 @@ It depends on `opentelemetry` and `opentelemetry_sdk` with only `trace` (no batc
 
 ### vercel facade
 
-The `vercel` crate re-exports service crates behind cargo features (`blob`, default, `cache`, `drives`, `oidc` and `sandbox`), so users can depend on one crate and pick services.
+The `vercel` crate re-exports service crates behind cargo features (`blob`, default, `cache`, `drives`, `oidc`, `otel` and `sandbox`), so users can depend on one crate and pick services.
 
 It currently has `publish = false`: [[releases]] ship vercel-core, vercel-blob, vercel-drives, vercel-sandbox and vercel-oidc. The facade remains available inside the workspace until its publication is explicitly enabled.
 
-It contains no logic of its own: `vercel::blob` is `vercel_blob`, `vercel::drives` is `vercel_drives`, `vercel::oidc` is `vercel_oidc`, `vercel::cache` is `vercel_cache` and `vercel::core` is `vercel_core`. TLS, compression and protocol features are forwarded to vercel-core.
+It contains no logic of its own: `vercel::blob` is `vercel_blob`, `vercel::drives` is `vercel_drives`, `vercel::oidc` is `vercel_oidc`, `vercel::cache` is `vercel_cache`, `vercel::otel` is `vercel_otel` and `vercel::core` is `vercel_core`. TLS, compression and protocol features are forwarded to vercel-core.
 
 ## Interface Shape
 

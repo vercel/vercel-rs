@@ -334,13 +334,13 @@ With a client `traceparent` and valid platform IDs (either case), the parent is 
 
 ### Spans encode in the subset the platform accepts
 
-Kind and status are numbers, ints are JSON integers, NaN becomes a string, arrays nest, events and links carry `attributes` arrays, and times are decimal strings.
+Kind and status are numbers, ints are JSON integers, NaN becomes a string, events and links carry `attributes` arrays, and times are decimal strings.
 
 There is no `flags` or `schemaUrl`, and request ID `u32::MAX` is kept.
 
 ### The sampler and span processors pass through
 
-An app's span processor gets spans when no report function is set, and an always-off sampler sends nothing to Vercel or to the app's processor.
+An app's span processor gets spans alongside the report function, and an always-off sampler sends nothing to Vercel or to the app's processor.
 
 ## vercel-blob
 

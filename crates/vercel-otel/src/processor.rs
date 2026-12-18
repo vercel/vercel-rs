@@ -78,9 +78,11 @@ impl SpanProcessor for VercelSpanProcessor {
     }
 
     fn set_resource(&mut self, resource: &Resource) {
-        self.resource = resource
+        let mut attributes: Vec<KeyValue> = resource
             .iter()
             .map(|(key, value)| KeyValue::new(key.clone(), value.clone()))
             .collect();
+        attributes.sort_by(|a, b| a.key.as_str().cmp(b.key.as_str()));
+        self.resource = attributes;
     }
 }

@@ -17,12 +17,10 @@ use serde::ser::{SerializeSeq, SerializeStruct, Serializer};
 
 /// Encodes one span with its resource as a `resourceSpans` JSON array.
 pub(crate) fn resource_spans(resource: &[KeyValue], span: &SpanData) -> serde_json::Result<String> {
-    let mut resource_attributes: Vec<&KeyValue> = resource.iter().collect();
-    resource_attributes.sort_by(|a, b| a.key.as_str().cmp(b.key.as_str()));
     let scope = &span.instrumentation_scope;
     serde_json::to_string(&[ResourceSpans {
         resource: Resource {
-            attributes: SortedAttributes(&resource_attributes),
+            attributes: Attributes(resource),
         },
         scope_spans: [ScopeSpans {
             scope: Scope {
@@ -43,7 +41,7 @@ struct ResourceSpans<'a> {
 
 #[derive(Serialize)]
 struct Resource<'a> {
-    attributes: SortedAttributes<'a>,
+    attributes: Attributes<'a>,
 }
 
 #[derive(Serialize)]
@@ -172,19 +170,6 @@ impl<'a> Status<'a> {
     fn new(code: u8, message: &'a str) -> Self {
         let message = (!message.is_empty()).then_some(message);
         Self { code, message }
-    }
-}
-
-/// OTLP `KeyValue`s in a fixed order: `[{"key": .., "value": AnyValue}]`.
-struct SortedAttributes<'a>(&'a [&'a KeyValue]);
-
-impl Serialize for SortedAttributes<'_> {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let mut seq = serializer.serialize_seq(Some(self.0.len()))?;
-        for attribute in self.0 {
-            seq.serialize_element(&KeyValueJson(attribute))?;
-        }
-        seq.end()
     }
 }
 

@@ -21,9 +21,8 @@
 //! use vercel_otel::vercel_core::Context;
 //!
 //! let ctx = Context::from_env()?;
-//! let provider = vercel_otel::tracer_provider(&ctx)
+//! let provider = vercel_otel::tracer_provider(&ctx, vercel_runtime::report_spans)
 //!     .service_name("my-app")
-//!     .report_spans_with(vercel_runtime::report_spans)
 //!     .build();
 //!
 //! // The app, not this crate, installs the OpenTelemetry globals.
@@ -72,30 +71,30 @@
 //!   request the parent, and records the request in the context.
 //! - Each span started from that context, in the handler, a spawned task or
 //!   `wait_until` work, is sent when it ends, if it is sampled, through the
-//!   function given to [`report_spans_with`](TracerProviderBuilder::report_spans_with)
+//!   `report_spans` function passed to [`tracer_provider`]
 //!   (`vercel_runtime::report_spans` on the Vercel Rust runtime).
 //!
-//! Nothing is buffered, so there is nothing to flush. When no report function
-//! is set (outside Vercel), no span is sent to Vercel, but other span
-//! processors still get them.
+//! Nothing is buffered, so there is nothing to flush. Outside Vercel,
+//! `vercel_runtime::report_spans` is a no-op, while other span processors still
+//! receive spans.
 //!
 //! A span is not stored in Vercel Tracing in three cases:
 //!
 //! - **No request in the `Context`**: a span started outside a request, a new
 //!   root span inside a handler, or a `tracing` span entered before
 //!   `set_parent`.
-//! - **A span that ends in a task that nobody awaits**: it arrives after the
-//!   request's `end` message (Lambda drops it and Hive marks it unstored).
-//!   Await spawned tasks or run them with `wait_until`.
+//! - **A span that ends in a task that nobody awaits**: the platform does not
+//!   store a span that arrives after the request's `end` message. Await spawned
+//!   tasks or run background work with `AppState::wait_until`.
 //! - **With `tracing`, a span that a child in such a task holds open**: the
-//!   child keeps the parent `tracing` span alive past `end`, so both arrive
+//!   child keeps the parent `tracing::Span` alive past `end`, so both arrive
 //!   late.
 //!
 //! # Index
 //!
 //! | | |
 //! |---|---|
-//! | Setup | [`tracer_provider`] and its [`TracerProviderBuilder`] |
+//! | Setup | [`tracer_provider`] and its [`Builder`] |
 //! | Propagation | [`propagator`] and [`VercelRuntimePropagator`] |
 //! | Re-exports | [`opentelemetry`], [`opentelemetry_sdk`], [`vercel_core`] |
 #![cfg_attr(docsrs, feature(doc_cfg))]
@@ -111,7 +110,9 @@ use opentelemetry::KeyValue;
 use opentelemetry::propagation::TextMapCompositePropagator;
 use opentelemetry_sdk::Resource;
 use opentelemetry_sdk::propagation::{BaggagePropagator, TraceContextPropagator};
-use opentelemetry_sdk::trace::{SdkTracerProvider, ShouldSample, SpanProcessor};
+use opentelemetry_sdk::trace::{
+    SdkTracerProvider, ShouldSample, SpanProcessor, TracerProviderBuilder,
+};
 use percent_encoding::percent_decode_str;
 use vercel_core::Context;
 use vercel_core::env::Env;
@@ -124,14 +125,22 @@ pub use vercel_core;
 
 /// Starts a tracer provider that sends spans to Vercel Tracing.
 ///
+/// `report_spans` sends the spans of a request: on the Vercel Rust runtime,
+/// pass `vercel_runtime::report_spans`. It gets the request ID and an OTLP/JSON
+/// `resourceSpans` array with one span, and runs in the task that ends the
+/// span.
+///
 /// The resource attributes come from `ctx`'s environment when
-/// [`build`](TracerProviderBuilder::build) runs.
-pub fn tracer_provider(ctx: &Context) -> TracerProviderBuilder {
-    TracerProviderBuilder {
+/// [`build`](Builder::build) runs.
+pub fn tracer_provider(
+    ctx: &Context,
+    report_spans: impl Fn(u32, &str) + Send + Sync + 'static,
+) -> Builder {
+    Builder {
         env: ctx.env().clone(),
         service_name: None,
         attributes: Vec::new(),
-        report: None,
+        report: Arc::new(report_spans),
         inner: SdkTracerProvider::builder(),
     }
 }
@@ -149,15 +158,15 @@ pub fn propagator() -> TextMapCompositePropagator {
 
 /// Configures an OpenTelemetry [`SdkTracerProvider`] for a Vercel Function.
 /// Made by [`tracer_provider`].
-pub struct TracerProviderBuilder {
+pub struct Builder {
     env: Env,
     service_name: Option<String>,
     attributes: Vec<KeyValue>,
-    report: Option<processor::Report>,
-    inner: opentelemetry_sdk::trace::TracerProviderBuilder,
+    report: processor::Report,
+    inner: TracerProviderBuilder,
 }
 
-impl TracerProviderBuilder {
+impl Builder {
     /// The `service.name` resource attribute. `OTEL_SERVICE_NAME` wins over
     /// it; without either it is `app`.
     pub fn service_name(mut self, name: impl Into<String>) -> Self {
@@ -187,35 +196,22 @@ impl TracerProviderBuilder {
         self
     }
 
-    /// The function that sends the spans of a request: on the Vercel Rust
-    /// runtime, `vercel_runtime::report_spans`.
-    ///
-    /// It gets the request ID and an OTLP/JSON `resourceSpans` array with one
-    /// span, and runs in the task that ends the span. Without it, no span is
-    /// sent to Vercel.
-    pub fn report_spans_with(mut self, report: impl Fn(u32, &str) + Send + Sync + 'static) -> Self {
-        self.report = Some(Arc::new(report));
-        self
-    }
-
     /// Builds the tracer provider. It sets no global; the app passes it to
     /// `opentelemetry::global::set_tracer_provider` if it wants one.
     pub fn build(self) -> SdkTracerProvider {
         let resource = resource(&self.env, self.service_name, self.attributes);
-        let mut inner = self.inner.with_resource(resource);
-        if let Some(report) = self.report {
-            inner = inner.with_span_processor(processor::VercelSpanProcessor::new(report));
-        }
-        inner.build()
+        self.inner
+            .with_resource(resource)
+            .with_span_processor(processor::VercelSpanProcessor::new(self.report))
+            .build()
     }
 }
 
-impl fmt::Debug for TracerProviderBuilder {
+impl fmt::Debug for Builder {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("TracerProviderBuilder")
+        f.debug_struct("Builder")
             .field("service_name", &self.service_name)
             .field("attributes", &self.attributes)
-            .field("report", &self.report.is_some())
             .finish_non_exhaustive()
     }
 }

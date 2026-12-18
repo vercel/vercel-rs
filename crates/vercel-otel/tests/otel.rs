@@ -14,9 +14,9 @@ use opentelemetry::trace::{
 };
 use opentelemetry::{Context as OtelContext, KeyValue};
 use opentelemetry_sdk::error::OTelSdkResult;
-use opentelemetry_sdk::trace::{Sampler, SdkTracerProvider, Span, SpanData, SpanProcessor};
+use opentelemetry_sdk::trace::{Sampler, Span, SpanData, SpanProcessor};
 use serde_json::{Value, json};
-use vercel_otel::TracerProviderBuilder;
+use vercel_otel::Builder;
 use vercel_otel::vercel_core::Context;
 
 const TRACE_ID: &str = "0af7651916cd43dd8448eb211c80319c";
@@ -25,21 +25,18 @@ const TRACEPARENT: &str = "00-11111111111111111111111111111111-2222222222222222-
 
 type Frames = Arc<Mutex<Vec<(u32, Value)>>>;
 
-fn builder(env: &[(&str, &str)]) -> TracerProviderBuilder {
+fn builder(env: &[(&str, &str)], frames: &Frames) -> Builder {
     let env = env.iter().copied().collect();
-    vercel_otel::tracer_provider(&Context::builder().env(env).build().unwrap())
-}
-
-fn reporting(builder: TracerProviderBuilder, frames: &Frames) -> SdkTracerProvider {
     let frames = frames.clone();
-    builder
-        .report_spans_with(move |id, json| {
+    vercel_otel::tracer_provider(
+        &Context::builder().env(env).build().unwrap(),
+        move |id, json| {
             frames
                 .lock()
                 .unwrap()
                 .push((id, serde_json::from_str(json).unwrap()));
-        })
-        .build()
+        },
+    )
 }
 
 fn extract(headers: &[(&str, &str)]) -> OtelContext {
@@ -66,7 +63,7 @@ fn span(frame: &Value) -> &Value {
 #[tokio::test]
 async fn spans_of_a_request_are_sent_for_it() {
     let frames = Frames::default();
-    let provider = reporting(builder(&[]), &frames);
+    let provider = builder(&[], &frames).build();
     let tracer = provider.tracer("test");
 
     let cx = extract(&request_headers("7"));
@@ -138,9 +135,9 @@ fn the_platform_span_wins_over_traceparent() {
 // @lat: [[tests#vercel-otel#Resource attributes follow the environment]]
 #[test]
 fn resource_attributes_follow_the_environment() {
-    let resource = |builder: TracerProviderBuilder| {
+    let resource = |env: &[(&str, &str)], configure: fn(Builder) -> Builder| {
         let frames = Frames::default();
-        let tracer = reporting(builder, &frames).tracer("test");
+        let tracer = configure(builder(env, &frames)).build().tracer("test");
         tracer
             .start_with_context("op", &extract(&request_headers("1")))
             .end();
@@ -160,7 +157,7 @@ fn resource_attributes_follow_the_environment() {
     };
 
     let all = resource(
-        builder(&[
+        &[
             ("VERCEL_ENV", "preview"),
             ("VERCEL_REGION", "iad1"),
             ("VERCEL_DEPLOYMENT_ID", "dpl_1"),
@@ -170,9 +167,11 @@ fn resource_attributes_follow_the_environment() {
                 "vercel.region=sfo1, team=a%20b,bad",
             ),
             ("OTEL_SERVICE_NAME", "from-env"),
-        ])
-        .service_name("from-code")
-        .resource_attributes([KeyValue::new("env", "custom")]),
+        ],
+        |b| {
+            b.service_name("from-code")
+                .resource_attributes([KeyValue::new("env", "custom")])
+        },
     );
     let s = |v: &str| json!({ "stringValue": v });
     assert_eq!(all["service.name"], s("from-env"));
@@ -185,17 +184,17 @@ fn resource_attributes_follow_the_environment() {
     assert!(!all.contains_key("vercel.host"));
 
     assert_eq!(
-        resource(builder(&[]).service_name("from-code"))["service.name"],
+        resource(&[], |b| b.service_name("from-code"))["service.name"],
         s("from-code")
     );
-    assert_eq!(resource(builder(&[]))["service.name"], s("app"));
+    assert_eq!(resource(&[], |b| b)["service.name"], s("app"));
 }
 
 // @lat: [[tests#vercel-otel#Spans encode in the subset the platform accepts]]
 #[test]
 fn spans_encode_in_the_subset_the_platform_accepts() {
     let frames = Frames::default();
-    let tracer = reporting(builder(&[]), &frames).tracer("test");
+    let tracer = builder(&[], &frames).build().tracer("test");
     let link = SpanContext::new(
         opentelemetry::trace::TraceId::from_hex(TRACE_ID).unwrap(),
         opentelemetry::trace::SpanId::from_bytes([1; 8]),
@@ -254,7 +253,7 @@ fn spans_encode_in_the_subset_the_platform_accepts() {
 
     // An empty scope version is omitted; a non-empty one is kept.
     let scope_frames = Frames::default();
-    let provider = reporting(builder(&[]), &scope_frames);
+    let provider = builder(&[], &scope_frames).build();
     let empty_version = provider.tracer_with_scope(
         opentelemetry::InstrumentationScope::builder("empty-ver")
             .with_version("")
@@ -305,26 +304,30 @@ fn the_sampler_and_span_processors_pass_through() {
     let cx = extract(&request_headers("1"));
 
     let ended = Arc::new(AtomicUsize::new(0));
-    let tracer = builder(&[])
+    let frames = Frames::default();
+    let tracer = builder(&[], &frames)
         .span_processor(Counter(ended.clone()))
         .build()
         .tracer("test");
     tracer.start_with_context("op", &cx).end();
-    assert_eq!(ended.load(Ordering::SeqCst), 1, "no report function");
+    assert_eq!(frames.lock().unwrap().len(), 1);
+    assert_eq!(
+        ended.load(Ordering::SeqCst),
+        1,
+        "app span processor receives ended spans"
+    );
 
     let frames = Frames::default();
-    let tracer = reporting(
-        builder(&[])
-            .sampler(Sampler::AlwaysOff)
-            .span_processor(Counter(ended.clone())),
-        &frames,
-    )
-    .tracer("test");
+    let tracer = builder(&[], &frames)
+        .sampler(Sampler::AlwaysOff)
+        .span_processor(Counter(ended.clone()))
+        .build()
+        .tracer("test");
     tracer.start_with_context("op", &cx).end();
     assert!(frames.lock().unwrap().is_empty());
     assert_eq!(
         ended.load(Ordering::SeqCst),
         1,
-        "unsampled spans do not end"
+        "unsampled spans do not record, so on_end is not called"
     );
 }

@@ -19,9 +19,8 @@ use vercel_otel::vercel_core::Context;
 
 fn main() -> Result<(), vercel_otel::vercel_core::Error> {
     let ctx = Context::from_env()?;
-    let provider = vercel_otel::tracer_provider(&ctx)
+    let provider = vercel_otel::tracer_provider(&ctx, vercel_runtime::report_spans)
         .service_name("my-app")
-        .report_spans_with(vercel_runtime::report_spans)
         .build();
 
     // The app, not this crate, installs the OpenTelemetry globals.
@@ -70,8 +69,8 @@ stored in Vercel Tracing in three cases:
 
 - **No request in the `Context`**: a span started outside a request, a new root
   span inside a handler, or a `tracing` span entered before `set_parent`.
-- **A span that ends in a task that nobody awaits**: it arrives after the
-  request's `end` message (Lambda drops it and Hive marks it unstored). Await
-  spawned tasks or run background work with `AppState::wait_until`.
+- **A span that ends in a task that nobody awaits**: the platform does not
+  store a span that arrives after the request's `end` message. Await spawned
+  tasks or run background work with `AppState::wait_until`.
 - **With `tracing`, a span that a child in such a task holds open**: the child
   keeps the parent `tracing::Span` alive past `end`, so both arrive late.

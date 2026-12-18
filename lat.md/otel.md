@@ -9,7 +9,7 @@ Its scope is the Python port's: `service.name`, resource attributes from `VERCEL
 The Vercel Rust runtime (`vercel_runtime`) owns the only IPC connection and has no OpenTelemetry dependency; this crate owns OpenTelemetry and has no runtime dependency.
 
 - The runtime adds one function, `vercel_runtime::report_spans(request_id: u32, resource_spans: &str)`. It writes one `otel-spans` IPC message for the request. It is a free function because spans end in spawned tasks too, where no `AppState` is at hand.
-- The app joins the two once, at startup: `tracer_provider(&ctx).report_spans_with(vercel_runtime::report_spans)` ([[crates/vercel-otel/src/lib.rs#TracerProviderBuilder#report_spans_with]]). The function type uses only `u32` and `&str`, so neither crate names the other.
+- The app joins the two once, at startup: `tracer_provider(&ctx, vercel_runtime::report_spans)` ([[crates/vercel-otel/src/lib.rs#tracer_provider]]). The function type uses only `u32` and `&str`, so neither crate names the other.
 - Rejected: an optional `vercel_runtime` dependency behind a feature (a crate of another repository, with `hyper/full` and `tokio/full`, in this workspace's lock file); a trait (neither crate can implement it for the other's type); a closure per request taken from `AppState` (glue code in every app).
 
 ## Request Routing
@@ -23,11 +23,13 @@ A span must be sent for its request, but `SpanProcessor::on_end` gets no context
 
 ## Setup
 
-[[crates/vercel-otel/src/lib.rs#tracer_provider]] returns a builder whose `build()` gives a plain `SdkTracerProvider`; [[crates/vercel-otel/src/lib.rs#propagator]] gives W3C Trace Context, Baggage, then the Vercel propagator.
+[[crates/vercel-otel/src/lib.rs#tracer_provider]] returns a [[crates/vercel-otel/src/lib.rs#Builder]] whose `build()` gives a plain `SdkTracerProvider`; [[crates/vercel-otel/src/lib.rs#propagator]] gives W3C Trace Context, Baggage, then the Vercel propagator.
 
 The crate sets no global. The app calls `opentelemetry::global::set_tracer_provider` and `set_text_map_propagator`, as it installs any other default ([[api-design#Deviation Log]]). There is no error type: nothing in setup can fail.
 
 Resource attributes, later rows winning: `service.name` (the builder's, else `app`) and `vercel.runtime = rust`; `env`, `vercel.region`, `vercel.sha`, `vercel.host`, `vercel.branch_host`, `vercel.deployment_id`, `service.version`, `vercel.project_id` from `VERCEL_*`; the builder's attributes; `OTEL_RESOURCE_ATTRIBUTES` (percent-decoded); `OTEL_SERVICE_NAME`. All are read from the context's environment.
+
+The default sampler is OpenTelemetry's `ParentBased(AlwaysOn)` (as in the Python port; `@vercel/otel` uses `always_on`), so an unsampled client `traceparent` without platform headers is not sampled unless `.sampler(..)` overrides it. `SdkTracerProvider::builder()` also reads `OTEL_TRACES_SAMPLER`, `OTEL_TRACES_SAMPLER_ARG`, and the `OTEL_SPAN_*_COUNT_LIMIT` span limit variables from the process environment rather than `Context` ([[api-design#Deviation Log]]).
 
 ## Tracing and Tower
 
@@ -43,7 +45,7 @@ The platform drops spans that arrive after the request's `end` message, so each 
 - `vercel_runtime` sends `end` when the handler has returned and the request's `wait_until` work has settled. A span that ends in the handler, in an awaited spawned task or in `wait_until` work arrives in time.
 - A span is not stored in three cases:
   - No request in the `Context` (outside a request, a new root inside a handler, or a `tracing` span entered before `set_parent`).
-  - A span that ends in a task that nobody awaits (it arrives after `end`; Lambda drops it and Hive marks it unstored; await the task or use `wait_until`).
+  - A span that ends in a task that nobody awaits (the platform does not store a span that arrives after the request's `end` message; await the task or use `wait_until`).
   - With `tracing`, a span that a child in such a task holds open (the child keeps the parent `tracing` span alive past `end`, so both arrive late).
 - `force_flush` and `shutdown` have nothing to do. There is no batch processor and no hidden task, so a `current_thread` runtime is safe. The write is a short blocking write to a local socket, as the runtime's log and metric messages are.
 
