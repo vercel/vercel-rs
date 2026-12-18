@@ -314,6 +314,34 @@ The shared wire-key vectors (SHA-256 hex, namespace and separator) produce the s
 
 Operation futures can be `tokio::spawn`ed after the client is dropped ([[api-design#Rust Idioms]]).
 
+## vercel-otel
+
+The provider and propagator through the public API, with a report function that records what the runtime would send; behaviour follows [[otel]].
+
+### Spans of a request are sent for it
+
+The server span extracted from the three internal headers and a child that ends in a spawned task are sent with the header's request ID, under the platform's trace and parent span.
+
+A span outside a request is not sent.
+
+### The platform span wins over traceparent
+
+With a client `traceparent` and valid platform IDs (either case), the parent is the platform's span, sampled and remote; all-zero, short or non-hex platform IDs leave the client's parent.
+
+### Resource attributes follow the environment
+
+`OTEL_SERVICE_NAME` wins over the builder's service name, which wins over `app`; `OTEL_RESOURCE_ATTRIBUTES` (percent-decoded, malformed entries skipped) wins over builder attributes, which win over `VERCEL_*`; empty variables are unset.
+
+### Spans encode in the subset the platform accepts
+
+Kind and status are numbers, ints are JSON integers, NaN becomes a string, events and links carry `attributes` arrays, and times are decimal strings.
+
+There is no `flags` or `schemaUrl`, and request ID `u32::MAX` is kept.
+
+### The sampler and span processors pass through
+
+An app's span processor gets spans alongside the report function, and an always-off sampler sends nothing to Vercel or to the app's processor.
+
 ## vercel-blob
 
 Wire-level behaviour of the Blob client against a scripted local server, so parity with the other Blob SDKs is checked on the actual requests.

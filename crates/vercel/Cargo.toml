@@ -21,6 +21,7 @@ blob = ["dep:vercel-blob"]
 cache = ["dep:vercel-cache"]
 drives = ["dep:vercel-drives"]
 oidc = ["dep:vercel-oidc"]
+otel = ["dep:vercel-otel"]
 sandbox = ["dep:vercel-sandbox"]
 
 # --- forwarded to vercel-core (see its docs) --------------------------------
@@ -38,6 +39,7 @@ vercel-blob = { workspace = true, optional = true }
 vercel-cache = { workspace = true, optional = true }
 vercel-drives = { workspace = true, optional = true }
 vercel-oidc = { workspace = true, optional = true }
+vercel-otel = { workspace = true, optional = true }
 vercel-sandbox = { workspace = true, optional = true }
 vercel-core.workspace = true
 

@@ -140,6 +140,8 @@ jobs:
           cargo clippy -p vercel-cache --all-targets --locked --no-default-features --features rustls-aws-lc-rs,webpki-roots -- -D warnings
           cargo clippy -p vercel-cache --all-targets --locked --no-default-features --features rustls-ring,native-roots,webpki-roots -- -D warnings
           cargo clippy -p vercel --all-targets --locked --features cache -- -D warnings
+          cargo clippy -p vercel-otel --all-targets --all-features --locked -- -D warnings
+          cargo clippy -p vercel --all-targets --locked --features otel -- -D warnings
           cargo clippy -p vercel-sandbox --all-targets --locked --no-default-features --features rustls-aws-lc-rs,webpki-roots -- -D warnings
           cargo clippy -p vercel-sandbox --all-targets --locked --no-default-features --features rustls-ring,native-roots,webpki-roots -- -D warnings
           cargo clippy -p vercel --all-targets --locked --features sandbox -- -D warnings

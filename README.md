@@ -21,6 +21,7 @@ portable static binaries.
 | [`vercel-core`](crates/vercel-core) | Shared HTTP, TLS, retry, credential and error plumbing |
 | [`vercel-cache`](crates/vercel-cache) | [Vercel Runtime Cache](https://vercel.com/docs/runtime-cache): a key-value cache shared by functions and builds |
 | [`vercel-oidc`](crates/vercel-oidc) | Exchanging [Vercel OIDC](https://vercel.com/docs/oidc) tokens for other audiences |
+| [`vercel-otel`](crates/vercel-otel) | OpenTelemetry setup that sends spans of Vercel Functions to [Vercel Tracing](https://vercel.com/docs/tracing) |
 
 Start with [`vercel-blob`](crates/vercel-blob/README.md) and its
 [examples](crates/vercel-blob/examples).

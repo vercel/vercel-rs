@@ -12,6 +12,7 @@ This directory defines the high-level concepts, business logic, and architecture
 - [[drives]] — Vercel Drives behaviour: endpoints, credentials, regions, retries, mounts
 - [[oidc]] — Vercel OIDC for applications: token exchange
 - [[runtime-cache]] — Vercel Runtime Cache behaviour: configuration, keys, operations, credentials
+- [[otel]] — OpenTelemetry for Vercel Functions: runtime split, request routing, timing, wire format
 - [[sandbox]] — Vercel Sandbox: vercel-py's design, wire protocol, the Rust design and the PR plan
 - [[standards]] — lints, secrets handling, input validation, docs, commit conventions
 - [[tests]] — test specifications enforced via `@lat:` comments in test code
