@@ -27,6 +27,11 @@
 //! `native-roots`, `webpki-roots`, `compression`, `http2`, `hickory-dns`,
 //! `system-proxy`) are forwarded to `vercel-core`.
 //!
+//! Turning off default features also turns off TLS: enable `rustls-aws-lc-rs`
+//! or `rustls-ring`, plus `native-roots` and/or `webpki-roots` for trusted
+//! roots, or pass your own TLS-capable client to
+//! [`ContextBuilder::http_client`](vercel_core::context::ContextBuilder::http_client).
+//!
 //! ```no_run
 //! # #[cfg(feature = "blob")]
 //! # async fn run() -> vercel::blob::Result<()> {
