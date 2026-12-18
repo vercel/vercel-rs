@@ -34,18 +34,21 @@ Resource attributes, later rows winning: `service.name` (the builder's, else `ap
 The crate has no layer and no cargo feature for `tracing` or `tower`: an app already has its server instrumentation, and only the propagator and the provider are Vercel's.
 
 - With the OpenTelemetry API, a middleware extracts the context from the headers with the global propagator and starts the server span from it.
-- With `tracing`, `tracing-opentelemetry` uses a tracer of this provider; call `set_parent` with the extracted context before the request's span is entered, because the layer starts the OpenTelemetry span lazily.
+- With `tracing` and `tracing-opentelemetry`, attach the layer to `provider.tracer("my-app")`, extract the parent context with `vercel_otel::propagator().extract(&HeaderExtractor(req.headers()))`, create the server span (`tracing::info_span!("http.request", otel.kind = "server")`), call `span.set_parent(parent)` before the span is entered (the layer starts the OpenTelemetry span lazily), and run `next.run(req).instrument(span).await`.
 
 ## Timing
 
 The platform drops spans that arrive after the request's `end` message, so each span is sent from `on_end`, in the task that ends it, with nothing buffered.
 
 - `vercel_runtime` sends `end` when the handler has returned and the request's `wait_until` work has settled. A span that ends in the handler, in an awaited spawned task or in `wait_until` work arrives in time.
-- A span that ends in a spawned task that nobody awaits can arrive after `end`; Lambda drops it and Hive stores it as not part of the request. The docs tell users to await such tasks or use `wait_until`.
+- A span is not stored in three cases:
+  - No request in the `Context` (outside a request, a new root inside a handler, or a `tracing` span entered before `set_parent`).
+  - A span that ends in a task that nobody awaits (it arrives after `end`; Lambda drops it and Hive marks it unstored; await the task or use `wait_until`).
+  - With `tracing`, a span that a child in such a task holds open (the child keeps the parent `tracing` span alive past `end`, so both arrive late).
 - `force_flush` and `shutdown` have nothing to do. There is no batch processor and no hidden task, so a `current_thread` runtime is safe. The write is a short blocking write to a local socket, as the runtime's log and metric messages are.
 
 ## Wire Format
 
 [[crates/vercel-otel/src/encode.rs#resource_spans]] writes one span per message, in the subset that the platform's strict deserializer accepts; one bad span would drop the whole message.
 
-Lower-case hex IDs, `parentSpanId` absent for a root, numeric `kind` (1 to 5) and `status.code` (0 to 2), decimal-string times, `attributes` and `events` always present (links too), `intValue` as a JSON integer, a non-finite double as `stringValue`, and never `flags`, `schemaUrl` or `bytesValue`.
+Resource attributes are sorted by key, empty `scope.version` is omitted, IDs are lower-case hex, `parentSpanId` is absent for a root, `kind` (1 to 5) and `status.code` (0 to 2) are numeric, times are decimal strings, `attributes` and `events` are always present (links too), `intValue` is a JSON integer, a non-finite double is a `stringValue`, and `flags`, `schemaUrl` and `bytesValue` are never emitted.

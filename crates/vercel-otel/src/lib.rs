@@ -32,6 +32,38 @@
 //! # Ok(()) }
 //! ```
 //!
+//! # Server span with `tracing`
+//!
+//! With `tracing` and `tracing-opentelemetry`, attach the layer to a tracer of
+//! this provider, extract the parent with [`propagator`], and call `set_parent`
+//! before the span is entered:
+//!
+//! ```rust,ignore
+//! use axum::extract::Request;
+//! use axum::middleware::Next;
+//! use axum::response::Response;
+//! use opentelemetry::propagation::TextMapPropagator as _;
+//! use opentelemetry::trace::TracerProvider as _;
+//! use opentelemetry_http::HeaderExtractor;
+//! use tracing::Instrument as _;
+//! use tracing_opentelemetry::OpenTelemetrySpanExt as _;
+//! use tracing_subscriber::layer::SubscriberExt as _;
+//! use tracing_subscriber::util::SubscriberInitExt as _;
+//!
+//! // At startup, after building `provider`:
+//! tracing_subscriber::registry()
+//!     .with(tracing_opentelemetry::layer().with_tracer(provider.tracer("my-app")))
+//!     .init();
+//!
+//! // Per-request Axum middleware:
+//! async fn server_span(req: Request, next: Next) -> Response {
+//!     let parent = vercel_otel::propagator().extract(&HeaderExtractor(req.headers()));
+//!     let span = tracing::info_span!("http.request", otel.kind = "server");
+//!     let _ = span.set_parent(parent);
+//!     next.run(req).instrument(span).await
+//! }
+//! ```
+//!
 //! # How spans reach Vercel Tracing
 //!
 //! - The HTTP server span of a request is extracted from the request headers
@@ -42,13 +74,22 @@
 //!   `wait_until` work, is sent when it ends, if it is sampled, through the
 //!   function given to [`report_spans_with`](TracerProviderBuilder::report_spans_with)
 //!   (`vercel_runtime::report_spans` on the Vercel Rust runtime).
-//! - The platform drops spans that arrive after the request ends, that is
-//!   after the handler has returned and its `wait_until` work has settled.
-//!   Await spawned tasks or run them with `wait_until`.
 //!
-//! Nothing is buffered, so there is nothing to flush. Spans that start
-//! outside a request, and every span when no report function is set (outside
-//! Vercel), are not sent to Vercel, but other span processors still get them.
+//! Nothing is buffered, so there is nothing to flush. When no report function
+//! is set (outside Vercel), no span is sent to Vercel, but other span
+//! processors still get them.
+//!
+//! A span is not stored in Vercel Tracing in three cases:
+//!
+//! - **No request in the `Context`**: a span started outside a request, a new
+//!   root span inside a handler, or a `tracing` span entered before
+//!   `set_parent`.
+//! - **A span that ends in a task that nobody awaits**: it arrives after the
+//!   request's `end` message (Lambda drops it and Hive marks it unstored).
+//!   Await spawned tasks or run them with `wait_until`.
+//! - **With `tracing`, a span that a child in such a task holds open**: the
+//!   child keeps the parent `tracing` span alive past `end`, so both arrive
+//!   late.
 //!
 //! # Index
 //!

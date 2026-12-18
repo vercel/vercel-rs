@@ -31,12 +31,47 @@ fn main() -> Result<(), vercel_otel::vercel_core::Error> {
 }
 ```
 
-Then extract the context of each request from its headers with the global
-propagator and start the server span from it, as OpenTelemetry HTTP server
-instrumentation does. Spans started from that context are sent to Vercel
-when they end. The platform drops spans that end after the request: await
-spawned tasks, or run them with `wait_until`.
+## Server span with `tracing`
 
-With `tracing`, use `tracing-opentelemetry` with a tracer of this provider,
-and call `set_parent` with the extracted context on the request's span
-before you enter it.
+Wire `tracing-opentelemetry` to a tracer of this provider, extract the parent
+context from the request headers with `vercel_otel::propagator()`, and call
+`set_parent` before the server span is entered:
+
+```rust,ignore
+use axum::extract::Request;
+use axum::middleware::{self, Next};
+use axum::response::Response;
+use opentelemetry::propagation::TextMapPropagator as _;
+use opentelemetry::trace::TracerProvider as _;
+use opentelemetry_http::HeaderExtractor;
+use tracing::Instrument as _;
+use tracing_opentelemetry::OpenTelemetrySpanExt as _;
+use tracing_subscriber::layer::SubscriberExt as _;
+use tracing_subscriber::util::SubscriberInitExt as _;
+
+// At startup, after building `provider`:
+tracing_subscriber::registry()
+    .with(tracing_opentelemetry::layer().with_tracer(provider.tracer("my-app")))
+    .init();
+
+// Per-request Axum middleware:
+async fn server_span(req: Request, next: Next) -> Response {
+    let parent = vercel_otel::propagator().extract(&HeaderExtractor(req.headers()));
+    let span = tracing::info_span!("http.request", otel.kind = "server");
+    let _ = span.set_parent(parent);
+    next.run(req).instrument(span).await
+}
+```
+
+## When a span is not stored
+
+Spans are sent synchronously when they end, with no buffer. A span is not
+stored in Vercel Tracing in three cases:
+
+- **No request in the `Context`**: a span started outside a request, a new root
+  span inside a handler, or a `tracing` span entered before `set_parent`.
+- **A span that ends in a task that nobody awaits**: it arrives after the
+  request's `end` message (Lambda drops it and Hive marks it unstored). Await
+  spawned tasks or run background work with `AppState::wait_until`.
+- **With `tracing`, a span that a child in such a task holds open**: the child
+  keeps the parent `tracing::Span` alive past `end`, so both arrive late.
