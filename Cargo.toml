@@ -48,6 +48,8 @@ httpdate = { version = "1", default-features = false }
 http-body = { version = "1", default-features = false }
 # encodeURIComponent for the multipart key header (already in the graph via url).
 percent-encoding = { version = "2", default-features = false, features = ["std"] }
+# ECMAScript regular expressions: Vercel Flags rules use JavaScript regex syntax.
+regress = { version = "0.12", default-features = false, features = ["std", "utf16"] }
 # No default features: HTTP/1.1 only, no native-tls; TLS chosen by vercel-core.
 reqwest = { version = "0.13", default-features = false }
 # rustls; the crypto provider (aws-lc-rs by default, ring opt-in) is chosen by
@@ -78,6 +80,8 @@ tokio-util = { version = "0.7", default-features = false, features = ["io"] }
 # Fallback trust anchors: bundled Mozilla roots, used only when the host store is
 # empty (e.g. `FROM scratch` images without a CA bundle).
 webpki-roots = { version = "1.0", default-features = false }
+# xxHash32, the bucketing hash Vercel Flags uses in every SDK.
+xxhash-rust = { version = "0.8", default-features = false, features = ["xxh32"] }
 
 # --- dev only --------------------------------------------------------------
 # gzip encoder for compressed-response tests (pure-Rust miniz_oxide backend).

@@ -4,11 +4,13 @@ vercel-rs is a Cargo workspace of small, focused SDK crates for Vercel services.
 
 ## Scope
 
-Published crates: [[architecture#Crates#vercel-core]], [[architecture#Crates#vercel-blob]], [[architecture#Crates#vercel-drives]], [[architecture#Crates#vercel-sandbox]] and [[architecture#Crates#vercel-oidc]]. [[architecture#Crates#vercel-cache]] and the [[architecture#Crates#vercel facade]] are in the workspace but not yet published.
+Published crates: [[architecture#Crates#vercel-core]], [[architecture#Crates#vercel-blob]], [[architecture#Crates#vercel-drives]], [[architecture#Crates#vercel-sandbox]] and [[architecture#Crates#vercel-oidc]]. [[architecture#Crates#vercel-cache]], [[architecture#Crates#vercel-flags-core]] and the [[architecture#Crates#vercel facade]] are in the workspace but not yet published.
 
 Other Vercel services offered by other-language SDKs (functions, projects/deployments API, queue, workflow, connect) are deferred. Every SDK client is configured from one shared [[architecture#Crates#vercel-core#Context]]: the environment snapshot, the connection pool, the request being handled and the OIDC token they lead to. OIDC token verification is deferred. vercel-drives manages Drives ([[drives]]), the persistent filesystems sandboxes mount. Blob uses the context's OIDC token with `BLOB_STORE_ID`, or a read-write token ([[blob#Authentication]]).
 
 vercel-cache reads and writes [[runtime-cache]] entries, configured by the platform's environment.
+
+vercel-flags-core evaluates Vercel Flags definitions locally ([[flags]]); it is the engine only, with no client yet.
 
 vercel-sandbox manages sandboxes and their sessions, runs commands in them, writes their input, streams their output and reads, writes, lists and removes files ([[sandbox]]); snapshots and PTYs follow the plan there.
 
@@ -29,6 +31,7 @@ vercel-rs/
     │   └── examples/     # one small runnable program per feature area
     ├── vercel-cache/     # Runtime Cache SDK (async)
     ├── vercel-drives/    # Drives SDK
+    ├── vercel-flags-core/ # Vercel Flags evaluation engine (no I/O)
     ├── vercel-oidc/      # OIDC token exchange
     ├── vercel-sandbox/   # Sandbox SDK (async; lifecycle, commands and output so far)
     └── vercel/           # facade, re-exports behind features
@@ -38,7 +41,7 @@ This mirrors google-cloud-rust (shared `gax` core + per-service crates) and asyn
 
 ## Crates
 
-Each crate has a single responsibility; the dependency graph is `vercel` → `vercel-blob`, `vercel-cache`, `vercel-drives`, `vercel-oidc` → `vercel-core`.
+Each crate has a single responsibility; the dependency graph is `vercel` → `vercel-blob`, `vercel-cache`, `vercel-drives`, `vercel-oidc` → `vercel-core`. `vercel-flags-core` stands alone.
 
 ### vercel-core
 
@@ -222,6 +225,16 @@ The Vercel Runtime Cache SDK, behaviour in [[runtime-cache]]. It lives in `crate
 - `error`: one `Error` enum.
 
 It depends on `sha2` (RustCrypto, pure Rust) for key hashing: the TLS provider's digest cannot be relied on, since aws-lc-rs and ring are alternatives. There is no blocking mirror yet, and it has `publish = false`.
+
+### vercel-flags-core
+
+The Vercel Flags evaluation engine, a port of the engine in `@vercel/flags-core`; behaviour in [[flags]]. It does no I/O and depends on no other workspace crate.
+
+- `datafile`: [[crates/vercel-flags-core/src/datafile.rs#Datafile]], the parsed definitions and the public `evaluate`.
+- `engine/`: the decoded datafile model (`model`), evaluation (`eval`, a port of `evaluate.ts`) and the JavaScript semantics it needs (`js`).
+- `evaluation`: `Evaluation<T>`, `Reason` and `EvaluationError`.
+
+It has `publish = false` and the facade does not re-export it.
 
 ### vercel facade
 

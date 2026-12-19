@@ -146,3 +146,6 @@ Intentional interface differences from other-language Vercel SDKs, so future wor
 | `set` options `{ ttl, tags, name }` with `ttl` in seconds | `.ttl(Duration)`, `.tag(..)`/`.tags(..)`, `.name(..)` | Builder setters; `Duration` rounded up to whole seconds |
 | `expireTag(tag \| tag[])` | `expire_tags(tags)` | One method taking any iterator of tags |
 | `@vercel/functions` sends the key as the display name by default | No display name unless `.name(..)` is set (as vercel-go) | The key may be private; only its hash leaves the process |
+| Flags: `evaluate(key, defaultValue?)` throws without a default | Default required; never returns `Err` | A flag read never takes down a request |
+| Flags: values are `unknown` | `T: DeserializeOwned`; a mismatch serves the default with `TypeMismatch` | Typed results |
+| Flags: dates without an offset use the machine's time zone | Treated as UTC | Deterministic; Vercel Functions run in UTC |
