@@ -972,7 +972,7 @@ When the upload fails, or the `place` request fails before the helper runs, the 
 
 ## vercel-flags-core
 
-Engine parity with `@vercel/flags-core`: expected values are those its own tests state ([[flags#Evaluation Engine]]).
+Engine parity with `@vercel/flags-core`: expected values are those its own tests state ([[flags#Evaluation Engine]]). The client and its driver run against a scripted local Flags API ([[flags#Client]]).
 
 ### Buckets match the TypeScript engine
 
@@ -1001,3 +1001,39 @@ Targets win over rules, rules over the fallthrough; paused environments and `reu
 Every evaluation failure serves the default with `Reason::Error` and the matching error, without failing other flags or panicking.
 
 Covered: a missing flag, a value of the wrong type, a missing environment, circular reuse, an out-of-range variant, an unknown outcome and a malformed definition.
+
+### The driver loads the datafile with the SDK key
+
+A spawned driver fetches `/v1/datafile` once with the bearer SDK key (taken from a connection string), the user agent, `X-Vercel-Env` and the source-project header.
+
+Later reads do no I/O, and `shutdown()` ends the driver while flags keep their definitions.
+
+### A request's OIDC token authenticates the driver
+
+With no token outside requests, as on Vercel, `ready()` reports missing credentials and reads serve defaults; a read given a request's context with an OIDC token makes the driver fetch with it.
+
+### A token provider supplies the credential
+
+A `token_provider` set on the builder authenticates the driver's requests with the tokens it supplies, in place of the `FLAGS` SDK key.
+
+### Version headers refresh the definitions
+
+A request naming the cached config version is served without a fetch, and the driver then stops polling; an older one does not move definitions back.
+
+A request expecting a newer version is served the held definitions while the driver fetches, if they were current within the stale-while-revalidate window, and otherwise waits for the fetch.
+
+### The driver polls without version headers
+
+With no version headers, the driver refetches on its poll interval and later reads see the new definitions.
+
+### Failed fetches serve defaults or the last definitions
+
+`503` is retried and `401` is not. A refused refresh keeps serving the definitions already loaded; with none, `ready()` returns `Unavailable` with the status and reads serve the default with `EvaluationError::Unavailable`.
+
+### Without a driver flags serve defaults
+
+A dropped driver is noticed at once and an unpolled one after the client's timeout: reads serve defaults, `ready()` is `DriverNotRunning`, `shutdown()` returns and nothing is requested. A provided datafile is served regardless.
+
+### Client futures are Send and 'static
+
+`evaluate`, `snapshot` and `ready` futures can be `tokio::spawn`ed after the client is dropped ([[api-design#Rust Idioms]]).

@@ -10,7 +10,7 @@ Other Vercel services offered by other-language SDKs (functions, projects/deploy
 
 vercel-cache reads and writes [[runtime-cache]] entries, configured by the platform's environment.
 
-vercel-flags-core evaluates Vercel Flags definitions locally ([[flags]]); it is the engine only, with no client yet.
+vercel-flags-core loads a project's Vercel Flags definitions and evaluates them locally ([[flags]]); usage reporting is not implemented yet.
 
 vercel-sandbox manages sandboxes and their sessions, runs commands in them, writes their input, streams their output and reads, writes, lists and removes files ([[sandbox]]); snapshots and PTYs follow the plan there.
 
@@ -31,7 +31,7 @@ vercel-rs/
     │   └── examples/     # one small runnable program per feature area
     ├── vercel-cache/     # Runtime Cache SDK (async)
     ├── vercel-drives/    # Drives SDK
-    ├── vercel-flags-core/ # Vercel Flags evaluation engine (no I/O)
+    ├── vercel-flags-core/ # Vercel Flags client and evaluation engine
     ├── vercel-oidc/      # OIDC token exchange
     ├── vercel-sandbox/   # Sandbox SDK (async; lifecycle, commands and output so far)
     └── vercel/           # facade, re-exports behind features
@@ -41,7 +41,7 @@ This mirrors google-cloud-rust (shared `gax` core + per-service crates) and asyn
 
 ## Crates
 
-Each crate has a single responsibility; the dependency graph is `vercel` → `vercel-blob`, `vercel-cache`, `vercel-drives`, `vercel-oidc` → `vercel-core`. `vercel-flags-core` stands alone.
+Each crate has a single responsibility; the dependency graph is `vercel` → `vercel-blob`, `vercel-cache`, `vercel-drives`, `vercel-oidc` → `vercel-core`, and `vercel-flags-core` → `vercel-core`.
 
 ### vercel-core
 
@@ -228,11 +228,14 @@ It depends on `sha2` (RustCrypto, pure Rust) for key hashing: the TLS provider's
 
 ### vercel-flags-core
 
-The Vercel Flags evaluation engine, a port of the engine in `@vercel/flags-core`; behaviour in [[flags]]. It does no I/O and depends on no other workspace crate.
+Vercel Flags: a client that loads a project's definitions and the engine that evaluates them, a Rust `@vercel/flags-core`; behaviour in [[flags]].
 
-- `datafile`: [[crates/vercel-flags-core/src/datafile.rs#Datafile]], the parsed definitions and the public `evaluate`.
+- `client`: [[crates/vercel-flags-core/src/client.rs#FlagsClient]], its builder and the state it shares with the driver.
+- `driver`: [[crates/vercel-flags-core/src/driver.rs#Driver]], the one task that fetches, returned with the client and spawned by the application.
+- `snapshot`, `ops`: one revision of the definitions for a request, and the `evaluate` request builder.
+- `datafile`: [[crates/vercel-flags-core/src/datafile.rs#Datafile]], the parsed definitions, which also evaluate without a client.
 - `engine/`: the decoded datafile model (`model`), evaluation (`eval`, a port of `evaluate.ts`) and the JavaScript semantics it needs (`js`).
-- `evaluation`: `Evaluation<T>`, `Reason` and `EvaluationError`.
+- `evaluation`, `error`: `Evaluation<T>`, `Reason`, `EvaluationError` and the crate's `Error`.
 
 It has `publish = false` and the facade does not re-export it.
 

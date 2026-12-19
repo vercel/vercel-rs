@@ -149,3 +149,6 @@ Intentional interface differences from other-language Vercel SDKs, so future wor
 | Flags: `evaluate(key, defaultValue?)` throws without a default | Default required; never returns `Err` | A flag read never takes down a request |
 | Flags: values are `unknown` | `T: DeserializeOwned`; a mismatch serves the default with `TypeMismatch` | Typed results |
 | Flags: dates without an offset use the machine's time zone | Treated as UTC | Deterministic; Vercel Functions run in UTC |
+| Flags: the stream and schedulers start implicitly inside `createClient` | `FlagsClient::new` returns the client and a `Driver` the app spawns | No hidden spawns ([[runtime#Runtime Compatibility Rules]]); a pair is hard to forget ([[flags#Client#Driver]]) |
+| Flags: reads the ambient request context | `flags.with_context(&ctx.with_headers(&headers))` | Nothing is ambient ([[architecture#Crates#vercel-core#Context]]) |
+| Flags: `createClient()` ignores `FLAGS` | The builder reads `FLAGS`, then falls back to OIDC | One constructor for both credentials |
