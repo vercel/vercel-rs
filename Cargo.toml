@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 edition = "2024"
 rust-version = "1.88"
 license = "Apache-2.0"
@@ -18,12 +18,12 @@ categories = ["api-bindings", "web-programming"]
 # actually uses; see lat.md/build-speed.md and lat.md/portability.md.
 [workspace.dependencies]
 # --- internal crates -------------------------------------------------------
-vercel-core = { path = "crates/vercel-core", version = "=0.1.0-alpha.2", default-features = false }
-vercel-blob = { path = "crates/vercel-blob", version = "=0.1.0-alpha.2", default-features = false }
-vercel-cache = { path = "crates/vercel-cache", version = "=0.1.0-alpha.2", default-features = false }
-vercel-drives = { path = "crates/vercel-drives", version = "=0.1.0-alpha.2", default-features = false }
-vercel-oidc = { path = "crates/vercel-oidc", version = "=0.1.0-alpha.2", default-features = false }
-vercel-sandbox = { path = "crates/vercel-sandbox", version = "=0.1.0-alpha.2", default-features = false }
+vercel-core = { path = "crates/vercel-core", version = "=0.1.0-alpha.3", default-features = false }
+vercel-blob = { path = "crates/vercel-blob", version = "=0.1.0-alpha.3", default-features = false }
+vercel-cache = { path = "crates/vercel-cache", version = "=0.1.0-alpha.3", default-features = false }
+vercel-drives = { path = "crates/vercel-drives", version = "=0.1.0-alpha.3", default-features = false }
+vercel-oidc = { path = "crates/vercel-oidc", version = "=0.1.0-alpha.3", default-features = false }
+vercel-sandbox = { path = "crates/vercel-sandbox", version = "=0.1.0-alpha.3", default-features = false }
 
 # --- third party (pure Rust, musl-friendly) ---------------------------------
 # Decoding JWT segments (already in the graph via hyper-util).
