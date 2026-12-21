@@ -18,8 +18,12 @@ use vercel_core::credentials::ProjectCredentials;
 use vercel_core::into_future;
 use vercel_drives::DriveMount;
 
-use crate::handle::{extend_session, fetch_session, update_session_policy};
-use crate::request::{ApiCall, check_name};
+use crate::handle::{extend_session, fetch_session, take_snapshot, update_session_policy};
+use crate::request::{ApiCall, Retries, check_name};
+use crate::snapshots::{
+    ListSnapshots, SnapshotInfo, SnapshotPage, SnapshotPages, SnapshotResponse, SnapshotRetention,
+    SnapshotsResponse,
+};
 use crate::types::{SandboxResponse, SandboxesResponse, SessionsResponse, sandbox_info, to_millis};
 use crate::{
     Error, GetOrCreateSandbox, ListPage, ListPages, ListSandboxes, ListSessions, NetworkPolicy,
@@ -63,6 +67,10 @@ struct Config {
     failover_regions: Option<Vec<String>>,
     #[serde(serialize_with = "millis", skip_serializing_if = "Option::is_none")]
     expiry_notification_lead_time: Option<Duration>,
+    #[serde(serialize_with = "millis", skip_serializing_if = "Option::is_none")]
+    snapshot_expiration: Option<Duration>,
+    #[serde(skip)]
+    snapshot_retention: Option<SnapshotRetention>,
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -97,6 +105,8 @@ impl fmt::Debug for Config {
                 "expiry_notification_lead_time",
                 &self.expiry_notification_lead_time,
             )
+            .field("snapshot_expiration", &self.snapshot_expiration)
+            .field("snapshot_retention", &self.snapshot_retention)
             .finish()
     }
 }
@@ -152,6 +162,9 @@ impl Config {
                 "networkPolicy".into(),
                 network_policy::to_json(policy)?.into(),
             );
+        }
+        if let Some(retention) = &self.snapshot_retention {
+            body.insert("keepLastSnapshots".into(), retention.to_json());
         }
         Ok(body)
     }
@@ -283,6 +296,20 @@ macro_rules! config_setters {
         /// `sandbox.session.expiring` webhook fires.
         pub fn expiry_notification_lead_time(mut self, lead_time: Duration) -> Self {
             self.config.expiry_notification_lead_time = Some(lead_time);
+            self
+        }
+
+        /// How long the sandbox's snapshots last unless one is given its
+        /// own expiration: [`Duration::ZERO`] for ever, otherwise 1 to 3650
+        /// days.
+        pub fn snapshot_expiration(mut self, expiration: Duration) -> Self {
+            self.config.snapshot_expiration = Some(expiration);
+            self
+        }
+
+        /// Keeps only the sandbox's latest snapshots.
+        pub fn snapshot_retention(mut self, retention: SnapshotRetention) -> Self {
+            self.config.snapshot_retention = Some(retention);
             self
         }
     };
@@ -900,6 +927,8 @@ into_future!(ListSessionsRequest => SessionPage);
 pub struct UpdateRequest {
     sandbox: Sandbox,
     clear_network_id: bool,
+    clear_snapshot_retention: bool,
+    current_snapshot_id: Option<String>,
     config: Config,
 }
 
@@ -908,6 +937,8 @@ impl UpdateRequest {
         Self {
             sandbox,
             clear_network_id: false,
+            clear_snapshot_retention: false,
+            current_snapshot_id: None,
             config: Config::default(),
         }
     }
@@ -929,6 +960,22 @@ impl UpdateRequest {
         self
     }
 
+    /// Keeps every snapshot again, removing the
+    /// [`snapshot_retention`](Self::snapshot_retention). A later
+    /// `snapshot_retention` sets that one instead.
+    pub fn clear_snapshot_retention(mut self) -> Self {
+        self.config.snapshot_retention = None;
+        self.clear_snapshot_retention = true;
+        self
+    }
+
+    /// The snapshot the sandbox's next session starts from: one of the
+    /// project's snapshots that is [`Created`](crate::snapshots::SnapshotStatus::Created).
+    pub fn current_snapshot_id(mut self, snapshot_id: impl Into<String>) -> Self {
+        self.current_snapshot_id = Some(snapshot_id.into());
+        self
+    }
+
     // @lat: [[sandbox#Wire Protocol#Sandbox Bodies]]
     /// Sends the request; returns the updated sandbox, which the handle
     /// also records.
@@ -943,6 +990,12 @@ impl UpdateRequest {
             .body(sandbox.project_id(), region.as_deref(), Mounts::IfSet)?;
         if self.clear_network_id && self.config.network_id.is_none() {
             body.insert("networkId".into(), Value::Null);
+        }
+        if self.clear_snapshot_retention && self.config.snapshot_retention.is_none() {
+            body.insert("keepLastSnapshots".into(), Value::Null);
+        }
+        if let Some(id) = self.current_snapshot_id {
+            body.insert("currentSnapshotId".into(), id.into());
         }
 
         let running = sandbox
@@ -1070,3 +1123,216 @@ impl DeleteRequest {
 }
 
 into_future!(DeleteRequest => SandboxInfo);
+
+#[derive(Clone, Debug)]
+enum SnapshotTarget {
+    Sandbox(Sandbox),
+    Session(Session),
+}
+
+/// Snapshots a session's filesystem, which stops the session. Created by
+/// [`Sandbox::snapshot`] and [`Session::snapshot`].
+#[derive(Clone, Debug)]
+#[must_use = "requests do nothing until you call `send` or `.await` them"]
+pub struct SnapshotRequest {
+    target: SnapshotTarget,
+    expiration: Option<Duration>,
+}
+
+impl SnapshotRequest {
+    pub(crate) fn of_sandbox(sandbox: Sandbox) -> Self {
+        Self {
+            target: SnapshotTarget::Sandbox(sandbox),
+            expiration: None,
+        }
+    }
+
+    pub(crate) fn of_session(session: Session) -> Self {
+        Self {
+            target: SnapshotTarget::Session(session),
+            expiration: None,
+        }
+    }
+
+    /// How long the snapshot lasts: [`Duration::ZERO`] for ever, otherwise
+    /// 1 to 3650 days. Without it the sandbox's
+    /// [`snapshot_expiration`](crate::SandboxInfo::snapshot_expiration)
+    /// applies.
+    pub fn expiration(mut self, expiration: Duration) -> Self {
+        self.expiration = Some(expiration);
+        self
+    }
+
+    // @lat: [[sandbox#Rust Design#Snapshots]]
+    /// Sends the request; returns the new snapshot once it is recorded.
+    /// The session has then stopped, and the handle records that; a
+    /// sandbox's next session starts from the snapshot.
+    pub async fn send(self) -> Result<SnapshotInfo> {
+        let expiration = self.expiration;
+        match self.target {
+            SnapshotTarget::Sandbox(sandbox) => {
+                let client = sandbox.client().clone();
+                let (snapshot, session) = sandbox
+                    .with_session(move |id| {
+                        let client = client.clone();
+                        async move { take_snapshot(&client, &id, expiration).await }
+                    })
+                    .await?;
+                sandbox.apply_snapshot(&snapshot, session);
+                Ok(snapshot)
+            }
+            SnapshotTarget::Session(session) => {
+                let (snapshot, info) =
+                    take_snapshot(session.client(), session.id(), expiration).await?;
+                session.updated(info);
+                Ok(snapshot)
+            }
+        }
+    }
+}
+
+into_future!(SnapshotRequest => SnapshotInfo);
+
+fn snapshot_call(method: Method, id: &str) -> Result<ApiCall> {
+    check_name(id, "snapshot id")?;
+    Ok(ApiCall::new(method, ["v2", "sandboxes", "snapshots", id]))
+}
+
+/// Looks a snapshot up by id. Created by [`SandboxClient::snapshot`].
+#[derive(Clone, Debug)]
+#[must_use = "requests do nothing until you call `send` or `.await` them"]
+pub struct GetSnapshotRequest {
+    client: SandboxClient,
+    id: String,
+}
+
+impl GetSnapshotRequest {
+    pub(crate) fn new(client: SandboxClient, id: String) -> Self {
+        Self { client, id }
+    }
+
+    /// Sends the request.
+    pub async fn send(self) -> Result<SnapshotInfo> {
+        let call = snapshot_call(Method::GET, &self.id)?;
+        let response: SnapshotResponse = self.client.call(call).await?;
+        response.into_snapshot(&self.id)
+    }
+}
+
+into_future!(GetSnapshotRequest => SnapshotInfo);
+
+/// Deletes a snapshot. Created by [`SandboxClient::delete_snapshot`].
+#[derive(Clone, Debug)]
+#[must_use = "requests do nothing until you call `send` or `.await` them"]
+pub struct DeleteSnapshotRequest {
+    client: SandboxClient,
+    id: String,
+}
+
+impl DeleteSnapshotRequest {
+    pub(crate) fn new(client: SandboxClient, id: String) -> Self {
+        Self { client, id }
+    }
+
+    /// Sends the request; returns the deleted snapshot. Only retried when it
+    /// was surely not sent, as deleting a deleted snapshot is a `400`.
+    pub async fn send(self) -> Result<SnapshotInfo> {
+        let call = snapshot_call(Method::DELETE, &self.id)?.retries(Retries::Unsent);
+        let response: SnapshotResponse = self.client.call(call).await?;
+        response.into_snapshot(&self.id)
+    }
+}
+
+into_future!(DeleteSnapshotRequest => SnapshotInfo);
+
+/// Lists snapshots. Created by [`SandboxClient::snapshots`] and
+/// [`Sandbox::snapshots`].
+#[derive(Clone, Debug)]
+#[must_use = "requests do nothing until you call `send`, `pages` or `.await` them"]
+pub struct ListSnapshotsRequest {
+    client: SandboxClient,
+    project: Option<String>,
+    sandbox: Option<String>,
+    order: Option<SortOrder>,
+    limit: Option<u32>,
+    cursor: Option<String>,
+}
+
+impl ListSnapshotsRequest {
+    pub(crate) fn new(client: SandboxClient) -> Self {
+        Self {
+            client,
+            project: None,
+            sandbox: None,
+            order: None,
+            limit: None,
+            cursor: None,
+        }
+    }
+
+    pub(crate) fn project(mut self, project: impl Into<String>) -> Self {
+        self.project = Some(project.into());
+        self
+    }
+
+    /// Only lists the snapshots of the sandbox named `name`.
+    pub fn sandbox(mut self, name: impl Into<String>) -> Self {
+        self.sandbox = Some(name.into());
+        self
+    }
+
+    /// Lists snapshots by creation time in `order`. Without it the API's
+    /// order (newest first) applies.
+    pub fn order(mut self, order: SortOrder) -> Self {
+        self.order = Some(order);
+        self
+    }
+
+    /// Maximum snapshots per page, 1 to [`SandboxClient::MAX_PAGE_SIZE`].
+    pub fn limit(mut self, limit: u32) -> Self {
+        self.limit = Some(limit);
+        self
+    }
+
+    /// Continues from a previous page's [`SnapshotPage::cursor`].
+    pub fn cursor(mut self, cursor: impl Into<String>) -> Self {
+        self.cursor = Some(cursor.into());
+        self
+    }
+
+    /// Fetches one page.
+    pub async fn send(self) -> Result<SnapshotPage> {
+        let mut call =
+            ApiCall::new(Method::GET, ["v2", "sandboxes", "snapshots"]).list_project(self.project);
+        if let Some(name) = self.sandbox {
+            call = call.query("name", name);
+        }
+        if let Some(limit) = self.limit {
+            call = call.query("limit", page_size(limit)?);
+        }
+        if let Some(cursor) = self.cursor {
+            call = call.query("cursor", cursor);
+        }
+        if let Some(order) = self.order {
+            call = call.query("sortOrder", order.as_str());
+        }
+        let mut response: SnapshotsResponse = self.client.call(call).await?;
+        let cursor = response.cursor();
+        let snapshots = response.snapshots.into_iter().map(Into::into).collect();
+        Ok(SnapshotPage::new(snapshots, cursor))
+    }
+
+    /// Every page, starting at [`cursor`](Self::cursor) (or the beginning),
+    /// fetched lazily one request at a time.
+    pub fn pages(self) -> SnapshotPages {
+        SnapshotPages::new(self)
+    }
+
+    /// Every snapshot across pages, fetched lazily one page at a time. A
+    /// failed page is an `Err` item and ends the stream.
+    pub fn snapshots(self) -> ListSnapshots {
+        ListSnapshots::new(self.pages())
+    }
+}
+
+into_future!(ListSnapshotsRequest => SnapshotPage);
