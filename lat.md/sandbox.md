@@ -166,7 +166,6 @@ A command starts with one `POST …/cmd`. Detached, the response is JSON; with `
   - Dropping a run stream after its first record does not stop the command: a silent `sleep` and a command printing every second both ran to exit 0, with no `SIGPIPE`, `SIGHUP` or `SIGTERM`.
   - The streamed run accepts `attachStdin: true`. Stdin written through `…/stdin` appears on the run stream at once, and closing it brings the final record and a clean end.
   - The server closes any response that has sent nothing for 300 to 340 s: a bare TCP close, with no status, in-band error or partial item, and no heartbeat before it. It counts silence, not length: runs printing every 60 s, or once after 300 s, completed after 420 s. `GET …?wait=true` is cut the same way, so a long silent command needs its waits reconnected in a loop.
-  - reqwest's default 30 s `TCP_USER_TIMEOUT` cut every silent response at 30 s, `output()` and `status()` included; vercel-core's pool no longer sets it ([[api-design#Connection Pools And Timeouts]]).
 
 ### Stdin
 
@@ -343,7 +342,7 @@ How the existing calls in `process/` send requests, decode the run stream and tr
 - **Start**: `spawn()` posts the detached form with `Retries::Unsent`: a connect failure (`reqwest::Error::is_connect`, which precedes sending) or a `429` is retried, while `5xx`, timeouts and a body cut off after a `200` are not, since the command may have started.
 - **Child state**: an `Arc` holding the id, session and a `Mutex<CommandInfo>`, locked only to read or replace it. A response for another command is `UnexpectedResponse`; one without an exit code never replaces one with it.
 - **Reads**: `wait()` long-polls (no attempt timeout) and `try_wait()` does not; both retry transport errors, `429`, `5xx` and `410 sandbox_stream_closed` with the client's policy, except that a wait's silence cuts are not counted (below). `children()` uses ordinary retries, as vercel-py does.
-- **Silence cuts**: a retryable failure of an attempt open for at least `SILENCE_CUT` (5 s) is taken for a cut if the connection dropped (a transport failure other than failing to connect; an error response such as a slow `504` is no cut), the API's after 300 s of silence or a proxy's, and sent again at once with a fresh retry budget, so waits and logs outlast a silent command of any length. 5 s also covers reqwest's 30 s `TCP_USER_TIMEOUT` on a pool that still sets it; a server that holds and drops every connection is asked at most once per 5 s.
+- **Silence cuts**: a retryable failure of an attempt open for at least `SILENCE_CUT` (5 s) is taken for a cut if the connection dropped (a transport failure other than failing to connect; an error response such as a slow `504` is no cut), the API's after 300 s of silence or a proxy's, and sent again at once with a fresh retry budget, so waits and logs outlast a silent command of any length. 5 s also covers a reset after lost keepalive probes, at 30 s on a pool with reqwest's own `TCP_USER_TIMEOUT`; a server that holds and drops every connection is asked at most once per 5 s.
 - **Signals**: `signal()` sends nothing once the exit is known; on `404 command_not_found_or_exited` it looks the command up and succeeds if it has exited.
 
 #### Detached spawn
@@ -520,7 +519,6 @@ A stack of PRs, each usable and tested against a scripted local server like verc
 |---|---|---|
 | 0a | vercel-core: hoist project credentials (token, team, project, provider, default chain) out of vercel-drives; Drives keeps its names as aliases (done) | |
 | 0b | vercel-core: move Blob's streaming body and idle-timeout plumbing to core as `transfer` (done) | |
-| 0c | vercel-core: no `TCP_USER_TIMEOUT` on the pool, so responses silent for 30 s survive (branch `sully/core-keepalive`) | |
 | 1 | Crate, client, request path, errors; `Sandbox`/`Session` types and handles; create, get, get-or-create, resume, list, update, delete, fork; stop, extend timeout; sessions list; wait-for-running; shared resume; mounts via vercel-drives (done) | 0a |
 | 2 | Network policy types, validation, readback; live update ordering (done) | 1 |
 | 3 | Commands: frame decoder, `Command`, `output`, `status`, `spawn`, `wait`, `try_wait`, `kill`, `signal`, list and reattach (done) | 1 |

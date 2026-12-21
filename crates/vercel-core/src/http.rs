@@ -115,6 +115,12 @@ fn configured_builder(tls_config: &TlsConfig, timeout: Duration) -> Result<reqwe
         .connect_timeout(DEFAULT_CONNECT_TIMEOUT)
         .pool_idle_timeout(Duration::from_secs(60))
         .pool_max_idle_per_host(32);
+    // reqwest's 30 s default leaves time for one keepalive probe (sent after
+    // 15 s idle, then every 15 s), so a single lost probe resets a response
+    // that is merely silent. 60 s allows two lost probes, as keepalive alone
+    // does, and still bounds how long sent data may go unacknowledged.
+    #[cfg(any(target_os = "android", target_os = "fuchsia", target_os = "linux"))]
+    let builder = builder.tcp_user_timeout(Duration::from_secs(60));
     tls::configure(builder, tls_config)
 }
 
