@@ -21,7 +21,7 @@ pub enum Reason {
 }
 
 impl Reason {
-    /// The name `@vercel/flags-core` uses.
+    /// The name `@vercel/flags-core` uses, as sent in usage reports.
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Paused => "paused",

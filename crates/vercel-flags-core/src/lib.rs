@@ -42,7 +42,8 @@
 //! definitions and evaluates in memory. All of its network work happens in
 //! one task, the [`Driver`] returned with the client, which the application
 //! spawns. **Without a running driver every flag serves its default**, with
-//! [`EvaluationError::Unavailable`] as the cause and a warning in the logs.
+//! [`EvaluationError::Unavailable`] as the cause and a warning in the logs,
+//! **and no usage is reported**.
 //!
 //! - The first evaluation waits for the driver's first fetch, up to the
 //!   client's timeout; [`FlagsClient::ready`] reports a failure at startup.
@@ -54,9 +55,40 @@
 //!   token. The request that reports a change is served the definitions it
 //!   replaces unless they are more than ten seconds out of date
 //!   ([`FlagsClientBuilder::stale_while_revalidate`]).
-//! - [`FlagsClient::shutdown`] stops the driver.
+//! - [`FlagsClient::shutdown`] sends pending usage reports and stops the
+//!   driver.
 //!
-//! Usage reporting and the update stream are not implemented yet.
+//! The update stream is not implemented yet.
+//!
+//! # Usage reports
+//!
+//! Like the other Vercel Flags SDKs, the client reports usage to Vercel:
+//!
+//! - **Config reads**, which are what Vercel Flags bills: one per request
+//!   that reads flags, identified by the request's `x-vercel-id` header, so
+//!   only requests given to the client with [`FlagsClient::with_context`]
+//!   are counted.
+//! - **Evaluation counts** per flag, variant and reason, behind the
+//!   dashboard's charts. [`FlagsClientBuilder::evaluation_metrics`] turns
+//!   these off.
+//!
+//! No entities or flag values are sent. The driver sends a batch five
+//! seconds after its last event, or a minute after its first, and on
+//! shutdown, so a process that exits must call [`FlagsClient::shutdown`]
+//! first, for example on `SIGTERM`:
+//!
+//! ```no_run
+//! # async fn run(flags: vercel_flags_core::FlagsClient, serve: impl Future<Output = ()>) {
+//! serve.await; // e.g. axum's `with_graceful_shutdown`
+//! flags.shutdown().await;
+//! # }
+//! ```
+//!
+//! Where the platform freezes the process between requests, as Vercel
+//! Functions do, the driver only runs while a request is being handled, so
+//! a batch can wait until the next request, and the last one before the
+//! instance is retired is lost. Awaiting [`FlagsClient::flush`] before
+//! responding sends it at the cost of that request's latency.
 //!
 //! # Without a client
 //!
@@ -114,6 +146,7 @@ mod evaluation;
 pub mod ops;
 mod request;
 mod snapshot;
+mod usage;
 
 pub use client::{FlagsClient, FlagsClientBuilder};
 pub use datafile::Datafile;
