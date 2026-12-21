@@ -66,7 +66,8 @@ impl OidcClient {
         )
     }
 
-    fn token_url(&self) -> &str {
+    /// `<oidc_url>/~token`: the override's, else the context's.
+    pub fn token_url(&self) -> &str {
         self.token_url
             .as_deref()
             .unwrap_or_else(|| self.context.oidc_token_url())

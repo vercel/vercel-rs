@@ -4,9 +4,9 @@ vercel-rs is a Cargo workspace of small, focused SDK crates for Vercel services.
 
 ## Scope
 
-Published crates: [[architecture#Crates#vercel-core]], [[architecture#Crates#vercel-blob]], [[architecture#Crates#vercel-drives]], [[architecture#Crates#vercel-sandbox]] and [[architecture#Crates#vercel-oidc]]. [[architecture#Crates#vercel-cache]] and the [[architecture#Crates#vercel facade]] are in the workspace but not yet published.
+Published crates: [[architecture#Crates#vercel-core]], [[architecture#Crates#vercel-blob]], [[architecture#Crates#vercel-drives]], [[architecture#Crates#vercel-sandbox]], [[architecture#Crates#vercel-oidc]] and [[architecture#Crates#vercel-jwt]]. [[architecture#Crates#vercel-cache]] and the [[architecture#Crates#vercel facade]] are in the workspace but not yet published.
 
-Other Vercel services offered by other-language SDKs (functions, projects/deployments API, queue, workflow, connect) are deferred. Every SDK client is configured from one shared [[architecture#Crates#vercel-core#Context]]: the environment snapshot, the connection pool, the request being handled and the OIDC token they lead to. OIDC token verification is deferred. vercel-drives manages Drives ([[drives]]), the persistent filesystems sandboxes mount. Blob uses the context's OIDC token with `BLOB_STORE_ID`, or a read-write token ([[blob#Authentication]]).
+Other Vercel services offered by other-language SDKs (functions, projects/deployments API, queue, workflow, connect) are deferred. Every SDK client is configured from one shared [[architecture#Crates#vercel-core#Context]]: the environment snapshot, the connection pool, the request being handled and the OIDC token they lead to. Services that receive Vercel OIDC tokens verify them with vercel-oidc's opt-in `verify` feature ([[oidc#Verification]]). vercel-drives manages Drives ([[drives]]), the persistent filesystems sandboxes mount. Blob uses the context's OIDC token with `BLOB_STORE_ID`, or a read-write token ([[blob#Authentication]]).
 
 vercel-cache reads and writes [[runtime-cache]] entries, configured by the platform's environment.
 
@@ -29,7 +29,8 @@ vercel-rs/
     │   └── examples/     # one small runnable program per feature area
     ├── vercel-cache/     # Runtime Cache SDK (async)
     ├── vercel-drives/    # Drives SDK
-    ├── vercel-oidc/      # OIDC token exchange
+    ├── vercel-jwt/       # RS256 JWT verification against a key set
+    ├── vercel-oidc/      # OIDC token exchange and verification
     ├── vercel-sandbox/   # Sandbox SDK (async; lifecycle, commands and output so far)
     └── vercel/           # facade, re-exports behind features
 ```
@@ -38,7 +39,7 @@ This mirrors google-cloud-rust (shared `gax` core + per-service crates) and asyn
 
 ## Crates
 
-Each crate has a single responsibility; the dependency graph is `vercel` → `vercel-blob`, `vercel-cache`, `vercel-drives`, `vercel-oidc` → `vercel-core`.
+Each crate has a single responsibility; the dependency graph is `vercel` → `vercel-blob`, `vercel-cache`, `vercel-drives`, `vercel-oidc` → `vercel-core`; with `verify`, `vercel-oidc` also depends on `vercel-jwt`, which depends on no vercel crate.
 
 ### vercel-core
 
@@ -209,9 +210,9 @@ It takes vercel-core's [[crates/vercel-core/src/region.rs#Region]], re-exported 
 
 ### vercel-oidc
 
-Vercel OIDC for applications: a thin wrapper re-exporting vercel-core's `oidc` module with feature `oidc-exchange` on; behaviour follows [[oidc]].
+Vercel OIDC for applications: an `OidcClient` wrapping vercel-core's `oidc` exchange (feature `oidc-exchange` on), and (feature `verify`) verifying received tokens; behaviour follows [[oidc]].
 
-It lives in `crates/vercel-oidc` and is imported as `vercel_oidc`. It has no logic of its own: the exchange is in core so service crates that need a token for their own audience can use it, and no service crate depends on vercel-oidc.
+It lives in `crates/vercel-oidc` and is imported as `vercel_oidc`. The exchange is in core so service crates that need a token for their own audience can use it, and no service crate depends on vercel-oidc. Its `verify` feature adds the Vercel layer on [[architecture#Crates#vercel-jwt]]: the pinned issuers, project, environment and owner expectations from the context, typed `Claims`, identities and `bearer_token`.
 
 ### vercel-cache
 
@@ -223,11 +224,22 @@ The Vercel Runtime Cache SDK, behaviour in [[runtime-cache]]. It lives in `crate
 
 It depends on `sha2` (RustCrypto, pure Rust) for key hashing: the TLS provider's digest cannot be relied on, since aws-lc-rs and ring are alternatives. There is no blocking mirror yet, and it has `publish = false`.
 
+### vercel-jwt
+
+Generic RS256 JWT verification against a published key set: [[crates/vercel-jwt/src/verifier.rs#Verifier]] is given a `reqwest::Client`, the key set's URL and an [[crates/vercel-jwt/src/verifier.rs#Issuer]].
+
+It lives in `crates/vercel-jwt` and is imported as `vercel_jwt`. It depends on no vercel crate, so it serves any OIDC-style issuer with an RS256 key set, and is runtime-agnostic apart from the client's own needs (reqwest's async client needs tokio).
+
+- `verifier`: `Verifier` and its builder (an optional key-fetch `User-Agent`), `Issuer` (exact, or scoped: the root or `<root>/<slug>`), `Expect` and [[crates/vercel-jwt/src/verifier.rs#Validation]] (the required audience and the leeway). `verify` returns the claims as a JSON map.
+- `jwks`: the key-set cache. Keys are trusted for 10 minutes; an unknown `kid` triggers a refetch, a fetch that fails or still lacks the key throttles fetching for 30 s, and concurrent misses share one fetch under a `tokio::sync::Mutex`. The key set is capped at 512 KiB. `crypto`: RS256 with aws-lc-rs (default feature) or ring. `error`: `Verification` and `KeysUnavailable`.
+
+There is no default issuer and no default audience: accepting any audience is `Expect::Any`.
+
 ### vercel facade
 
 The `vercel` crate re-exports service crates behind cargo features (`blob`, default, `cache`, `drives`, `oidc` and `sandbox`), so users can depend on one crate and pick services.
 
-It currently has `publish = false`: [[releases]] ship vercel-core, vercel-blob, vercel-drives, vercel-sandbox and vercel-oidc. The facade remains available inside the workspace until its publication is explicitly enabled.
+It currently has `publish = false`: [[releases]] ship vercel-core, vercel-blob, vercel-drives, vercel-sandbox, vercel-oidc and vercel-jwt. The facade remains available inside the workspace until its publication is explicitly enabled.
 
 It contains no logic of its own: `vercel::blob` is `vercel_blob`, `vercel::drives` is `vercel_drives`, `vercel::oidc` is `vercel_oidc`, `vercel::cache` is `vercel_cache` and `vercel::core` is `vercel_core`. TLS, compression and protocol features are forwarded to vercel-core.
 

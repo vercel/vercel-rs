@@ -1,6 +1,6 @@
 //! Exchanging the Vercel OIDC token for one with another audience, for
 //! services that accept only their own. Service crates call
-//! `Context::exchange_oidc_token`; vercel-oidc re-exports [`OidcClient`] for
+//! `Context::exchange_oidc_token`; vercel-oidc wraps [`OidcClient`] for
 //! applications. Hidden: not a stable API.
 
 mod client;

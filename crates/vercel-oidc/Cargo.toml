@@ -1,6 +1,6 @@
 [package]
 name = "vercel-oidc"
-description = "Experimental alpha Vercel OIDC SDK: exchange the deployment's OIDC token for other audiences"
+description = "Experimental alpha Vercel OIDC SDK: exchange the deployment's OIDC token for other audiences and verify received tokens"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -16,24 +16,40 @@ default = ["rustls-aws-lc-rs", "native-roots", "webpki-roots", "compression"]
 
 # TLS and protocol features are forwarded to vercel-core; see its docs and
 # lat.md/portability.md for the trade-offs.
-rustls-aws-lc-rs = ["vercel-core/rustls-aws-lc-rs"]
-rustls-ring = ["vercel-core/rustls-ring"]
+rustls-aws-lc-rs = ["vercel-core/rustls-aws-lc-rs", "dep:aws-lc-rs", "vercel-jwt?/aws-lc-rs"]
+rustls-ring = ["vercel-core/rustls-ring", "dep:ring", "vercel-jwt?/ring"]
 native-roots = ["vercel-core/native-roots"]
 webpki-roots = ["vercel-core/webpki-roots"]
 compression = ["vercel-core/compression"]
 http2 = ["vercel-core/http2"]
 hickory-dns = ["vercel-core/hickory-dns"]
 system-proxy = ["vercel-core/system-proxy"]
+# Verify tokens this process receives (signature, issuer, time and Vercel
+# claims) against Vercel's published keys with vercel-jwt, and derive stable
+# identities. Uses the TLS provider's crypto (aws-lc-rs or ring).
+verify = ["dep:vercel-jwt", "dep:base64", "dep:reqwest", "dep:serde_json"]
 
 [dependencies]
+aws-lc-rs = { workspace = true, optional = true }
+base64 = { workspace = true, optional = true }
+http.workspace = true
+reqwest = { workspace = true, optional = true }
+ring = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
+thiserror.workspace = true
 vercel-core = { workspace = true, features = ["oidc-exchange"] }
+vercel-jwt = { workspace = true, optional = true }
 
 [dev-dependencies]
-http.workspace = true
+bytes.workspace = true
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+tokio = { workspace = true, features = ["macros", "rt", "net"] }
 
 [lints]
 workspace = true
 
 [package.metadata.docs.rs]
-features = ["rustls-aws-lc-rs", "native-roots", "webpki-roots", "compression", "http2"]
+features = ["rustls-aws-lc-rs", "native-roots", "webpki-roots", "compression", "http2", "verify"]
 rustdoc-args = ["--cfg", "docsrs"]

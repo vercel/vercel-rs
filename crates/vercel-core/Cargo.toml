@@ -70,7 +70,7 @@ system-proxy = ["reqwest/system-proxy"]
 # and caches the token on disk.
 local-refresh = ["tokio/rt", "tokio/sync", "tokio/process"]
 # Not a stable API: the OIDC token exchange for the Vercel service crates
-# (`Context::exchange_oidc_token`), re-exported for applications by vercel-oidc.
+# (`Context::exchange_oidc_token`), wrapped for applications by vercel-oidc.
 # No extra dependencies.
 oidc-exchange = []
 
