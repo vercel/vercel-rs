@@ -720,10 +720,6 @@ Also covered: a session started before the `PATCH` gets the policy; a stopped on
 
 A stopped sandbox is resumed before the next snapshot. A `Session` handle records the stop without its sandbox handle; a reply about another session, or without the snapshot, is refused.
 
-### Snapshot expirations are checked before sending
-
-Expirations other than zero or 1 to 3650 days fail as `InvalidInput` with no request, on a snapshot, a sandbox's `snapshot_expiration` and a retention's expiration; the bounds themselves are sent.
-
 ### Snapshots are listed, fetched and deleted
 
 `snapshots()` scopes with `project`, filters by sandbox and order and follows the cursor; get and delete percent-encode the id and send only `teamId`; unknown statuses and methods are kept; another id is refused.

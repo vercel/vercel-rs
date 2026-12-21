@@ -1435,49 +1435,6 @@ async fn snapshots_stop_the_session_and_are_recorded() {
     assert_eq!(sandbox.info().current_snapshot_id, None);
 }
 
-// @lat: [[tests#vercel-sandbox#Snapshot expirations are checked before sending]]
-#[tokio::test]
-async fn snapshot_expirations_are_checked_before_sending() {
-    let api = Api::start(|request, _| match request.method.as_str() {
-        "GET" => reply(200, sandbox_json("sbx_1", "running")),
-        _ => snapshot_reply("snap_1", "sbx_1"),
-    })
-    .await;
-    let sandboxes = client(&api);
-    let sandbox = sandboxes.get("preview").await.unwrap();
-    let day = Duration::from_secs(86_400);
-
-    for bad in [
-        Duration::from_secs(1),
-        day - Duration::from_millis(1),
-        day * 3651,
-    ] {
-        let before = api.requests().len();
-        let err = sandbox.snapshot().expiration(bad).await.unwrap_err();
-        assert!(is_invalid(&err), "{err}");
-        let err = sandboxes
-            .create()
-            .snapshot_expiration(bad)
-            .await
-            .unwrap_err();
-        assert!(is_invalid(&err), "{err}");
-        let retention = SnapshotRetention::new(2).with_expiration(bad);
-        let err = sandbox
-            .update()
-            .snapshot_retention(retention)
-            .await
-            .unwrap_err();
-        assert!(is_invalid(&err), "{err}");
-        assert_eq!(api.requests().len(), before);
-    }
-    for good in [Duration::ZERO, day, day * 3650] {
-        let session = sandbox.current_session().unwrap();
-        session.snapshot().expiration(good).await.unwrap();
-        let millis = u64::try_from(good.as_millis()).unwrap();
-        assert_eq!(api.last().body, json!({ "expiration": millis }));
-    }
-}
-
 fn snapshots_page(ids: &[&str], next: Option<&str>) -> Value {
     let snapshots: Vec<Value> = ids.iter().map(|id| snapshot_json(id, "sbx_1")).collect();
     json!({ "snapshots": snapshots, "pagination": { "count": ids.len(), "next": next } })

@@ -22,7 +22,7 @@ use crate::handle::{extend_session, fetch_session, take_snapshot, update_session
 use crate::request::{ApiCall, Retries, check_name};
 use crate::snapshots::{
     ListSnapshots, SnapshotInfo, SnapshotPage, SnapshotPages, SnapshotResponse, SnapshotRetention,
-    SnapshotsResponse, check_snapshot_expiration,
+    SnapshotsResponse,
 };
 use crate::types::{SandboxResponse, SandboxesResponse, SessionsResponse, sandbox_info, to_millis};
 use crate::{
@@ -141,9 +141,6 @@ impl Config {
                 }
             }
         }
-        if let Some(expiration) = self.snapshot_expiration {
-            check_snapshot_expiration(expiration, "a snapshot expiration")?;
-        }
         let Ok(Value::Object(mut body)) = serde_json::to_value(self) else {
             unreachable!("a Config serializes to a JSON object");
         };
@@ -167,7 +164,7 @@ impl Config {
             );
         }
         if let Some(retention) = &self.snapshot_retention {
-            body.insert("keepLastSnapshots".into(), retention.to_json()?);
+            body.insert("keepLastSnapshots".into(), retention.to_json());
         }
         Ok(body)
     }
@@ -304,7 +301,7 @@ macro_rules! config_setters {
 
         /// How long the sandbox's snapshots last unless one is given its
         /// own expiration: [`Duration::ZERO`] for ever, otherwise 1 to 3650
-        /// days. Other values fail as [`Error::InvalidInput`].
+        /// days.
         pub fn snapshot_expiration(mut self, expiration: Duration) -> Self {
             self.config.snapshot_expiration = Some(expiration);
             self
@@ -1158,8 +1155,7 @@ impl SnapshotRequest {
     }
 
     /// How long the snapshot lasts: [`Duration::ZERO`] for ever, otherwise
-    /// 1 to 3650 days; other values fail as [`Error::InvalidInput`]. Without
-    /// it the sandbox's
+    /// 1 to 3650 days. Without it the sandbox's
     /// [`snapshot_expiration`](crate::SandboxInfo::snapshot_expiration)
     /// applies.
     pub fn expiration(mut self, expiration: Duration) -> Self {
@@ -1173,9 +1169,6 @@ impl SnapshotRequest {
     /// sandbox's next session starts from the snapshot.
     pub async fn send(self) -> Result<SnapshotInfo> {
         let expiration = self.expiration;
-        if let Some(expiration) = expiration {
-            check_snapshot_expiration(expiration, "a snapshot expiration")?;
-        }
         match self.target {
             SnapshotTarget::Sandbox(sandbox) => {
                 let client = sandbox.client().clone();

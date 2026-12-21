@@ -84,28 +84,15 @@ impl SnapshotRetention {
         self.delete_evicted
     }
 
-    pub(crate) fn to_json(&self) -> Result<Value> {
+    pub(crate) fn to_json(&self) -> Value {
         let mut retention = Map::new();
         retention.insert("count".into(), self.count.into());
         if let Some(expiration) = self.expiration {
-            check_snapshot_expiration(expiration, "a snapshot retention expiration")?;
             retention.insert("expiration".into(), to_millis(expiration).into());
         }
         retention.insert("deleteEvicted".into(), self.delete_evicted.into());
-        Ok(Value::Object(retention))
+        Value::Object(retention)
     }
-}
-
-/// A snapshot expiration is zero (never) or 1 to 3650 days, as vercel-py
-/// and the API require.
-pub(crate) fn check_snapshot_expiration(expiration: Duration, what: &str) -> Result<()> {
-    const DAY: Duration = Duration::from_secs(86_400);
-    if expiration.is_zero() || (DAY..=DAY * 3650).contains(&expiration) {
-        return Ok(());
-    }
-    Err(Error::invalid_input(format!(
-        "{what} must be zero (never expire) or between 1 and 3650 days"
-    )))
 }
 
 /// The state of a snapshot.
