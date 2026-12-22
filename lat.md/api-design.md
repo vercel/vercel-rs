@@ -66,6 +66,7 @@ The SDK owns no global state. Consumers decide pool sharing and can override tim
   Levels 1 and 2 are applied with reqwest's per-request timeout, which replaces the pool default in both directions. That is why overrides work on injected and shared pools ([[tests#vercel-core#Per-request timeout overrides pool timeout]]).
 - reqwest cannot unset a pool timeout, only replace it. Blob's requests with a body and its downloads replace it with a year-long ceiling and are bounded by inactivity instead ([[blob#Client Configuration#Timeouts]]); its bodiless requests keep a total timeout. Services whose bodies are small JSON (Drives, the OIDC exchange) keep a total timeout throughout.
 - SDK code applies timeouts per request with `RequestBuilder::timeout`, never by rebuilding the pool, and never adds process-wide clients, pools, caches or `static` mutable state.
+- **`TCP_USER_TIMEOUT` is 60 s** on Linux, not reqwest's default 30 s. With keepalive on, the option replaces the probe count, and reqwest probes every 15 s, so 30 s resets a silent response after one lost probe. 60 s allows three probes, as keepalive alone does, and still bounds unacknowledged sends.
 
 ## Retries
 
