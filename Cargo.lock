@@ -2846,7 +2846,6 @@ dependencies = [
  "actix-web",
  "axum",
  "axum-streams",
- "base64 0.22.1",
  "http-body",
  "http-body-util",
  "hyper",
@@ -2859,6 +2858,7 @@ dependencies = [
  "tokio-stream",
  "tokio-util",
  "tower",
+ "vercel-runtime-ipc",
 ]
 
 [[package]]

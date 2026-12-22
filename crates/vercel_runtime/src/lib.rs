@@ -21,10 +21,6 @@ pub mod axum;
 pub mod actix;
 
 pub mod awaiter;
-#[cfg(unix)]
-mod ipc;
-#[cfg(unix)]
-mod ipc_utils;
 mod types;
 
 use crate::awaiter::Awaiter;
@@ -37,36 +33,22 @@ lazy_static::lazy_static! {
 
 use crate::types::IntoFunctionResponse;
 
+pub use vercel_runtime_ipc::{RequestHandle, Rt};
+
 #[cfg(unix)]
-use {
-    crate::ipc::core::{EndMessage, StartMessage},
-    crate::ipc::log::{Level, LogMessage},
-    crate::ipc_utils::{IPC_READY, enqueue_or_send_message, flush_init_log_buffer, send_message},
-    std::os::unix::net::UnixStream,
-    std::sync::atomic::Ordering,
-    std::sync::{Arc, Mutex},
-};
+use vercel_runtime_ipc::Level;
 
 #[cfg(unix)]
 #[derive(Clone)]
 pub struct LogContext {
-    ipc_stream: Option<Arc<Mutex<UnixStream>>>,
-    invocation_id: Option<String>,
-    request_id: Option<u64>,
+    request: Option<RequestHandle>,
 }
 
 #[cfg(unix)]
 impl LogContext {
-    pub fn new(
-        ipc_stream: Option<Arc<Mutex<UnixStream>>>,
-        invocation_id: Option<String>,
-        request_id: Option<u64>,
-    ) -> Self {
-        Self {
-            ipc_stream,
-            invocation_id,
-            request_id,
-        }
+    /// Logs for `request` over IPC, or to stdout when there is none.
+    pub fn new(request: Option<RequestHandle>) -> Self {
+        Self { request }
     }
 
     pub fn info(&self, msg: &str) {
@@ -86,14 +68,11 @@ impl LogContext {
     }
 
     fn log(&self, level: Level, msg: &str) {
-        if let (Some(inv_id), Some(req_id)) = (&self.invocation_id, &self.request_id) {
-            let log = LogMessage::with_level(inv_id.clone(), *req_id, msg, level);
-            if let Err(_e) = enqueue_or_send_message(&self.ipc_stream, log) {
-                // Failed to send or queue log message
+        match &self.request {
+            Some(request) => {
+                let _ = request.log(level, msg);
             }
-        } else {
-            // Fall back to regular println when no request context
-            println!("{:?}: {}", level, msg);
+            None => println!("{:?}: {}", level, msg),
         }
     }
 }
@@ -281,7 +260,8 @@ where
     }
 }
 
-/// Run a Tower service with Vercel's runtime
+/// Run a Tower service with Vercel's runtime, connecting to the platform's
+/// IPC socket when `VERCEL_IPC_PATH` names one.
 pub async fn run<S>(service: S) -> Result<(), Error>
 where
     S: tower::Service<
@@ -293,16 +273,23 @@ where
         + 'static,
     S::Future: Send + 'static,
 {
-    // IPC stream setup
-    #[cfg(unix)]
-    let ipc_stream = match env::var("VERCEL_IPC_PATH") {
-        Ok(ipc_path) => match UnixStream::connect(ipc_path) {
-            Ok(stream) => Some(Arc::new(Mutex::new(stream))),
-            Err(_) => None,
-        },
-        Err(_) => None,
-    };
+    run_with(Rt::from_env().ok().flatten(), service).await
+}
 
+/// Like [`run`], reporting to the platform through `rt`: for a process that
+/// made its own [`Rt`] to share with other code. With `None` nothing is
+/// reported, as when running outside Vercel.
+pub async fn run_with<S>(rt: Option<Rt>, service: S) -> Result<(), Error>
+where
+    S: tower::Service<
+            (AppState, hyper::Request<hyper::body::Incoming>),
+            Response = Response<ResponseBody>,
+            Error = Error,
+        > + Send
+        + Clone
+        + 'static,
+    S::Future: Send + 'static,
+{
     let port: u16 = env::var("VERCEL_DEV_PORT")
         .ok()
         .and_then(|p| p.parse().ok())
@@ -310,26 +297,11 @@ where
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
     let listener = TcpListener::bind(addr).await?;
 
-    // Send start message via IPC
-    #[cfg(unix)]
-    {
-        if let Some(ref ipc_stream_ref) = ipc_stream {
-            let start_message = StartMessage::new(0, port);
-            if let Err(_e) = send_message(ipc_stream_ref, start_message) {
-                // Failed to send start message to IPC
-            } else {
-                IPC_READY.store(true, Ordering::Relaxed);
-                flush_init_log_buffer(&ipc_stream);
-            }
-        } else {
-            println!("Dev server listening: {}", port);
-            flush_init_log_buffer(&ipc_stream);
+    match &rt {
+        Some(rt) => {
+            let _ = rt.server_started(std::time::Duration::ZERO, port);
         }
-    }
-
-    #[cfg(not(unix))]
-    {
-        println!("Dev server listening: {}", port);
+        None => println!("Dev server listening: {}", port),
     }
 
     // Shutdown signal future. On Unix the host terminates the process with
@@ -387,8 +359,7 @@ where
             }
         };
         let io = TokioIo::new(stream);
-        #[cfg(unix)]
-        let ipc_stream_clone = ipc_stream.clone();
+        let rt = rt.clone();
         let service_clone = service.clone();
 
         tokio::task::spawn(async move {
@@ -400,35 +371,21 @@ where
                     hyper_service_fn(move |req| {
                         let mut service_clone = service_clone.clone();
 
-                        // Extract information for IPC before calling handler (Unix only)
-                        #[cfg(unix)]
-                        let (app_state, invocation_id, request_id) = {
-                            let ipc_stream_clone = ipc_stream_clone.clone();
-                            let invocation_id = req
-                                .headers()
-                                .get("x-vercel-internal-invocation-id")
-                                .and_then(|v| v.to_str().ok())
-                                .map(|s| s.to_owned());
-                            let request_id = req
-                                .headers()
-                                .get("x-vercel-internal-request-id")
-                                .and_then(|v| v.to_str().ok())
-                                .and_then(|s| s.parse::<u64>().ok());
-                            let app_state = AppState::new(LogContext::new(
-                                ipc_stream_clone,
-                                invocation_id.clone(),
-                                request_id,
-                            ));
-                            (app_state, invocation_id, request_id)
-                        };
+                        // The request's ids, which every IPC message about it carries.
+                        let request = rt.as_ref().and_then(|rt| {
+                            let header = |name: &str| req.headers().get(name)?.to_str().ok();
+                            let invocation_id = header("x-vercel-internal-invocation-id")?;
+                            let request_id =
+                                header("x-vercel-internal-request-id")?.parse().ok()?;
+                            Some(rt.request(invocation_id, request_id))
+                        });
 
+                        #[cfg(unix)]
+                        let app_state = AppState::new(LogContext::new(request.clone()));
                         #[cfg(not(unix))]
                         let app_state = AppState::new(LogContext::new());
 
                         async move {
-                            #[cfg(unix)]
-                            let ipc_stream_for_end = app_state.log_context.ipc_stream.clone();
-                            #[cfg(unix)]
                             let request_awaiter = app_state.awaiter.clone();
 
                             if req.uri().path() == "/_vercel/ping" {
@@ -469,16 +426,10 @@ where
                             // Return the response immediately, but keep this invocation
                             // active until its background work settles. Track the end
                             // task globally so shutdown also waits for its IPC message.
-                            #[cfg(unix)]
-                            if let (Some(ipc_stream), Some(inv_id), Some(req_id)) =
-                                (ipc_stream_for_end, invocation_id, request_id)
-                            {
+                            if let Some(request) = request {
                                 AWAITER.wait_until(async move {
                                     request_awaiter.awaiting().await;
-                                    let end_message = EndMessage::new(inv_id, req_id, None);
-                                    if let Err(_e) = send_message(&ipc_stream, end_message) {
-                                        // Failed to send end message
-                                    }
+                                    let _ = request.end();
                                 });
                             }
 

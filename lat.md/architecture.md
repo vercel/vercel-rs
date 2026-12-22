@@ -242,7 +242,9 @@ The client for the IPC socket in `VERCEL_IPC_PATH`, on which a function's proces
 
 A copy of the `vercel_runtime` crate (2.4.1), which Rust functions on Vercel run under: it serves HTTP on a local port and reports to the platform over the IPC socket in `VERCEL_IPC_PATH`.
 
-It is published from the vercel monorepo, not from here: `publish = false`, and it keeps its own version, dependencies and lints, not the workspace's. The copy exists so the runtime can be developed and tested next to the SDK crates. Source: `crates/vercel_runtime` at `918e81207c`, changed only by rustfmt.
+It is published from the vercel monorepo, not from here: `publish = false`, and it keeps its own version, dependencies and lints, not the workspace's. The copy exists so the runtime can be developed and tested next to the SDK crates. Source: `crates/vercel_runtime` at `918e81207c`.
+
+Changed here: its IPC goes through [[architecture#Crates#vercel-runtime-ipc]]. `run_with(rt, service)` takes the app's `Rt`, so SDK clients can share the connection; `run(service)` makes one from the environment and calls it. `LogContext::new` takes a `RequestHandle` where it took the raw socket, which is a breaking change for 2.x. The buffer for logs sent before `server-started` is gone: a request handle only exists once a request has arrived.
 
 ### vercel facade
 
