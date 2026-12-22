@@ -987,3 +987,19 @@ Writes upload the archive to a new `/tmp/vercel-upload-…` directory, then run 
 ### A user's staged upload is removed if never placed
 
 When the upload fails, or the `place` request fails before the helper runs, the next request is `sudo rm -rf -- <staging>` for the directory the archive named.
+
+## vercel-runtime-ipc
+
+What [[crates/vercel-runtime-ipc/src/rt.rs#Rt]] writes to the platform's IPC socket ([[architecture#Crates#vercel-runtime-ipc]]).
+
+### Messages are NUL-delimited JSON in call order
+
+`server-started`, `log` and `end` are written as JSON objects, each followed by a NUL, in the order they were sent; a log's text is base64, so a NUL inside it cannot end the message early.
+
+### A failed write closes the connection
+
+After one write fails, later sends return `BrokenPipe` without writing, so a half-written message is never followed by another.
+
+### Connects to the platform's socket
+
+`Rt::connect` reaches a Unix socket at a path and the listener receives the message sent on it.

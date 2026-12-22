@@ -2802,6 +2802,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "vercel-runtime-ipc"
+version = "0.1.0-alpha.2"
+dependencies = [
+ "base64 0.23.1",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "vercel-sandbox"
 version = "0.1.0-alpha.2"
 dependencies = [

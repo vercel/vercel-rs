@@ -31,6 +31,7 @@ vercel-rs/
     ├── vercel-drives/    # Drives SDK
     ├── vercel-oidc/      # OIDC token exchange
     ├── vercel-sandbox/   # Sandbox SDK (async; lifecycle, snapshots, commands and files so far)
+    ├── vercel-runtime-ipc/ # the IPC socket a function reports to the platform on
     ├── vercel_runtime/   # copy of the Vercel Functions runtime crate (not published from here)
     └── vercel/           # facade, re-exports behind features
 ```
@@ -224,6 +225,18 @@ The Vercel Runtime Cache SDK, behaviour in [[runtime-cache]]. It lives in `crate
 - `error`: one `Error` enum.
 
 It depends on `sha2` (RustCrypto, pure Rust) for key hashing: the TLS provider's digest cannot be relied on, since aws-lc-rs and ring are alternatives. There is no blocking mirror yet, and it has `publish = false`.
+
+### vercel-runtime-ipc
+
+The client for the IPC socket in `VERCEL_IPC_PATH`, on which a function's process reports to the platform. Requests do not arrive on it: they are plain HTTP on a local port.
+
+[[crates/vercel-runtime-ipc/src/rt.rs#Rt]] owns the connection and is the only thing that writes to it; the platform accepts one connection from each process, so an app makes one `Rt` and clones it. [[crates/vercel-runtime-ipc/src/rt.rs#RequestHandle]] carries one request's invocation and request ids, which every message but `server-started` needs.
+
+- Messages: `server-started`, `log` and `end`, NUL-delimited JSON, function to platform only.
+- It is a separate crate, depending only on serde, so the runtime and the SDK crates can share one connection without the SDK depending on the runtime's HTTP stack.
+- No trait: `Rt` is concrete, and `Rt::from_writer` covers tests.
+- Writes are blocking, under a `std::sync::Mutex`, with a one-second timeout; the first failure closes the connection. A writer thread was not used because messages queued at exit would be lost unless every exit path flushed.
+- `publish = false` for now.
 
 ### vercel_runtime
 

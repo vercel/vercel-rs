@@ -22,6 +22,7 @@ vercel-core = { path = "crates/vercel-core", version = "=0.1.0-alpha.2", default
 vercel-blob = { path = "crates/vercel-blob", version = "=0.1.0-alpha.2", default-features = false }
 vercel-cache = { path = "crates/vercel-cache", version = "=0.1.0-alpha.2", default-features = false }
 vercel-drives = { path = "crates/vercel-drives", version = "=0.1.0-alpha.2", default-features = false }
+vercel-runtime-ipc = { path = "crates/vercel-runtime-ipc", version = "=0.1.0-alpha.2", default-features = false }
 vercel-oidc = { path = "crates/vercel-oidc", version = "=0.1.0-alpha.2", default-features = false }
 vercel-sandbox = { path = "crates/vercel-sandbox", version = "=0.1.0-alpha.2", default-features = false }
 

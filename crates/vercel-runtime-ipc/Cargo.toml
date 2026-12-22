@@ -1,0 +1,28 @@
+[package]
+name = "vercel-runtime-ipc"
+description = "Experimental alpha client for the IPC socket Vercel gives a function's process"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+keywords = ["vercel", "runtime", "serverless", "ipc"]
+categories.workspace = true
+# Not published yet: its API is still being worked out with vercel_runtime.
+publish = false
+
+[dependencies]
+base64.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true
+
+[package.metadata.docs.rs]
+rustdoc-args = ["--cfg", "docsrs"]
