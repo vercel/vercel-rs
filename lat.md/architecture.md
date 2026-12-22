@@ -4,7 +4,7 @@ vercel-rs is a Cargo workspace of small, focused SDK crates for Vercel services.
 
 ## Scope
 
-Published crates: [[architecture#Crates#vercel-core]], [[architecture#Crates#vercel-blob]], [[architecture#Crates#vercel-drives]], [[architecture#Crates#vercel-sandbox]] and [[architecture#Crates#vercel-oidc]]. [[architecture#Crates#vercel-cache]] and the [[architecture#Crates#vercel facade]] are in the workspace but not yet published.
+Published crates: [[architecture#Crates#vercel-core]], [[architecture#Crates#vercel-blob]], [[architecture#Crates#vercel-drives]], [[architecture#Crates#vercel-sandbox]] and [[architecture#Crates#vercel-oidc]]. [[architecture#Crates#vercel-cache]] and the [[architecture#Crates#vercel facade]] are in the workspace but not yet published. [[architecture#Crates#vercel_runtime]] is a copy that is never published from here.
 
 Other Vercel services offered by other-language SDKs (functions, projects/deployments API, queue, workflow, connect) are deferred. Every SDK client is configured from one shared [[architecture#Crates#vercel-core#Context]]: the environment snapshot, the connection pool, the request being handled and the OIDC token they lead to. OIDC token verification is deferred. vercel-drives manages Drives ([[drives]]), the persistent filesystems sandboxes mount. Blob uses the context's OIDC token with `BLOB_STORE_ID`, or a read-write token ([[blob#Authentication]]).
 
@@ -31,6 +31,7 @@ vercel-rs/
     ├── vercel-drives/    # Drives SDK
     ├── vercel-oidc/      # OIDC token exchange
     ├── vercel-sandbox/   # Sandbox SDK (async; lifecycle, snapshots, commands and files so far)
+    ├── vercel_runtime/   # copy of the Vercel Functions runtime crate (not published from here)
     └── vercel/           # facade, re-exports behind features
 ```
 
@@ -223,6 +224,12 @@ The Vercel Runtime Cache SDK, behaviour in [[runtime-cache]]. It lives in `crate
 - `error`: one `Error` enum.
 
 It depends on `sha2` (RustCrypto, pure Rust) for key hashing: the TLS provider's digest cannot be relied on, since aws-lc-rs and ring are alternatives. There is no blocking mirror yet, and it has `publish = false`.
+
+### vercel_runtime
+
+A copy of the `vercel_runtime` crate (2.4.1), which Rust functions on Vercel run under: it serves HTTP on a local port and reports to the platform over the IPC socket in `VERCEL_IPC_PATH`.
+
+It is published from the vercel monorepo, not from here: `publish = false`, and it keeps its own version, dependencies and lints, not the workspace's. The copy exists so the runtime can be developed and tested next to the SDK crates. Source: `crates/vercel_runtime` at `918e81207c`, changed only by rustfmt.
 
 ### vercel facade
 
